@@ -130,7 +130,8 @@ std::string TestName(const testing::TestParamInfo<const char*>& param) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Goldens, RealModelTest,
-                         testing::Values("SmolLM2-135M-Instruct", "TinyLlama-1.1B-Chat-v1.0"),
+                         testing::Values("SmolLM2-135M-Instruct", "TinyLlama-1.1B-Chat-v1.0",
+                                         "Qwen3-0.6B"),
                          TestName);
 
 }  // namespace

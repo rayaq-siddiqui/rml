@@ -56,7 +56,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] `rml-chat` CLI
 - [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe, gemma3; safetensors and GGUF, Q8_0)
 - [x] Golden tests on real weights: `real_model_test` checks a downloaded checkpoint against `rml/llm/testdata/goldens/<model>.json` (from `tools/make_real_model_goldens.py`): tokenizer ids against HF `tokenizers` on assorted texts, the chat prompt, the top-8 logits at every prompt position against the numpy reference (worst error 1.4e-4 on SmolLM2-135M-Instruct) and an 8-token greedy continuation. It skips when `RML_MODELS_DIR` has no copy of the model
-- [ ] Real-weight goldens for Llama 3.1 8B (Q8_0 / Q4), Qwen3, OLMoE and Gemma 3 1B (TinyLlama-1.1B-Chat done; worst logit error 1.6e-4 in f32, run locally — CI downloads only SmolLM2)
+- [ ] Real-weight goldens for Llama 3.1 8B (Q8_0 / Q4), OLMoE and Gemma 3 1B (done: TinyLlama-1.1B-Chat 1.6e-4 and Qwen3-0.6B 1.1e-4 worst logit error in f32, run locally — CI downloads only SmolLM2)
 
 ## Phase 5 — Fast on CPU
 
