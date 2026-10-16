@@ -1,0 +1,61 @@
+#ifndef RML_LLM_KERNELS_H_
+#define RML_LLM_KERNELS_H_
+
+// The arithmetic of one decoder step, written as plain loops over f32
+// activations and weights kept in their stored format.
+// https://rayaq.ca/ml-models/decoder-only-llm
+//
+// These are the scalar references: the fast kernels of Phase 5 are tested
+// against them. Weights stay where the file mapping put them; a quantized row
+// is expanded to f32 a few blocks at a time, never as a whole matrix.
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
+#include "rml/quant/ggml_type.h"
+
+namespace rml::llm {
+
+// A row-major [rows, cols] matrix in any ggml type, viewed in place. Each row
+// is a whole number of blocks.
+struct WeightMatrix {
+  quant::GgmlType type = quant::GgmlType::kF32;
+  std::int64_t rows = 0;
+  std::int64_t cols = 0;
+  std::span<const std::byte> data;
+
+  std::size_t row_bytes() const;
+  std::span<const std::byte> Row(std::int64_t r) const;
+};
+
+// Checks that `cols` is a whole number of blocks and `data` holds exactly
+// rows * row_bytes bytes.
+Expected<WeightMatrix> MakeWeightMatrix(quant::GgmlType type, std::int64_t rows, std::int64_t cols,
+                                        std::span<const std::byte> data);
+
+// Row `r` of `w` as f32 (a token embedding lookup).
+void DequantizeRow(const WeightMatrix& w, std::int64_t r, std::span<float> out);
+
+// y[n, w.rows] = x[n, w.cols] · wᵀ, parallel over the rows of `w`. Each
+// weight row is expanded once, 256 elements at a time on the stack, and
+// reused for all `n` inputs, so prefill does not re-read the weights per
+// token and the call never allocates.
+void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool);
+// The definition: expand a whole row, then take the dot products.
+void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
+
+// out = x / sqrt(mean(x²) + eps) * weight, over `size` elements.
+void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, float* out);
+
+// x = silu(gate) * up, elementwise.
+void SwiGlu(const float* gate, const float* up, std::int64_t size, float* out);
+
+// In-place softmax over `size` elements.
+void Softmax(float* x, std::int64_t size);
+
+}  // namespace rml::llm
+
+#endif  // RML_LLM_KERNELS_H_

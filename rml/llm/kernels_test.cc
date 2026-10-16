@@ -1,0 +1,162 @@
+#include "rml/llm/kernels.h"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+#include "gtest/gtest.h"
+#include "rml/core/dtype.h"
+#include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
+#include "rml/quant/dequantize.h"
+#include "rml/quant/ggml_type.h"
+#include "rml/random/philox.h"
+
+namespace rml::llm {
+namespace {
+
+using quant::GgmlType;
+
+std::vector<float> RandomValues(std::int64_t size, std::uint64_t seed) {
+  random::Generator gen(seed);
+  std::vector<float> values(static_cast<std::size_t>(size));
+  for (float& v : values) {
+    v = gen.NextNormal();
+  }
+  return values;
+}
+
+// A matrix's bytes in `type`, encoded from f32 values.
+std::vector<std::byte> Encode(GgmlType type, const std::vector<float>& values) {
+  std::vector<std::byte> bytes;
+  const auto append = [&](const auto& item) {
+    const auto* p = reinterpret_cast<const std::byte*>(&item);
+    bytes.insert(bytes.end(), p, p + sizeof(item));
+  };
+  switch (type) {
+    case GgmlType::kF32:
+      for (float v : values) append(v);
+      break;
+    case GgmlType::kF16:
+      for (float v : values) append(Float16::FromFloat(v));
+      break;
+    case GgmlType::kBF16:
+      for (float v : values) append(BFloat16::FromFloat(v));
+      break;
+    case GgmlType::kQ8_0: {
+      std::vector<BlockQ8_0> blocks(values.size() / 32);
+      quant::QuantizeRowQ8_0(values, blocks);
+      for (const BlockQ8_0& b : blocks) append(b);
+      break;
+    }
+    case GgmlType::kQ4_0: {
+      std::vector<BlockQ4_0> blocks(values.size() / 32);
+      quant::QuantizeRowQ4_0(values, blocks);
+      for (const BlockQ4_0& b : blocks) append(b);
+      break;
+    }
+    default:
+      ADD_FAILURE() << "no encoder";
+  }
+  return bytes;
+}
+
+struct MatMulCase {
+  GgmlType type;
+  std::int64_t rows;
+  std::int64_t cols;
+  std::int64_t n;
+};
+
+class MatMulTest : public testing::TestWithParam<MatMulCase> {};
+
+TEST_P(MatMulTest, MatchesReferenceExactly) {
+  const auto [type, rows, cols, n] = GetParam();
+  const std::vector<std::byte> bytes = Encode(type, RandomValues(rows * cols, 1));
+  Expected<WeightMatrix> w = MakeWeightMatrix(type, rows, cols, bytes);
+  ASSERT_TRUE(w.has_value()) << w.status().message();
+  const std::vector<float> x = RandomValues(n * cols, 2);
+  std::vector<float> expected(static_cast<std::size_t>(n * rows));
+  MatMulRef(*w, x.data(), n, expected.data());
+
+  std::vector<float> serial(expected.size(), NAN);
+  MatMul(*w, x.data(), n, serial.data(), nullptr);
+  EXPECT_EQ(serial, expected);
+  ThreadPool pool(4);
+  std::vector<float> threaded(expected.size(), NAN);
+  MatMul(*w, x.data(), n, threaded.data(), &pool);
+  EXPECT_EQ(threaded, expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, MatMulTest,
+                         testing::Values(MatMulCase{GgmlType::kF32, 7, 64, 1},
+                                         MatMulCase{GgmlType::kF16, 40, 320, 3},
+                                         MatMulCase{GgmlType::kBF16, 33, 96, 2},
+                                         MatMulCase{GgmlType::kQ8_0, 50, 544, 1},
+                                         MatMulCase{GgmlType::kQ8_0, 19, 64, 5},
+                                         MatMulCase{GgmlType::kQ4_0, 64, 288, 4}));
+
+TEST(MatMulTest, F32ReferenceIsTheProduct) {
+  const std::vector<float> values = {1, 2, 3, 4, 5, 6};
+  const std::vector<std::byte> bytes = Encode(GgmlType::kF32, values);
+  Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kF32, 2, 3, bytes);
+  ASSERT_TRUE(w.has_value());
+  const std::vector<float> x = {1, 0, -1, 2, 2, 2};
+  std::vector<float> y(4);
+  MatMulRef(*w, x.data(), 2, y.data());
+  EXPECT_EQ(y, (std::vector<float>{-2, -2, 12, 30}));
+}
+
+TEST(MakeWeightMatrixTest, RejectsBadShapesAndTypes) {
+  const std::vector<std::byte> bytes(34 * 2);
+  EXPECT_TRUE(MakeWeightMatrix(GgmlType::kQ8_0, 2, 32, bytes).has_value());
+  EXPECT_EQ(MakeWeightMatrix(GgmlType::kQ8_0, 2, 48, bytes).status().code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(MakeWeightMatrix(GgmlType::kQ8_0, 3, 32, bytes).status().code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(MakeWeightMatrix(GgmlType::kI32, 1, 17, bytes).status().code(),
+            StatusCode::kUnsupported);
+}
+
+TEST(DequantizeRowTest, ReadsOneEmbedding) {
+  const std::vector<float> values = {1, 2, 3, 4, 5, 6};
+  const std::vector<std::byte> bytes = Encode(GgmlType::kF16, values);
+  Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kF16, 3, 2, bytes);
+  ASSERT_TRUE(w.has_value());
+  std::vector<float> row(2);
+  DequantizeRow(*w, 1, row);
+  EXPECT_EQ(row, (std::vector<float>{3, 4}));
+}
+
+TEST(KernelsTest, RmsNorm) {
+  const std::vector<float> x = {3, 4};
+  const std::vector<float> weight = {1, 2};
+  std::vector<float> out(2);
+  RmsNorm(x.data(), weight.data(), 2, 0.0f, out.data());
+  const float rms = std::sqrt(12.5f);
+  EXPECT_FLOAT_EQ(out[0], 3 / rms);
+  EXPECT_FLOAT_EQ(out[1], 8 / rms);
+}
+
+TEST(KernelsTest, SwiGlu) {
+  const std::vector<float> gate = {0, 1, -2};
+  const std::vector<float> up = {5, 2, 3};
+  std::vector<float> out(3);
+  SwiGlu(gate.data(), up.data(), 3, out.data());
+  EXPECT_FLOAT_EQ(out[0], 0);
+  EXPECT_FLOAT_EQ(out[1], 2 / (1 + std::exp(-1.0f)));
+  EXPECT_FLOAT_EQ(out[2], -6 / (1 + std::exp(2.0f)));
+}
+
+TEST(KernelsTest, SoftmaxIsStableForLargeInputs) {
+  std::vector<float> x = {1000, 1001, 1002};
+  Softmax(x.data(), 3);
+  const float z = 1 + std::exp(1.0f) + std::exp(2.0f);
+  EXPECT_NEAR(x[0], 1 / z, 1e-6);
+  EXPECT_NEAR(x[2], std::exp(2.0f) / z, 1e-6);
+}
+
+}  // namespace
+}  // namespace rml::llm

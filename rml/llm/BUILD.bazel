@@ -150,3 +150,30 @@ rml_cc_test(
         "//rml/quant:ggml_type",
     ],
 )
+
+rml_cc_library(
+    name = "kernels",
+    srcs = ["kernels.cc"],
+    hdrs = ["kernels.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/quant:dequantize",
+        "//rml/quant:ggml_type",
+    ],
+)
+
+rml_cc_test(
+    name = "kernels_test",
+    deps = [
+        ":kernels",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/quant:dequantize",
+        "//rml/quant:ggml_type",
+        "//rml/random:philox",
+    ],
+)
