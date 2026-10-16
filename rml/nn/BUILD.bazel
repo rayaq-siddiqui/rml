@@ -90,3 +90,118 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "activation",
+    hdrs = ["activation.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":module",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+    ],
+)
+
+rml_cc_test(
+    name = "activation_test",
+    deps = [
+        ":activation",
+        ":module",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "embedding",
+    srcs = ["embedding.cc"],
+    hdrs = ["embedding.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":module",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "embedding_test",
+    deps = [
+        ":embedding",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "normalization",
+    srcs = ["normalization.cc"],
+    hdrs = ["normalization.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":module",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "normalization_test",
+    deps = [
+        ":normalization",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "dropout",
+    srcs = ["dropout.cc"],
+    hdrs = ["dropout.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":module",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:ops",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "dropout_test",
+    deps = [
+        ":dropout",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
