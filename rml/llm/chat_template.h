@@ -13,6 +13,7 @@
 //   kZephyr   TinyLlama:      <|user|>\nHi</s>\n
 //   kMistral  Mistral:        [INST] Hi [/INST]reply</s>
 //   kLlama2   Llama 2:        [INST] <<SYS>>\nsys\n<</SYS>>\n\nHi [/INST] reply </s>
+//   kGemma    Gemma:          <start_of_turn>user\nsys\n\nHi<end_of_turn>\n<start_of_turn>model\n
 //
 // The output leaves out the leading BOS token, which the tokenizer adds, and
 // the default system prompts and dates some templates inject.
@@ -25,7 +26,7 @@
 
 namespace rml::llm {
 
-enum class ChatFormat { kChatMl, kLlama3, kZephyr, kMistral, kLlama2 };
+enum class ChatFormat { kChatMl, kLlama3, kZephyr, kMistral, kLlama2, kGemma };
 
 struct ChatMessage {
   std::string role;  // "system", "user" or "assistant".
@@ -33,7 +34,7 @@ struct ChatMessage {
 };
 
 // Recognizes a format by name ("chatml", "llama3", "zephyr", "mistral",
-// "llama2") or by the markers in a Jinja chat template; kUnsupported
+// "llama2", "gemma") or by the markers in a Jinja chat template; kUnsupported
 // otherwise.
 Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template);
 

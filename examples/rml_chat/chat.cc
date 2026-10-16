@@ -82,6 +82,9 @@ std::vector<llm::TokenId> StopIds(const llm::ModelConfig& config, const llm::Tok
     case llm::ChatFormat::kLlama2:
       terminator = "</s>";
       break;
+    case llm::ChatFormat::kGemma:
+      terminator = "<end_of_turn>";
+      break;
   }
   if (std::optional<llm::TokenId> id = tokenizer.FindToken(terminator)) {
     ids.push_back(*id);

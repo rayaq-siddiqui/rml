@@ -33,7 +33,7 @@ MODEL is a .gguf file or a Hugging Face directory (config.json,
 
   -p, --prompt TEXT      answer one message and exit
   --system TEXT          system prompt
-  --format NAME          chatml, llama3, zephyr, mistral or llama2
+  --format NAME          chatml, llama3, zephyr, mistral, llama2 or gemma
                          (default: detected from the chat template)
   --temp X               temperature, 0 is greedy (default 0.7)
   --top-k N              (default 40)

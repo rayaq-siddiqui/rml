@@ -74,6 +74,7 @@ TEST(StopIdsTest, AddsTheFormatTerminator) {
             (std::vector<llm::TokenId>{2, 4}));
   EXPECT_EQ(StopIds(config, tokenizer, llm::ChatFormat::kZephyr), (std::vector<llm::TokenId>{2}));
   EXPECT_EQ(StopIds(config, tokenizer, llm::ChatFormat::kLlama3), (std::vector<llm::TokenId>{2}));
+  EXPECT_EQ(StopIds(config, tokenizer, llm::ChatFormat::kGemma), (std::vector<llm::TokenId>{2}));
 }
 
 TEST(ChatTest, StreamsTheReply) {

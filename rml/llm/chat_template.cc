@@ -47,10 +47,11 @@ std::string Tagged(std::span<const ChatMessage> messages, bool add_generation_pr
   return out;
 }
 
-// [INST] formats: an optional system message, then user and assistant turns
-// in alternation. Returns the system text and the turns after it.
-Expected<std::span<const ChatMessage>> InstTurns(std::span<const ChatMessage> messages,
-                                                 std::string_view& system) {
+// [INST] and Gemma formats: an optional system message, then user and
+// assistant turns in alternation. Returns the system text and the turns after
+// it.
+Expected<std::span<const ChatMessage>> AlternatingTurns(std::span<const ChatMessage> messages,
+                                                        std::string_view& system) {
   if (!messages.empty() && messages.front().role == "system") {
     system = messages.front().content;
     messages = messages.subspan(1);
@@ -58,7 +59,7 @@ Expected<std::span<const ChatMessage>> InstTurns(std::span<const ChatMessage> me
   for (std::size_t i = 0; i < messages.size(); ++i) {
     const char* expected = i % 2 == 0 ? "user" : "assistant";
     if (messages[i].role != expected) {
-      return InvalidArgumentError(std::string("chat: [INST] formats need alternating user and ") +
+      return InvalidArgumentError(std::string("chat: this format needs alternating user and ") +
                                   "assistant turns after an optional first system message");
     }
   }
@@ -67,7 +68,7 @@ Expected<std::span<const ChatMessage>> InstTurns(std::span<const ChatMessage> me
 
 Expected<std::string> Mistral(std::span<const ChatMessage> messages) {
   std::string_view system;
-  RML_ASSIGN_OR_RETURN(std::span<const ChatMessage> turns, InstTurns(messages, system));
+  RML_ASSIGN_OR_RETURN(std::span<const ChatMessage> turns, AlternatingTurns(messages, system));
   std::string out;
   for (std::size_t i = 0; i < turns.size(); ++i) {
     if (i % 2 == 1) {
@@ -85,7 +86,7 @@ Expected<std::string> Mistral(std::span<const ChatMessage> messages) {
 
 Expected<std::string> Llama2(std::span<const ChatMessage> messages) {
   std::string_view system;
-  RML_ASSIGN_OR_RETURN(std::span<const ChatMessage> turns, InstTurns(messages, system));
+  RML_ASSIGN_OR_RETURN(std::span<const ChatMessage> turns, AlternatingTurns(messages, system));
   std::string out;
   for (std::size_t i = 0; i < turns.size(); ++i) {
     if (i % 2 == 1) {
@@ -100,6 +101,24 @@ Expected<std::string> Llama2(std::span<const ChatMessage> messages) {
       out.append("<<SYS>>\n").append(Trim(system)).append("\n<</SYS>>\n\n");
     }
     out.append(Trim(turns[i].content)).append(" [/INST]");
+  }
+  return out;
+}
+
+// Gemma has no system role: the system text opens the first user turn.
+Expected<std::string> Gemma(std::span<const ChatMessage> messages, bool add_generation_prompt) {
+  std::string_view system;
+  RML_ASSIGN_OR_RETURN(std::span<const ChatMessage> turns, AlternatingTurns(messages, system));
+  std::string out;
+  for (std::size_t i = 0; i < turns.size(); ++i) {
+    out.append("<start_of_turn>").append(i % 2 == 0 ? "user" : "model").append("\n");
+    if (i == 0 && !system.empty()) {
+      out.append(system).append("\n\n");
+    }
+    out.append(Trim(turns[i].content)).append("<end_of_turn>\n");
+  }
+  if (add_generation_prompt) {
+    out.append("<start_of_turn>model\n");
   }
   return out;
 }
@@ -119,6 +138,9 @@ Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template) {
   }
   if (text == "llama2" || Contains(text, "<<SYS>>")) {
     return ChatFormat::kLlama2;
+  }
+  if (text == "gemma" || Contains(text, "<start_of_turn>")) {
+    return ChatFormat::kGemma;
   }
   if (text == "mistral" || Contains(text, "[INST]")) {
     return ChatFormat::kMistral;
@@ -142,6 +164,8 @@ Expected<std::string> FormatChat(ChatFormat format, std::span<const ChatMessage>
       return Mistral(messages);
     case ChatFormat::kLlama2:
       return Llama2(messages);
+    case ChatFormat::kGemma:
+      return Gemma(messages, add_generation_prompt);
   }
   return InvalidArgumentError("chat: unknown format");
 }

@@ -62,8 +62,18 @@ TEST(ChatTemplateTest, Llama2) {
             "<s>[INST] Bye [/INST]");
 }
 
-TEST(ChatTemplateTest, InstFormatsNeedAlternatingTurns) {
-  for (ChatFormat format : {ChatFormat::kMistral, ChatFormat::kLlama2}) {
+TEST(ChatTemplateTest, GemmaFoldsTheSystemPromptIntoTheFirstTurn) {
+  EXPECT_EQ(Format(ChatFormat::kGemma, kConversation),
+            "<start_of_turn>user\nBe brief.\n\nHi<end_of_turn>\n"
+            "<start_of_turn>model\nHello!<end_of_turn>\n"
+            "<start_of_turn>user\nBye<end_of_turn>\n"
+            "<start_of_turn>model\n");
+  EXPECT_EQ(Format(ChatFormat::kGemma, {{"user", " Hi\n"}}),
+            "<start_of_turn>user\nHi<end_of_turn>\n<start_of_turn>model\n");
+}
+
+TEST(ChatTemplateTest, AlternatingFormatsNeedAlternatingTurns) {
+  for (ChatFormat format : {ChatFormat::kMistral, ChatFormat::kLlama2, ChatFormat::kGemma}) {
     EXPECT_EQ(FormatChat(format, std::vector<ChatMessage>{{"assistant", "Hi"}}).status().code(),
               StatusCode::kInvalidArgument);
     EXPECT_EQ(
@@ -88,6 +98,7 @@ TEST(ChatTemplateTest, DetectsFormatsByNameAndByTemplate) {
   EXPECT_EQ(DetectChatFormat("zephyr").value(), ChatFormat::kZephyr);
   EXPECT_EQ(DetectChatFormat("mistral").value(), ChatFormat::kMistral);
   EXPECT_EQ(DetectChatFormat("llama2").value(), ChatFormat::kLlama2);
+  EXPECT_EQ(DetectChatFormat("gemma").value(), ChatFormat::kGemma);
 
   EXPECT_EQ(DetectChatFormat("{{ '<|im_start|>' + message['role'] + '\\n' }}").value(),
             ChatFormat::kChatMl);
@@ -95,6 +106,7 @@ TEST(ChatTemplateTest, DetectsFormatsByNameAndByTemplate) {
             ChatFormat::kLlama3);
   EXPECT_EQ(DetectChatFormat("{{ '<|user|>\\n' + message['content'] + eos_token }}").value(),
             ChatFormat::kZephyr);
+  EXPECT_EQ(DetectChatFormat("{{ '<start_of_turn>' + role + '\\n' }}").value(), ChatFormat::kGemma);
   EXPECT_EQ(DetectChatFormat("{{ '[INST] ' + content + ' [/INST]' }}").value(),
             ChatFormat::kMistral);
   EXPECT_EQ(DetectChatFormat("{{ '<<SYS>>\\n' + system + '\\n<</SYS>>' }} [INST]").value(),
