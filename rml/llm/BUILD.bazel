@@ -43,3 +43,30 @@ rml_cc_test(
         "@nlohmann_json//:json",
     ],
 )
+
+rml_cc_library(
+    name = "tokenizer",
+    srcs = ["tokenizer.cc"],
+    hdrs = ["tokenizer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":pretokenizer",
+        ":unicode",
+        "//rml/core:check",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "tokenizer_test",
+    data = [
+        "testdata/spm.vocab.json",
+        "testdata/tokenizer_cases.json",
+    ],
+    deps = [
+        ":tokenizer",
+        ":unicode",
+        "//rml/core:status",
+        "@nlohmann_json//:json",
+    ],
+)
