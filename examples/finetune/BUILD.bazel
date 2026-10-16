@@ -1,0 +1,48 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "finetune_lib",
+    srcs = ["finetune.cc"],
+    hdrs = ["finetune.h"],
+    deps = [
+        "//examples/encoder:encoder_lib",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:classification",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "finetune",
+    srcs = ["main.cc"],
+    deps = [":finetune_lib"],
+)
+
+rml_cc_test(
+    name = "finetune_test",
+    size = "large",
+    srcs = ["finetune_test.cc"],
+    deps = [
+        ":finetune_lib",
+        "//examples/encoder:encoder_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)

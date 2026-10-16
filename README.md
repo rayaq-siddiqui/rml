@@ -73,6 +73,14 @@ to the same network under a causal mask, which cannot see the mirror token ahead
 bazel run --config=opt //examples/encoder
 ```
 
+Fine-tune the pretrained encoder to tell palindromes from near-misses with 1024 labels, next
+to training from scratch and a linear probe on the frozen encoder
+(`[seed] [labelled] [epochs] [finetune_lr]`):
+
+```sh
+bazel run --config=opt //examples/finetune
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

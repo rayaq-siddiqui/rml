@@ -91,6 +91,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Graph neural network: `examples/gnn` trains a two-layer GCN (A_hat = D^-1/2 (A + I) D^-1/2) on a 400-node stochastic block model whose node features are their class mean under heavy noise; with 10 labels per class it classifies 96 to 99% of the other nodes, against 64 to 72% for an MLP of the same width on the features alone
 - [x] State-space model: `examples/ssm` trains a diagonal linear SSM (h_t = a h_{t-1} + u_t per channel, decays initialised over timescales of 1 to 1000 steps, an MLP encoder and readout) on the adding problem at 200 steps, four times the LSTM's length; it reaches a test MSE of 0.002 to 0.011 over seeds 0 to 2, against 1/6 for predicting the mean. A test checks the scan against its convolution view and the decay gradient against finite differences
 - [x] Encoder-only transformer: `examples/encoder` pretrains a two-layer bidirectional encoder by masked-token prediction on palindromes with BERT's 80/10/10 corruption (mask, random token, keep), where the hidden token's mirror lies to the right for the first half of the sequence, next to the same network under a causal mask; over seeds 0 to 2 the encoder recovers 100% of masked tokens in both halves, while the causal model gets 100% of the second half and 11% of the first (chance 12.5%)
+- [x] Fine-tuning: `examples/finetune` copies the masked-token encoder into a mean-pooled classifier for palindrome-or-not with 1024 labels; over seeds 0 to 2 fine-tuning every weight at lr 1e-3 reaches 94 to 100%, training the same network from scratch 64 to 86%, and a linear probe on the frozen encoder stays at chance (50 to 52%). With fewer labels the gain disappears: on seed 0 fine-tuning reaches 61% at 512 labels and 54% at 256
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
 ## Concept coverage
@@ -124,7 +125,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | generative | diffusion-unet | Phase 7 examples |
 | language-models | tokenization, embeddings, positional-encoding, attention, decoder-only-llm, decoding, kv-cache | llm |
 | language-models | encoder-only, pretraining | examples (encoder) |
-| language-models | fine-tuning, preference-optimization | Phase 7 examples |
+| language-models | fine-tuning | examples (finetune) |
+| language-models | preference-optimization | Phase 7 examples |
 | retrieval | similarity-search, vector-indexes | retrieval |
 | retrieval | … | Phase 7 examples |
 | training-systems | gpu-execution, mixed-precision | backend |
@@ -165,5 +167,5 @@ marked "—" are prose-only on the site or belong to a later phase.
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
 2. Gemma 3's tokenizer and chat template once real weights are available.
 3. Concept pages still marked "Phase 7 examples" in the coverage table:
-   diffusion-unet, fine-tuning, preference-optimization and time-series,
+   diffusion-unet, preference-optimization and time-series,
    each as a small tested example.
