@@ -70,6 +70,13 @@ Train flow matching on the same ring and compare how many Euler steps its sample
 bazel run --config=opt //examples/flow_matching
 ```
 
+Train a GAN on the same ring and watch its samples sharpen and begin to collapse onto a
+few modes (`[seed] [steps] [batch]`):
+
+```sh
+bazel run --config=opt //examples/gan
+```
+
 Compare value iteration, Q-learning and SARSA on cliff walking (`[seed] [episodes]`):
 
 ```sh
