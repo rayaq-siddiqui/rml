@@ -106,6 +106,75 @@ class UnfoldFunction : public autograd::Function {
   Window window_{};
 };
 
+// Unfold with the patches as rows: [N, C, H, W] -> [N OH OW, C k k]. This is
+// the layout the convolution's matrix product wants, written sequentially,
+// so it needs neither Unfold's zero fill nor a transposed copy afterwards.
+class PatchRowsFunction : public autograd::Function {
+ public:
+  PatchRowsFunction(std::int64_t kernel, std::int64_t stride, std::int64_t padding)
+      : kernel_(kernel), stride_(stride), padding_(padding) {}
+
+  std::string name() const override { return "PatchRows"; }
+
+  Tensor Forward(std::span<const Tensor> inputs) override {
+    const Tensor x = inputs[0].Contiguous();
+    window_ = MakeWindow(x.shape(), kernel_, stride_, padding_, "PatchRows");
+    const Window& w = window_;
+    Tensor rows = Tensor::Empty(
+        Shape{w.batch * w.out_height * w.out_width, w.channels * w.kernel * w.kernel});
+    const float* src = x.data<float>();
+    ForEachPatchRow(
+        w, [&](float& out, std::int64_t pixel) { out = pixel >= 0 ? src[pixel] : 0.0f; },
+        rows.data<float>());
+    return rows;
+  }
+
+  std::vector<Tensor> Backward(const Tensor& grad) override {
+    const Tensor g = grad.Contiguous();
+    const Window& w = window_;
+    Tensor dx = Tensor::Zeros(Shape{w.batch, w.channels, w.height, w.width});
+    float* out = dx.data<float>();
+    ForEachPatchRow(
+        w,
+        [&](const float& in, std::int64_t pixel) {
+          if (pixel >= 0) out[pixel] += in;
+        },
+        g.data<float>());
+    return {dx};
+  }
+
+ private:
+  // Calls visit(entry, pixel) for every entry of the rows in order, with
+  // pixel the input offset it reads, or -1 where it reads padding.
+  template <typename T, typename Visit>
+  static void ForEachPatchRow(const Window& w, Visit visit, T* entries) {
+    for (std::int64_t n = 0; n < w.batch; ++n) {
+      for (std::int64_t oy = 0; oy < w.out_height; ++oy) {
+        for (std::int64_t ox = 0; ox < w.out_width; ++ox) {
+          const std::int64_t x0 = ox * w.stride - w.padding;
+          for (std::int64_t c = 0; c < w.channels; ++c) {
+            for (std::int64_t i = 0; i < w.kernel; ++i) {
+              const std::int64_t y = oy * w.stride + i - w.padding;
+              if (y < 0 || y >= w.height) {
+                for (std::int64_t j = 0; j < w.kernel; ++j) visit(*entries++, -1);
+                continue;
+              }
+              const std::int64_t line = ((n * w.channels + c) * w.height + y) * w.width;
+              for (std::int64_t j = 0; j < w.kernel; ++j) {
+                const std::int64_t x = x0 + j;
+                visit(*entries++, x >= 0 && x < w.width ? line + x : -1);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  std::int64_t kernel_, stride_, padding_;
+  Window window_{};
+};
+
 class MaxPoolFunction : public autograd::Function {
  public:
   MaxPoolFunction(std::int64_t kernel, std::int64_t stride) : kernel_(kernel), stride_(stride) {}
@@ -176,16 +245,21 @@ Variable Conv2dFunctional(const Variable& x, const Variable& weight, const Varia
                                                             ", H, W], got " + x.shape().ToString());
   const std::int64_t out_channels = weight.dim(0);
   const Window w = MakeWindow(x.shape(), weight.dim(2), stride, padding, "Conv2d");
-  // [N, positions, C k k] x [C k k, O] -> [N, positions, O].
-  const Variable cols = autograd::Transpose(Unfold(x, w.kernel, stride, padding), 1, 2);
-  const Variable filters = autograd::Transpose(
-      autograd::Reshape(weight, Shape{out_channels, weight.numel() / out_channels}), 0, 1);
+  // [N positions, C k k] x [C k k, O] -> [N positions, O]: one large product
+  // for the whole batch instead of one small one per image.
+  const std::int64_t patch = weight.numel() / out_channels;
+  const std::int64_t positions = w.out_height * w.out_width;
+  const Variable cols =
+      autograd::Apply(std::make_shared<PatchRowsFunction>(w.kernel, stride, padding), {x});
+  const Variable filters =
+      autograd::Transpose(autograd::Reshape(weight, Shape{out_channels, patch}), 0, 1);
   Variable y = autograd::MatMul(cols, filters);
   if (bias.defined()) {
     y = y + bias;
   }
-  return autograd::Reshape(autograd::Transpose(y, 1, 2),
-                           Shape{w.batch, out_channels, w.out_height, w.out_width});
+  return autograd::Reshape(
+      autograd::Transpose(autograd::Reshape(y, Shape{w.batch, positions, out_channels}), 1, 2),
+      Shape{w.batch, out_channels, w.out_height, w.out_width});
 }
 
 Variable MaxPool2dFunctional(const Variable& x, std::int64_t kernel, std::int64_t stride) {
