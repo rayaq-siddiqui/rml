@@ -59,7 +59,8 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 
 ## Phase 5 — Fast on CPU
 
-- [ ] NEON f32 GEMM (packed panels, register-tiled micro-kernel, threaded) vs `cblas_sgemm`
+- [x] f32 GEMM: packed panels, register-tiled micro-kernel (6 x 8 SSE, 8 x 12 NEON), threaded — 2.5x the axpy baseline on x86
+- [ ] GEMM benchmark against `cblas_sgemm` (macOS only)
 - [ ] Quantized GEMV with SDOT / SMMLA, on-the-fly int8 activation quantization
 - [ ] Fused tiled online-softmax attention, causal + sliding window, GQA, f16 KV
 - [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add

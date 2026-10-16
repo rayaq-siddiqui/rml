@@ -103,8 +103,9 @@ INSTANTIATE_TEST_SUITE_P(
                       GemmCase{4, 4, 0, false, false, 2}, GemmCase{17, 33, 300, false, false, 4},
                       GemmCase{17, 33, 300, true, false, 4}, GemmCase{17, 33, 300, false, true, 4},
                       GemmCase{17, 33, 300, true, true, 4}, GemmCase{128, 96, 513, false, false, 8},
-                      GemmCase{1, 1000, 64, false, true, 4},
-                      GemmCase{1000, 1, 64, false, false, 4}));
+                      GemmCase{1, 1000, 64, false, true, 4}, GemmCase{1000, 1, 64, false, false, 4},
+                      GemmCase{97, 193, 1, false, false, 3},
+                      GemmCase{200, 401, 257, true, true, 3}));
 
 }  // namespace
 }  // namespace rml::linalg

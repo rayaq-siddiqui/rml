@@ -7,7 +7,8 @@
 // Matrices are described by MatrixView, which carries a row and a column
 // stride, so a transposed operand is just a view with its strides swapped and
 // costs nothing to form. GemmRef is the scalar reference every faster kernel
-// is tested against; Gemm is the portable cache-blocked, threaded version.
+// is tested against; Gemm packs its operands into panels and runs a
+// register-tiled micro-kernel, threaded.
 
 #include <cstdint>
 

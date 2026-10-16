@@ -16,41 +16,55 @@ stride, so `A^T` is a view with swapped strides and costs no copy.
 makes its result close enough to exact that tolerances on faster kernels reflect only
 their own rounding.
 
-**Portable baseline: `Gemm`.**
+**Packed micro-kernel: `Gemm`.** The Goto/BLIS scheme, written once in GCC/Clang
+vector extensions (`float __attribute__((vector_size(16)))`), which lower to SSE on
+x86-64 and NEON on Apple Silicon.
 
-- If B's columns are strided (a transposed view), B is first packed to a contiguous
-  `k x n` buffer so the inner loop is always unit stride.
-- C is computed in tiles of 4 rows x 256 columns (4 KB, resident in L1). For each tile,
-  B is walked one row at a time over a 256-deep k block; each B row segment is loaded
-  once and applied to the 4 rows of the C tile with an axpy (`y += a * x`) over the
-  segment. The axpy takes `__restrict` pointers so the compiler vectorizes it without an
-  overlap check.
-- Registers hold only the broadcast A element and the axpy's vector temporaries. There
-  is no register tiling yet; that is the Phase 5 micro-kernel.
-- Row tiles are split across the thread pool with a grain of about 64K multiply-adds,
-  so small products stay on one thread.
+- k is cut into 256-deep slices. For each slice, B is packed into `NR`-column panels
+  (k-major, zero-padded at the right edge) and each 96-row block of A into `MR`-row
+  panels, so the micro-kernel reads two contiguous streams whatever the operands'
+  strides. Transposed views cost only a strided pack.
+- The micro-kernel holds an `MR x NR` tile of C in registers and does one rank-1 update
+  per step of k: `NR / 4` vector loads of B, `MR` scalar broadcasts of A,
+  `MR * NR / 4` vector multiply-adds.
+- Register budget: x86-64's baseline SSE has 16 vector registers, enough for a 6 x 8
+  tile (12 accumulators, 2 B vectors, 1 broadcast). NEON has 32, enough for 8 x 12
+  (24 accumulators, 3 B vectors, broadcasts). That tile does 24 multiply-adds per 3
+  loads instead of 12 per 2.
+- Cache budget: a packed A block (96 x 256 floats, 96 KB) sits in L2, and one B panel
+  (256 x 12 floats, 12 KB) sits in L1 while the micro-kernel sweeps the A block.
+- Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
+  tiles of C. A worker repacks A only when its row block changes. B is packed once per
+  k slice, in parallel over column chunks.
+- `alpha` and `beta` are applied when a tile is stored: `beta` on the first k slice
+  (never reading C when it is 0), and plain accumulation on later slices.
 
-**Test:** `gemm_test` compares `Gemm` with `GemmRef` over shapes from 1 x 1 x 1 to
-128 x 96 x 513, empty dimensions, every transpose combination, non-trivial `alpha` and
-`beta`, padded `ldc` (padding must be untouched) and 1–8 threads. Tolerance is
-`4e-6 * (k + 1)` absolute for inputs in [-1, 1]: f32 accumulation error grows with k.
+**Test:** `gemm_test` compares `Gemm` with `GemmRef` over these cases:
 
-| Linux x86_64 container, GCC 13 `-O3` | 1 thread | 4 threads |
+- shapes from 1 x 1 x 1 to 200 x 401 x 257, ragged against every panel and block
+  size, including k = 1;
+- empty dimensions and every transpose combination;
+- non-trivial `alpha` and `beta`;
+- a padded `ldc`, whose padding must be left untouched;
+- 1–8 threads.
+
+The tolerance is an absolute `4e-6 * (k + 1)` for inputs in [-1, 1], because f32
+accumulation error grows with k. The suite also runs under ASan, UBSan and TSan. The
+8 x 12 NEON tile is compiled and tested only in CI on `macos-14`.
+
+| Linux x86_64 container (4 cores), GCC 13 `-O3`, SSE2 | 1 thread | 4 threads |
 |---|---|---|
 | `GemmRef` 256³ | 1.6 GFLOP/s | — |
-| `Gemm` 64³ | 10.0 GFLOP/s | 7.0 GFLOP/s |
-| `Gemm` 256³ | 9.7 GFLOP/s | 24.4 GFLOP/s |
-| `Gemm` 1024³ | 8.3 GFLOP/s | 28.8 GFLOP/s |
+| `Gemm` 64³ | 20.3 GFLOP/s | 20.4 GFLOP/s |
+| `Gemm` 256³ | 22.3 GFLOP/s | 35.9 GFLOP/s |
+| `Gemm` 1024³ | 20.1 GFLOP/s | 61.7 GFLOP/s |
 
-GCC's `-O2` does not vectorize the axpy (its "very cheap" cost model skips loops with an
-unknown trip count), which costs 4x; hence `--config=opt` builds at `-O3`.
+The axpy baseline this replaced ran at 8–10 GFLOP/s on one thread and 29 GFLOP/s on four
+for 1024³.
 
 ## Planned (Phase 5)
 
-- **NEON f32 GEMM.** Pack A into `MR`-row panels and B into `NR`-column panels; an
-  `MR x NR` micro-kernel keeps the C block in registers (8 x 12 floats = 24 of the 32
-  NEON q-registers, plus A and B operands) and does `fmla` by lane. Compared against
-  `cblas_sgemm` from Accelerate in the benchmark only.
+- **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
 - **Quantized GEMV.** Activations quantized to int8 per 32-block on the fly; Q8_0 /
   Q4_0 weights dotted with `sdot` (or `smmla` for two rows at a time), scales applied per
   block in f32. Exact-integer tests against the scalar block dot product.
