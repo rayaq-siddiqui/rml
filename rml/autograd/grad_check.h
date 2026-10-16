@@ -36,6 +36,13 @@ using GradCheckFn = std::function<Variable(std::span<const Variable> inputs)>;
 Status GradCheck(const GradCheckFn& fn, std::span<const Tensor> inputs,
                  const GradCheckOptions& options = {});
 
+// The same check for variables that already exist, such as a module's
+// parameters: `fn` reads them by capture, and each is perturbed in place and
+// restored. Their gradients are cleared first and hold the analytic gradient
+// afterwards.
+Status GradCheckVariables(const std::function<Variable()>& fn, std::span<const Variable> vars,
+                          const GradCheckOptions& options = {});
+
 }  // namespace rml::autograd
 
 #endif  // RML_AUTOGRAD_GRAD_CHECK_H_

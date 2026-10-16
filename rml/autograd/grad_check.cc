@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <random>
 #include <span>
 #include <string>
@@ -41,15 +42,15 @@ double WeightedSum(const Tensor& out, const Tensor& weights) {
 
 }  // namespace
 
-Status GradCheck(const GradCheckFn& fn, std::span<const Tensor> inputs,
-                 const GradCheckOptions& options) {
-  std::vector<Variable> vars;
-  for (const Tensor& input : inputs) {
-    RML_CHECK(input.dtype() == DType::kF32, "GradCheck needs f32 inputs");
-    vars.emplace_back(input.Clone(), /*requires_grad=*/true);
+Status GradCheckVariables(const std::function<Variable()>& fn, std::span<const Variable> vars,
+                          const GradCheckOptions& options) {
+  for (Variable v : vars) {
+    RML_CHECK(v.value().dtype() == DType::kF32, "GradCheck needs f32 inputs");
+    RML_CHECK(v.is_leaf() && v.requires_grad(), "GradCheck needs leaves that require grad");
+    v.ZeroGrad();
   }
 
-  const Variable out = fn(vars);
+  const Variable out = fn();
   if (!out.requires_grad()) {
     return Status(StatusCode::kInvalidArgument, "the function's output does not require grad");
   }
@@ -63,9 +64,9 @@ Status GradCheck(const GradCheckFn& fn, std::span<const Tensor> inputs,
     for (std::int64_t j = 0; j < vars[i].numel(); ++j) {
       const float saved = x[j];
       x[j] = saved + options.epsilon;
-      const double plus = WeightedSum(fn(vars).value(), weights);
+      const double plus = WeightedSum(fn().value(), weights);
       x[j] = saved - options.epsilon;
-      const double minus = WeightedSum(fn(vars).value(), weights);
+      const double minus = WeightedSum(fn().value(), weights);
       x[j] = saved;
       const double numeric = (plus - minus) / (2.0 * options.epsilon);
       const double analytic = grad.defined() ? grad.data<float>()[j] : 0.0;
@@ -78,6 +79,16 @@ Status GradCheck(const GradCheckFn& fn, std::span<const Tensor> inputs,
     }
   }
   return OkStatus();
+}
+
+Status GradCheck(const GradCheckFn& fn, std::span<const Tensor> inputs,
+                 const GradCheckOptions& options) {
+  std::vector<Variable> vars;
+  for (const Tensor& input : inputs) {
+    RML_CHECK(input.dtype() == DType::kF32, "GradCheck needs f32 inputs");
+    vars.emplace_back(input.Clone(), /*requires_grad=*/true);
+  }
+  return GradCheckVariables([&] { return fn(vars); }, vars, options);
 }
 
 }  // namespace rml::autograd

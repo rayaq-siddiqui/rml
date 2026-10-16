@@ -9,6 +9,7 @@
 #include "rml/autograd/variable.h"
 #include "rml/core/ops.h"
 #include "rml/core/shape.h"
+#include "rml/core/status.h"
 #include "rml/core/tensor.h"
 
 namespace rml::autograd {
@@ -192,6 +193,18 @@ TEST(OpsGradTest, ComposedNetworkLayer) {
         return MeanAll(Neg(Select(LogSoftmax(MatMul(h, v[3]), 1), 1, 0)));
       },
       {x, w1, b1, w2});
+}
+
+TEST(GradCheckTest, ExistingVariablesArePerturbedInPlaceAndRestored) {
+  Variable w(Random(Shape{2, 3}), /*requires_grad=*/true);
+  Variable b(Random(Shape{3}, -1, 1, 5), /*requires_grad=*/true);
+  const Tensor before = w.value().Clone();
+  Tensor x = Random(Shape{4, 2}, -1, 1, 6);
+  std::vector<Variable> vars = {w, b};
+  Status status = GradCheckVariables([&] { return Tanh(MatMul(Variable(x), w) + b); }, vars);
+  EXPECT_TRUE(status.ok()) << status.message();
+  EXPECT_TRUE(AllClose(w.value(), before, 0, 0));
+  EXPECT_TRUE(w.grad().defined());
 }
 
 TEST(SumToTest, ReducesBroadcastAxes) {
