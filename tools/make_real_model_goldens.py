@@ -87,17 +87,28 @@ def read_safetensors(path):
         if name == "__metadata__":
             continue
         begin, end = info["data_offsets"]
-        raw = data[begin:end]
-        if info["dtype"] == "BF16":
-            values = (raw.view(np.uint16).astype(np.uint32) << 16).view(np.float32)
-        elif info["dtype"] == "F16":
-            values = raw.view(np.float16).astype(np.float32)
-        elif info["dtype"] == "F32":
-            values = np.array(raw.view(np.float32))
-        else:
+        if info["dtype"] not in ("BF16", "F16", "F32"):
             raise ValueError(f"{name}: unsupported dtype {info['dtype']}")
-        out[name] = values.reshape(info["shape"])
+        out[name] = MappedTensor(data[begin:end], info["dtype"], info["shape"])
     return out
+
+
+class MappedTensor:
+    """A tensor left in the mapped file until the reference reads it, so
+    checkpoints too large to hold in float32 still fit."""
+
+    def __init__(self, raw, dtype, shape):
+        self.raw, self.dtype, self.shape = raw, dtype, shape
+
+    def __array__(self, dtype=None, copy=None):
+        if self.dtype == "BF16":
+            values = (self.raw.view(np.uint16).astype(np.uint32) << 16).view(np.float32)
+        elif self.dtype == "F16":
+            values = self.raw.view(np.float16).astype(np.float32)
+        else:
+            values = np.array(self.raw.view(np.float32))
+        values = values.reshape(self.shape)
+        return values if dtype is None else values.astype(dtype)
 
 
 def read_weights(directory):

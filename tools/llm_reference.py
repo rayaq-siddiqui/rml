@@ -84,16 +84,35 @@ def rotate_half(x):
     return np.concatenate([-x[..., half:], x[..., :half]], axis=-1)
 
 
+class CastWeights:
+    """Casts each weight to dtype when it is read, so a checkpoint larger than
+    memory in float32 (OLMoE-1B-7B) never sits in memory whole."""
+
+    def __init__(self, weights, dtype, gemma):
+        self.weights, self.dtype, self.gemma = weights, dtype, gemma
+
+    def __contains__(self, name):
+        return name in self.weights
+
+    def __getitem__(self, name):
+        value = np.asarray(self.weights[name]).astype(self.dtype)
+        # Gemma stores its norm weights as offsets from one.
+        if self.gemma and name.endswith("norm.weight"):
+            value = value + 1.0
+        return value
+
+    def get(self, name, default):
+        return self[name] if name in self else default
+
+
 def forward(cfg, w, tokens, dtype=np.float64):
-    w = {k: v.astype(dtype) for k, v in w.items()}
     arch = cfg["model_type"]
     eps = cfg["rms_norm_eps"]
     heads, kv_heads = cfg["num_attention_heads"], cfg["num_key_value_heads"]
     head_dim = cfg.get("head_dim", cfg["hidden_size"] // heads)
     n = len(tokens)
     gemma = is_gemma(cfg)
-    if gemma:
-        w = {k: v + 1.0 if k.endswith("norm.weight") else v for k, v in w.items()}
+    w = CastWeights(w, dtype, gemma)
     act = gelu_tanh if gemma else silu
 
     def rope_tables(local):
@@ -167,13 +186,16 @@ def forward(cfg, w, tokens, dtype=np.float64):
                 normalize = cfg.get("norm_topk_prob", False)
             probs = softmax(h @ router.T)
             out = np.zeros_like(h)
+            experts = {}
             for t in range(n):
                 top = np.argsort(-probs[t], kind="stable")[: cfg["num_experts_per_tok"]]
                 weights = probs[t, top]
                 if normalize:
                     weights = weights / weights.sum()
                 for e, weight in zip(top, weights):
-                    gate, up, down = (w[name] for name in names[e])
+                    if e not in experts:
+                        experts[e] = [w[name] for name in names[e]]
+                    gate, up, down = experts[e]
                     out[t] += weight * (down @ (silu(gate @ h[t]) * (up @ h[t])))
             x = x + out
         else:
