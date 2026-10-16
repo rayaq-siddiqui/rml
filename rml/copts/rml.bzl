@@ -30,3 +30,20 @@ def rml_cc_test(name, srcs = None, deps = [], copts = [], **kwargs):
         ],
         **kwargs
     )
+
+def rml_cc_benchmark(name, srcs = None, deps = [], copts = [], **kwargs):
+    """A Google Benchmark program; `srcs` defaults to `<name>.cc`.
+
+    Run with `bazel run --config=opt //rml/<module>:<name>`.
+    """
+    cc_binary(
+        name = name,
+        srcs = srcs or [name + ".cc"],
+        copts = RML_COPTS + copts,
+        deps = deps + [
+            "@google_benchmark//:benchmark",
+            "@google_benchmark//:benchmark_main",
+        ],
+        testonly = True,
+        **kwargs
+    )

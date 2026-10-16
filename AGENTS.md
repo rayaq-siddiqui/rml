@@ -68,6 +68,7 @@ bazel test //...                  # fastbuild, all tests
 bazel test --config=opt //...     # optimized
 bazel test --config=asan //...    # also: ubsan, tsan
 bazel test //rml/core:dtype_test  # one test
+bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
 ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
@@ -76,7 +77,11 @@ Cloud sessions run on Linux x86_64 and cannot reach Hugging Face, `bcr.bazel.bui
 `releases.bazel.build`. A `~/.bazeliskrc` containing
 `BAZELISK_BASE_URL=https://github.com/bazelbuild/bazel/releases/download` makes bazelisk
 download Bazel from GitHub releases, and a gitignored `user.bazelrc` containing `common --config=cloud` switches to a GitHub mirror
-of the registry (`MODULE.bazel.lock` is gitignored because the mirror changes it). The
+of the registry (`MODULE.bazel.lock` is gitignored because the mirror changes it).
+GitHub source archives (`github.com/.../archive/...`) are blocked too; for a module whose
+registry entry downloads one (Google Benchmark), `git clone --depth 1 --branch <tag>` it
+under `~/.cache/rml-deps/` and add `common --override_module=<name>=<path>` to
+`user.bazelrc`. The
 container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
 does. NEON, Accelerate and Metal paths and the large-model tests are verified in CI
 (`macos-14`) or locally on the Mac. Say so in `docs/progress.md` when a change could not be
@@ -101,14 +106,15 @@ encode it.
 - Bazel: `BUILD.bazel` (not `BUILD`), `package(default_visibility =
   ["//visibility:private"])` with explicit `visibility` on public targets, the
   `layering_check` and `parse_headers` features on, and every target declared through
-  the `rml_cc_library` / `rml_cc_binary` / `rml_cc_test` macros from
+  the `rml_cc_library` / `rml_cc_binary` / `rml_cc_test` / `rml_cc_benchmark` macros from
   `//rml/copts:rml.bzl` so the warning flags (`-Werror`) apply.
 
 ## Testing
 
 - GoogleTest (with gMock when a fake is needed) is the unit-test framework; Google
-  Benchmark is the benchmark framework. Both are Google projects that share Abseil's
-  conventions and work natively with Bazel. Do not add Catch2 or doctest.
+  Benchmark is the benchmark framework (`rml_cc_benchmark(name = "foo_benchmark")`).
+  Both are Google projects that share Abseil's conventions and work natively with
+  Bazel. Do not add Catch2 or doctest.
 - `rml_cc_test(name = "foo_test", deps = [...])` links `gtest_main`; tests live in
   `namespace rml { namespace { ... } }`.
 - Prefer `EXPECT_*` so one run reports every failure; use `ASSERT_*` only when the rest
