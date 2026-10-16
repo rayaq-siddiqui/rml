@@ -1,0 +1,55 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "chat_lib",
+    srcs = ["chat.cc"],
+    hdrs = ["chat.h"],
+    deps = [
+        "//rml/core:status",
+        "//rml/io:gguf",
+        "//rml/llm:chat_template",
+        "//rml/llm:config",
+        "//rml/llm:decoder",
+        "//rml/llm:generation",
+        "//rml/llm:gguf_tokenizer",
+        "//rml/llm:hf_tokenizer",
+        "//rml/llm:sampler",
+        "//rml/llm:tokenizer",
+        "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_binary(
+    name = "rml-chat",
+    srcs = ["main.cc"],
+    deps = [
+        ":chat_lib",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/llm:generation",
+        "//rml/llm:sampler",
+    ],
+)
+
+rml_cc_test(
+    name = "chat_test",
+    data = ["//rml/llm:testdata/models/qwen2.gguf"],
+    deps = [
+        ":chat_lib",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/llm:chat_template",
+        "//rml/llm:config",
+        "//rml/llm:decoder",
+        "//rml/llm:sampler",
+        "//rml/llm:tokenizer",
+    ],
+)

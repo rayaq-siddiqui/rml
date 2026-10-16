@@ -42,11 +42,12 @@ Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`)
 bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
-Chat with a local model, coming in Phase 4:
+Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
+interactive session; `--help` lists the sampling options):
 
 ```sh
-bazel run --config=opt //examples:rml-chat -- --model models/llama-3.1-8b-q4_k_m.gguf \
-    --prompt "Explain attention in one paragraph."
+bazel run --config=opt //examples/rml_chat:rml-chat -- \
+    $PWD/models/llama-3.1-8b-q4_k_m.gguf --prompt "Explain attention in one paragraph."
 ```
 
 ## Models

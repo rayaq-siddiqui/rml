@@ -8,6 +8,11 @@ package(
     ],
 )
 
+exports_files(
+    ["testdata/models/qwen2.gguf"],
+    visibility = ["//examples/rml_chat:__pkg__"],
+)
+
 rml_cc_library(
     name = "unicode",
     srcs = [
