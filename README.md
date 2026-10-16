@@ -58,6 +58,13 @@ Train a Vision Transformer on the same glyphs, cut into 3x3 patches (`[seed] [ep
 bazel run --config=opt //examples/vit
 ```
 
+Classify the nodes of a graph from ten labels per class with a graph convolutional network,
+next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
+
+```sh
+bazel run --config=opt //examples/gnn
+```
+
 Train a variational autoencoder with a 2-D latent on 8x8 bars images and print what the
 decoder draws across the latent plane:
 

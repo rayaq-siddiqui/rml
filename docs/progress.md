@@ -88,6 +88,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Flow matching: `examples/flow_matching` regresses the straight-path velocity x1 - x0 with the same MLP on Fourier time features and samples by Euler steps from N(0, I) on the same ring; one step lands every sample near the centre, 4 steps put 41 to 48% within 3 sd of a mode and 32 steps 63 to 75%, split 9 to 15% per mode
 - [x] GAN: `examples/gan` trains an MLP generator from 8-D noise against an MLP discriminator on the same ring with the non-saturating loss and Adam (beta1 0.5), snapshotting fixed eval noise every 500 steps; after 3000 steps 30 to 52% of samples land within 3 sd of a mode across seeds, all or nearly all modes covered but one taking up to 47% of them, the start of mode collapse that longer training makes worse
 - [x] Vision Transformer: `examples/vit` cuts the 12x12 glyph images from `examples/cnn` into sixteen 3x3 patches, embeds them with a class token and learned position embeddings, and classifies with two non-causal Transformer blocks; 12000 images and 5 epochs reach 85 to 89% test accuracy with 27k parameters, below the CNN's 94% on 4000, and tests check that without position embeddings the output ignores patch order
+- [x] Graph neural network: `examples/gnn` trains a two-layer GCN (A_hat = D^-1/2 (A + I) D^-1/2) on a 400-node stochastic block model whose node features are their class mean under heavy noise; with 10 labels per class it classifies 96 to 99% of the other nodes, against 64 to 72% for an MLP of the same width on the features alone
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
 ## Concept coverage
@@ -115,8 +116,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | neural-networks | backpropagation, computation-graphs | autograd |
 | neural-networks | optimizers, learning-rate-schedules, training-loop | optim |
 | architectures | cnns, rnns-and-lstms, transformer, autoencoders, mixture-of-experts | nn, llm |
-| architectures | vision-transformer | examples (vit) |
-| architectures | graph-neural-networks, state-space-models | Phase 7 examples |
+| architectures | vision-transformer, graph-neural-networks | examples (vit, gnn) |
+| architectures | state-space-models | Phase 7 examples |
 | generative | autoregressive-models | llm |
 | generative | variational-autoencoders, diffusion-models, flow-matching, gans | examples (vae, diffusion, flow_matching, gan) |
 | generative | diffusion-unet | Phase 7 examples |
@@ -162,5 +163,5 @@ marked "—" are prose-only on the site or belong to a later phase.
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
 2. Gemma 3's tokenizer and chat template once real weights are available.
 3. Concept pages still marked "Phase 7 examples" in the coverage table:
-   diffusion-unet, graph-neural-networks, state-space-models, encoder-only,
+   diffusion-unet, state-space-models, encoder-only,
    fine-tuning, preference-optimization and time-series, each as a small tested example.
