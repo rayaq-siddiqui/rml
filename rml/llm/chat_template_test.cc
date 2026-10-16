@@ -52,7 +52,7 @@ TEST(ChatTemplateTest, Zephyr) {
 
 TEST(ChatTemplateTest, TuluEndsOnlyAssistantTurnsWithEndOfText) {
   EXPECT_EQ(Format(ChatFormat::kTulu, kConversation),
-            "<|system|>\nBe brief.\n"
+            "<|endoftext|><|system|>\nBe brief.\n"
             "<|user|>\nHi\n"
             "<|assistant|>\nHello!<|endoftext|>\n"
             "<|user|>\nBye\n"

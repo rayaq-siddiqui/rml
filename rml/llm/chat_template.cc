@@ -49,7 +49,9 @@ std::string Tagged(std::span<const ChatMessage> messages, bool add_generation_pr
 
 // Like Zephyr, but only the assistant's turns end with the end-of-text token.
 std::string Tulu(std::span<const ChatMessage> messages, bool add_generation_prompt) {
-  std::string out;
+  // OLMo's tokenizer adds no beginning-of-sequence token, so its template
+  // writes one.
+  std::string out = "<|endoftext|>";
   for (const ChatMessage& message : messages) {
     out.append("<|").append(message.role).append("|>\n").append(message.content);
     out.append(message.role == "assistant" ? "<|endoftext|>\n" : "\n");
