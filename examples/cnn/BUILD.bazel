@@ -12,6 +12,7 @@ rml_cc_library(
     name = "cnn_lib",
     srcs = ["cnn.cc"],
     hdrs = ["cnn.h"],
+    visibility = ["//examples:__subpackages__"],
     deps = [
         "//rml/autograd:variable",
         "//rml/core:dtype",

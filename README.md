@@ -51,6 +51,13 @@ stays at the error of predicting the mean):
 bazel run --config=opt //examples/rnn
 ```
 
+Train a Vision Transformer on the same glyphs, cut into 3x3 patches (`[seed] [epochs]
+[train_size]`):
+
+```sh
+bazel run --config=opt //examples/vit
+```
+
 Train a variational autoencoder with a 2-D latent on 8x8 bars images and print what the
 decoder draws across the latent plane:
 
