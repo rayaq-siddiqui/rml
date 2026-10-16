@@ -1,0 +1,22 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "philox",
+    srcs = ["philox.cc"],
+    hdrs = ["philox.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:check"],
+)
+
+rml_cc_test(
+    name = "philox_test",
+    deps = [":philox"],
+)
