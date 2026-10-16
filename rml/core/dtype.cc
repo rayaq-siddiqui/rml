@@ -96,6 +96,20 @@ float Float16::ToFloat() const {
   return std::bit_cast<float>(out);
 }
 
+void HalfToFloat(const Float16* src, float* dst, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) {
+    const std::uint32_t h = src[i].bits;
+    // Exponent and mantissa shifted into f32 position, then multiplied by
+    // 2^112 to rebias the exponent from 15 to 127; a subnormal half becomes
+    // the right normal float exactly. Infinity and NaN land at 2^16 or above
+    // and take the all-ones exponent, keeping their mantissa.
+    const float scaled = std::bit_cast<float>((h & 0x7fffu) << 13) * 0x1p112f;
+    std::uint32_t u = std::bit_cast<std::uint32_t>(scaled);
+    if (scaled >= 65536.0f) u |= 0x7f800000u;
+    dst[i] = std::bit_cast<float>(u | ((h & 0x8000u) << 16));
+  }
+}
+
 BFloat16 BFloat16::FromFloat(float f) {
   const std::uint32_t x = std::bit_cast<std::uint32_t>(f);
   if ((x & 0x7fffffffu) > 0x7f800000u) {

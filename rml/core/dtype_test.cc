@@ -1,9 +1,13 @@
 #include "rml/core/dtype.h"
 
+#include <bit>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <random>
+#include <vector>
 
 #include "gtest/gtest.h"
 
@@ -75,6 +79,20 @@ TEST(Float16, MatchesCompilerConversion) {
   }
 }
 #endif
+
+TEST(Float16, BulkConversionMatchesToFloatForEveryHalf) {
+  std::vector<Float16> halves(1 << 16);
+  for (std::uint32_t b = 0; b < halves.size(); ++b) {
+    halves[b] = Float16::FromBits(static_cast<std::uint16_t>(b));
+  }
+  std::vector<float> floats(halves.size());
+  HalfToFloat(halves.data(), floats.data(), halves.size());
+  for (std::size_t b = 0; b < halves.size(); ++b) {
+    EXPECT_EQ(std::bit_cast<std::uint32_t>(floats[b]),
+              std::bit_cast<std::uint32_t>(halves[b].ToFloat()))
+        << std::hex << b;
+  }
+}
 
 TEST(BFloat16, KnownValues) {
   EXPECT_EQ(BFloat16::FromFloat(1.0f).bits, 0x3f80);
