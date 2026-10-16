@@ -77,17 +77,11 @@ TEST(TimestepEmbeddingTest, IsSinesThenCosines) {
 TEST(RingDataTest, EveryModeGetsAboutAnEighthOfThePoints) {
   constexpr std::int64_t kPoints = 8000;
   const Tensor points = MakeRingData(kPoints, 5);
-  std::vector<std::int64_t> counts(kRingModes);
-  std::int64_t near = 0;
-  for (std::int64_t i = 0; i < kPoints; ++i) {
-    const std::int64_t mode = NearestRingMode(points.At<float>({i, 0}), points.At<float>({i, 1}));
-    if (mode < 0) continue;
-    ++near;
-    ++counts[static_cast<std::size_t>(mode)];
-  }
+  std::vector<float> share;
   // A 2-D Gaussian keeps 1 - exp(-9 / 2) = 98.9% of its mass within 3 sd.
-  EXPECT_NEAR(static_cast<double>(near) / kPoints, 0.989, 0.005);
-  for (const std::int64_t count : counts) EXPECT_NEAR(static_cast<double>(count), kPoints / 8, 100);
+  EXPECT_NEAR(NearRingModeFraction(points, &share), 0.989, 0.005);
+  ASSERT_EQ(share.size(), static_cast<std::size_t>(kRingModes));
+  for (const float s : share) EXPECT_NEAR(s, 0.125, 0.0125);
   EXPECT_EQ(NearestRingMode(0, kRingRadius), 2);
   EXPECT_EQ(NearestRingMode(0, 0), -1);
 }

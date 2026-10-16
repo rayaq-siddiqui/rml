@@ -53,6 +53,10 @@ Tensor MakeRingData(std::int64_t n, std::uint64_t seed);
 // The index of the mode within 3 standard deviations of (x, y), or -1.
 std::int64_t NearestRingMode(float x, float y);
 
+// The fraction of [n, 2] `points` within 3 standard deviations of a mode and,
+// if `mode_share` is not null, the fraction of those at each mode.
+float NearRingModeFraction(const Tensor& points, std::vector<float>* mode_share);
+
 struct DiffusionOptions {
   std::int64_t steps = 100;
   float beta_start = 1e-4f;

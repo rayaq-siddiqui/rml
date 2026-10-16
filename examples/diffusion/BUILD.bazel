@@ -12,6 +12,7 @@ rml_cc_library(
     name = "diffusion_lib",
     srcs = ["diffusion.cc"],
     hdrs = ["diffusion.h"],
+    visibility = ["//examples:__subpackages__"],
     deps = [
         "//rml/autograd:ops",
         "//rml/autograd:variable",

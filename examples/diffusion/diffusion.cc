@@ -92,26 +92,6 @@ Tensor Sample(NoisePredictor& model, const NoiseSchedule& schedule, std::int64_t
   return x;
 }
 
-float NearModeFraction(const Tensor& points, std::vector<float>* mode_share) {
-  const std::int64_t n = points.shape()[0];
-  std::vector<std::int64_t> counts(kRingModes);
-  std::int64_t near = 0;
-  for (std::int64_t i = 0; i < n; ++i) {
-    const std::int64_t mode =
-        NearestRingMode(points.data<float>()[2 * i], points.data<float>()[2 * i + 1]);
-    if (mode < 0) continue;
-    ++near;
-    ++counts[static_cast<std::size_t>(mode)];
-  }
-  if (mode_share != nullptr) {
-    mode_share->clear();
-    for (const std::int64_t count : counts) {
-      mode_share->push_back(near > 0 ? static_cast<float>(count) / static_cast<float>(near) : 0);
-    }
-  }
-  return static_cast<float>(near) / static_cast<float>(n);
-}
-
 }  // namespace
 
 NoiseSchedule LinearNoiseSchedule(std::int64_t steps, float beta_start, float beta_end) {
@@ -190,6 +170,26 @@ std::int64_t NearestRingMode(float x, float y) {
   return -1;
 }
 
+float NearRingModeFraction(const Tensor& points, std::vector<float>* mode_share) {
+  const std::int64_t n = points.shape()[0];
+  std::vector<std::int64_t> counts(kRingModes);
+  std::int64_t near = 0;
+  for (std::int64_t i = 0; i < n; ++i) {
+    const std::int64_t mode =
+        NearestRingMode(points.data<float>()[2 * i], points.data<float>()[2 * i + 1]);
+    if (mode < 0) continue;
+    ++near;
+    ++counts[static_cast<std::size_t>(mode)];
+  }
+  if (mode_share != nullptr) {
+    mode_share->clear();
+    for (const std::int64_t count : counts) {
+      mode_share->push_back(near > 0 ? static_cast<float>(count) / static_cast<float>(near) : 0);
+    }
+  }
+  return static_cast<float>(near) / static_cast<float>(n);
+}
+
 DiffusionResult TrainDiffusion(const DiffusionOptions& options) {
   const NoiseSchedule schedule =
       LinearNoiseSchedule(options.steps, options.beta_start, options.beta_end);
@@ -226,9 +226,9 @@ DiffusionResult TrainDiffusion(const DiffusionOptions& options) {
   }
 
   result.samples = Sample(model, schedule, options.num_samples, gen);
-  result.near_mode_fraction = NearModeFraction(result.samples, &result.mode_share);
+  result.near_mode_fraction = NearRingModeFraction(result.samples, &result.mode_share);
   result.baseline_near_mode_fraction =
-      NearModeFraction(random::Normal(Shape{options.num_samples, 2}, gen), nullptr);
+      NearRingModeFraction(random::Normal(Shape{options.num_samples, 2}, gen), nullptr);
   return result;
 }
 
