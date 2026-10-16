@@ -16,10 +16,36 @@ rml_cc_library(
     deps = ["//rml/core:status"],
 )
 
+rml_cc_library(
+    name = "safetensors",
+    srcs = ["safetensors.cc"],
+    hdrs = ["safetensors.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":mapped_file",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "@nlohmann_json//:json",
+    ],
+)
+
 rml_cc_test(
     name = "mapped_file_test",
     deps = [
         ":mapped_file",
         "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "safetensors_test",
+    deps = [
+        ":safetensors",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
     ],
 )
