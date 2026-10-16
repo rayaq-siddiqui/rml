@@ -1,0 +1,119 @@
+# PROGRESS
+
+Phase checklist, deviations and next steps. Update this file every session.
+
+Milestone definition of done: on a 16 GB Apple Silicon Mac, `rml-chat` loads Llama 3.1 8B
+Instruct at 4-bit by mmap, stays under ~11 GB peak RSS, matches the reference top-1 tokens
+on the golden prompts, decodes within 1.5× of llama.cpp's CPU tokens/s on the same file,
+and every module has tests that pass in CI. Memory math: [`docs/models.md`](docs/models.md).
+
+## Status
+
+Current phase: **1 — Core**.
+
+## Phase 1 — Core
+
+- [ ] CMake skeleton (C++20, Ninja, GoogleTest via FetchContent, sanitizer option, warnings as errors)
+- [ ] CI: GitHub Actions `macos-14`, Release + Debug ASan/UBSan, plus `ubuntu-latest` for portability
+- [ ] `Status` / `Expected<T>` error types
+- [ ] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
+- [ ] 64-byte aligned allocator, bump arena with reset/markers, allocation counter (debug)
+- [ ] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
+- [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
+- [ ] Persistent thread pool with `parallel_for`
+- [ ] Naive reference GEMM (`linalg::matmul_ref`) + batched matmul
+- [ ] README with build instructions
+
+## Phase 2 — Autograd + nn + optim + data
+
+- [ ] Reverse-mode tape, `grad_fn` graph, `no_grad`, `detach`, custom `Function`, numerical gradient checker
+- [ ] `random/`: Philox RNG, Bernoulli / Categorical / Normal, `log_prob`, KL
+- [ ] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
+- [ ] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
+- [ ] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
+- [ ] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
+- [ ] `io/`: training checkpoint save/load
+- [ ] Examples: MLP on a synthetic MNIST stand-in to a stated accuracy; ~10M-param char GPT whose loss falls; same seed ⇒ same result
+
+## Phase 3 — Classical ML + metrics + linalg
+
+- [ ] `linalg/`: LU, QR (Householder), Cholesky, symmetric eigensolver, SVD, norms, condition number
+- [ ] `metrics/`: confusion matrix, precision/recall/F1, ROC-AUC, PR-AUC, log loss, R², ECE
+- [ ] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes
+- [ ] `tools/make_sklearn_fixtures.py` + fixture tests
+
+## Phase 4 — LLM inference, correct first
+
+- [ ] `io/`: safetensors (mmap, sharded `index.json`), GGUF (mmap, metadata, tensor table)
+- [ ] Tokenizers: byte-level BPE from `tokenizer.json`, SentencePiece; ids match reference exactly
+- [ ] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
+- [ ] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
+- [ ] `rml-chat` CLI
+- [ ] `tools/make_fixtures.py` + golden tests: toy config → SmolLM2-135M → TinyLlama → Llama 3.1 8B (Q8_0 / Q4)
+
+## Phase 5 — Fast on CPU
+
+- [ ] NEON f32 GEMM (packed panels, register-tiled micro-kernel, threaded) vs `cblas_sgemm`
+- [ ] Quantized GEMV with SDOT / SMMLA, on-the-fly int8 activation quantization
+- [ ] Fused tiled online-softmax attention, causal + sliding window, GQA, f16 KV
+- [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add
+- [ ] Zero allocations per decoded token, verified by the debug allocation counter
+- [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS
+
+## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
+
+## Phase 7 — Breadth (CNN, RNN/LSTM, VAE, diffusion toy, RL toy)
+
+## Concept coverage
+
+Each page on https://rayaq.ca/ml-models maps to the module that implements it. Pages
+marked "—" are prose-only on the site or belong to a later phase.
+
+| Area | Page slug | Module |
+|---|---|---|
+| foundations | tensors-and-shapes | core |
+| foundations | vectors-and-dot-products | core, linalg |
+| foundations | matrix-multiplication | linalg (GEMM) |
+| foundations | linear-algebra-toolkit | linalg (SVD, eigen) |
+| foundations | matrix-decompositions | linalg (LU, QR, Cholesky, norms) |
+| foundations | derivatives-and-gradients, chain-rule | autograd |
+| foundations | probability-and-distributions, expectation-and-variance, bayes-rule, entropy-and-kl | random |
+| core-ml | loss-functions | losses |
+| core-ml | regularization | optim (weight decay), nn (dropout) |
+| core-ml | learning-paradigms, generalization, bias-variance, overfitting | examples |
+| data-evaluation | data-splits, cross-validation, preprocessing, missing-data, class-imbalance | data |
+| data-evaluation | classification-metrics, regression-metrics, calibration | metrics |
+| data-evaluation | data-leakage, uncertainty | examples / docs |
+| classical-ml | linear-regression … pca (9 pages) | classical |
+| neural-networks | neurons-and-layers, activation-functions, initialization, layernorm-and-residuals | nn |
+| neural-networks | backpropagation, computation-graphs | autograd |
+| neural-networks | optimizers, learning-rate-schedules, training-loop | optim |
+| architectures | cnns, rnns-and-lstms, transformer, autoencoders, mixture-of-experts | nn, llm |
+| architectures | graph-neural-networks, vision-transformer, state-space-models | Phase 7 examples |
+| generative | autoregressive-models | llm |
+| generative | variational-autoencoders, gans, diffusion-models, diffusion-unet, flow-matching | Phase 7 examples |
+| language-models | tokenization, embeddings, positional-encoding, attention, decoder-only-llm, decoding, kv-cache | llm |
+| language-models | encoder-only, pretraining, fine-tuning, preference-optimization | Phase 7 examples |
+| retrieval | similarity-search, vector-indexes, … | Phase 7 examples |
+| training-systems | gpu-execution, mixed-precision | backend |
+| training-systems | data-loading-and-batching | data |
+| training-systems | gradient-accumulation | optim |
+| training-systems | checkpointing | io |
+| training-systems | profiling | profile |
+| training-systems | distributed-training | — |
+| inference | quantization | quant |
+| inference | latency-and-throughput | profile |
+| inference | reproducibility | random |
+| inference | distillation, model-serving, monitoring-and-drift | — |
+| specialized | reinforcement-learning, time-series, … | Phase 7 examples |
+
+## Deviations
+
+- Development sessions run in a Linux x86_64 container with no Hugging Face access. NEON,
+  Accelerate and Metal code and every model-weight test are verified in CI on `macos-14`
+  or locally on the Mac, not in the session that writes them.
+
+## Next steps
+
+1. CMake skeleton and CI.
+2. Core types, then tensors, ops, thread pool, reference GEMM.
