@@ -420,6 +420,7 @@ rml_cc_library(
         ":kv_cache",
         ":sampler",
         ":tokenizer",
+        "//rml/core:dtype",
         "//rml/core:status",
     ],
 )
@@ -433,6 +434,7 @@ rml_cc_test(
         ":kv_cache",
         ":sampler",
         ":tokenizer",
+        "//rml/core:dtype",
         "//rml/core:status",
     ],
 )

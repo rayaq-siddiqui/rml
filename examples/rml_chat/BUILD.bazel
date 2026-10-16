@@ -13,6 +13,7 @@ rml_cc_library(
     srcs = ["chat.cc"],
     hdrs = ["chat.h"],
     deps = [
+        "//rml/core:dtype",
         "//rml/core:status",
         "//rml/io:gguf",
         "//rml/llm:chat_template",
@@ -32,6 +33,7 @@ rml_cc_binary(
     srcs = ["main.cc"],
     deps = [
         ":chat_lib",
+        "//rml/core:dtype",
         "//rml/core:status",
         "//rml/core:thread_pool",
         "//rml/llm:generation",

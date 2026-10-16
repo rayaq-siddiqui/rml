@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
 #include "rml/llm/kv_cache.h"
@@ -138,6 +139,17 @@ TEST(SessionTest, RejectsBadRequests) {
   EXPECT_EQ(session.Generate(std::vector<TokenId>{1, 999}, 4, ignore).status().code(),
             StatusCode::kInvalidArgument);
   EXPECT_EQ(Session::Create(model, {.top_p = 0.0f}, 4, {}).status().code(),
+            StatusCode::kInvalidArgument);
+}
+
+TEST(SessionTest, CacheDtypeIsSelectable) {
+  DecoderLM model = LoadModel();
+  for (DType dtype : {DType::kF32, DType::kF16, DType::kI8}) {
+    Expected<Session> session = Session::Create(model, {.temperature = 0.0f}, 32, {}, dtype);
+    ASSERT_TRUE(session.has_value()) << session.status().message();
+    EXPECT_EQ(Generate(*session, kPrompt, 6).size(), 6u) << DTypeName(dtype);
+  }
+  EXPECT_EQ(Session::Create(model, {}, 32, {}, DType::kI32).status().code(),
             StatusCode::kInvalidArgument);
 }
 

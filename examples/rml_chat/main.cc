@@ -18,6 +18,7 @@
 #include <system_error>
 
 #include "examples/rml_chat/chat.h"
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/llm/generation.h"
@@ -41,6 +42,7 @@ MODEL is a .gguf file or a Hugging Face directory (config.json,
   --repeat-penalty X     (default 1.1)
   --seed N               (default 0)
   --ctx N                context length in tokens (default 4096)
+  --kv TYPE              KV cache entries: f32, f16 or i8 (default f16)
   --max-tokens N         reply length limit (default 512)
   --threads N            (default: all cores)
 )";
@@ -58,6 +60,16 @@ bool ParseNumber(std::string_view text, T& out) {
   const char* end = text.data() + text.size();
   auto [ptr, ec] = std::from_chars(text.data(), end, out);
   return ec == std::errc() && ptr == end;
+}
+
+bool ParseKvDtype(std::string_view text, rml::DType& out) {
+  for (rml::DType dtype : {rml::DType::kF32, rml::DType::kF16, rml::DType::kI8}) {
+    if (text == rml::DTypeName(dtype)) {
+      out = dtype;
+      return true;
+    }
+  }
+  return false;
 }
 
 std::optional<Flags> ParseFlags(int argc, char** argv) {
@@ -106,6 +118,8 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
       ok = ParseNumber(value, sampler.seed);
     } else if (arg == "--ctx") {
       ok = ParseNumber(value, flags.options.context_size);
+    } else if (arg == "--kv") {
+      ok = ParseKvDtype(value, flags.options.kv_dtype);
     } else if (arg == "--max-tokens") {
       ok = ParseNumber(value, flags.options.max_new_tokens);
     } else if (arg == "--threads") {

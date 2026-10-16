@@ -25,9 +25,10 @@ double SecondsSince(std::chrono::steady_clock::time_point start) {
 }  // namespace
 
 Expected<Session> Session::Create(DecoderLM& model, const SamplerConfig& sampler,
-                                  std::int64_t context_size, std::vector<TokenId> stop_ids) {
+                                  std::int64_t context_size, std::vector<TokenId> stop_ids,
+                                  DType kv_dtype) {
   RML_ASSIGN_OR_RETURN(Sampler s, Sampler::Create(sampler, model.config().vocab_size));
-  RML_ASSIGN_OR_RETURN(KvCache cache, model.NewCache(context_size));
+  RML_ASSIGN_OR_RETURN(KvCache cache, model.NewCache(context_size, kv_dtype));
   return Session(model, std::move(s), std::move(cache), std::move(stop_ids));
 }
 

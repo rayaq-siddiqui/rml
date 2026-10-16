@@ -15,6 +15,7 @@
 #include <span>
 #include <vector>
 
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
 #include "rml/llm/kv_cache.h"
@@ -40,10 +41,11 @@ struct GenerationStats {
 
 class Session {
  public:
-  // A cache of `context_size` tokens for `model`, which must outlive the
-  // session. Generation ends at any of `stop_ids`.
+  // A cache of `context_size` tokens of `kv_dtype` for `model`, which must
+  // outlive the session. Generation ends at any of `stop_ids`.
   static Expected<Session> Create(DecoderLM& model, const SamplerConfig& sampler,
-                                  std::int64_t context_size, std::vector<TokenId> stop_ids);
+                                  std::int64_t context_size, std::vector<TokenId> stop_ids,
+                                  DType kv_dtype = DType::kF16);
 
   // Makes `prompt` the context, then samples up to `max_new_tokens` tokens,
   // passing each to `on_token` (return false to stop). InvalidArgument for an

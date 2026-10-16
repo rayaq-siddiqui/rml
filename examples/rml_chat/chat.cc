@@ -119,9 +119,9 @@ Expected<Chat> Chat::Create(ChatModel& model, const ChatOptions& options) {
   if (options.max_new_tokens <= 0) {
     return InvalidArgumentError("chat: max_new_tokens must be positive");
   }
-  RML_ASSIGN_OR_RETURN(
-      llm::Session session,
-      llm::Session::Create(model.model, options.sampler, options.context_size, model.stop_ids));
+  RML_ASSIGN_OR_RETURN(llm::Session session,
+                       llm::Session::Create(model.model, options.sampler, options.context_size,
+                                            model.stop_ids, options.kv_dtype));
   return Chat(model, options, std::move(session));
 }
 

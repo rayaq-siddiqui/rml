@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/chat_template.h"
 #include "rml/llm/config.h"
@@ -44,6 +45,7 @@ std::vector<llm::TokenId> StopIds(const llm::ModelConfig& config, const llm::Tok
 struct ChatOptions {
   llm::SamplerConfig sampler;
   std::int64_t context_size = 4096;
+  DType kv_dtype = DType::kF16;
   std::int64_t max_new_tokens = 512;
   std::string system_prompt;
 };
