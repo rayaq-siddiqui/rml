@@ -36,6 +36,32 @@ jobs:
       - name: Test
         run: bazel test --config=${{ matrix.config }} //...
 
+  # Golden tests on real checkpoints small enough to download on every run.
+  real-models:
+    name: ${{ matrix.os }} real models
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-24.04]
+    env:
+      SMOLLM2_REVISION: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-${{ matrix.os }}-real-models-${{ hashFiles('MODULE.bazel', '.bazelversion') }}
+          restore-keys: bazel-${{ matrix.os }}-real-models-
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: models-smollm2-${{ env.SMOLLM2_REVISION }}
+      - name: Download
+        run: python3 tools/download_model.py HuggingFaceTB/SmolLM2-135M-Instruct --revision "$SMOLLM2_REVISION"
+      - name: Test
+        run: bazel test --config=opt //rml/llm:real_model_test --test_env=RML_MODELS_DIR="$PWD/models" --test_output=errors
+
   format:
     runs-on: ubuntu-24.04
     steps:
