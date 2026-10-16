@@ -323,3 +323,30 @@ rml_cc_test(
         "//rml/core:status",
     ],
 )
+
+rml_cc_library(
+    name = "generation",
+    srcs = ["generation.cc"],
+    hdrs = ["generation.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":decoder",
+        ":kv_cache",
+        ":sampler",
+        ":tokenizer",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "generation_test",
+    data = ["testdata/models/qwen2.gguf"],
+    deps = [
+        ":decoder",
+        ":generation",
+        ":kv_cache",
+        ":sampler",
+        ":tokenizer",
+        "//rml/core:status",
+    ],
+)
