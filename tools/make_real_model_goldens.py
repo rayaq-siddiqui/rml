@@ -57,6 +57,12 @@ def chat_prompt(fmt, messages):
     if fmt == "zephyr":
         text = "".join(f"<|{m['role']}|>\n{m['content']}</s>\n" for m in messages)
         return text + "<|assistant|>\n"
+    if fmt == "tulu":
+        text = ""
+        for m in messages:
+            end = "<|endoftext|>\n" if m["role"] == "assistant" else "\n"
+            text += f"<|{m['role']}|>\n{m['content']}{end}"
+        return text + "<|assistant|>\n"
     if fmt == "llama3":
         text = "".join(
             f"<|start_header_id|>{m['role']}<|end_header_id|>\n\n{m['content'].strip()}<|eot_id|>"
