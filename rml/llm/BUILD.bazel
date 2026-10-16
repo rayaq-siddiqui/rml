@@ -340,6 +340,20 @@ rml_cc_test(
     ],
 )
 
+rml_cc_test(
+    name = "decoder_alloc_test",
+    srcs = ["decoder_alloc_test.cc"],
+    data = glob(["testdata/models/*.gguf"]),
+    deps = [
+        ":decoder",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+    ],
+)
+
 rml_cc_library(
     name = "sampler",
     srcs = ["sampler.cc"],

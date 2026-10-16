@@ -66,7 +66,7 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 - [x] Fused tiled online-softmax attention, causal + sliding window, GQA — 2.8x the two-pass reference
 - [x] f16 KV cache (default for `NewCache`), widened per row inside the attention tile
 - [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add
-- [ ] Zero allocations per decoded token, verified by the debug allocation counter
+- [x] Zero allocations per decoded token, verified by `decoder_alloc_test` (counts every `operator new`; dense, MoE, q8_0, serial and pooled)
 - [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
