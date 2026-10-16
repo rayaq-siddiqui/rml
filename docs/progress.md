@@ -40,7 +40,7 @@ Current phase: **3 — Classical ML + metrics + linalg**. Phases 1–2 are compl
 
 ## Phase 3 — Classical ML + metrics + linalg
 
-- [ ] `linalg/`: LU, QR (Householder), Cholesky, symmetric eigensolver, SVD, norms, condition number
+- [x] `linalg/`: LU, QR (Householder), Cholesky, symmetric eigensolver, SVD, norms, condition number, rank, pseudo-inverse
 - [ ] `metrics/`: confusion matrix, precision/recall/F1, ROC-AUC, PR-AUC, log loss, R², ECE
 - [ ] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes
 - [ ] `tools/make_sklearn_fixtures.py` + fixture tests
@@ -126,5 +126,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Phase 3: linalg decompositions (LU, QR, Cholesky, eigen, SVD).
-2. metrics, then classical models and sklearn fixtures.
+1. Phase 3: metrics (confusion matrix, precision/recall/F1, ROC-AUC, PR-AUC, log loss, R², ECE).
+2. classical models, then sklearn fixtures.
