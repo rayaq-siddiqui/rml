@@ -271,3 +271,21 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_test(
+    name = "sklearn_fixture_test",
+    data = ["testdata/sklearn.json"],
+    deps = [
+        ":decision_tree",
+        ":kmeans",
+        ":knn",
+        ":linear_regression",
+        ":logistic_regression",
+        ":naive_bayes",
+        ":pca",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "@nlohmann_json//:json",
+    ],
+)
