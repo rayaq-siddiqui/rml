@@ -86,3 +86,24 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "regression",
+    srcs = ["regression.cc"],
+    hdrs = ["regression.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":inputs",
+        "//rml/core:check",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "regression_test",
+    deps = [
+        ":regression",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
