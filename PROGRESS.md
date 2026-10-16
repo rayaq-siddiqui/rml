@@ -23,7 +23,7 @@ Current phase: **1 — Core**.
 - [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
 - [ ] Persistent thread pool with `parallel_for`
 - [ ] Naive reference GEMM (`linalg::matmul_ref`) + batched matmul
-- [ ] README with build instructions
+- [x] README with build instructions
 
 ## Phase 2 — Autograd + nn + optim + data
 

@@ -1,0 +1,79 @@
+# rml
+
+A machine learning library written from scratch in C++20, with two goals:
+
+1. **Teach by implementing.** Every concept on [rayaq.ca/ml-models](https://rayaq.ca/ml-models)
+   gets a clean, readable, tested implementation, and each module links the page it
+   implements.
+2. **Run modern LLMs fast on a laptop.** Load open-weight decoder-only models (Llama 3.1 8B,
+   Qwen3 8B) by `mmap` and decode within ~1.5× of llama.cpp on a 16 GB Apple Silicon Mac,
+   under ~11 GB of memory.
+
+There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
+model runtime are all here.
+
+> **Status:** early. Phase 1 (core types) is in progress; see [PROGRESS.md](PROGRESS.md).
+
+## Build
+
+rml builds with [Bazel](https://bazel.build). Install
+[bazelisk](https://github.com/bazelbuild/bazelisk) (`brew install bazelisk`), which picks
+up the version pinned in `.bazelversion`.
+
+```sh
+bazel test //...                  # build and run every test
+bazel test --config=opt //...     # optimized build
+bazel test --config=asan //...    # AddressSanitizer (also: ubsan, tsan)
+```
+
+Requires a C++20 compiler: Apple Clang 15+, Clang 16+ or GCC 13+.
+
+## Quick start
+
+Coming in Phase 4:
+
+```sh
+bazel run --config=opt //examples:rml-chat -- --model models/llama-3.1-8b-q4_k_m.gguf \
+    --prompt "Explain attention in one paragraph."
+```
+
+## Models
+
+| Model | Formats | Status |
+|---|---|---|
+| Llama 3.1 8B Instruct | GGUF Q4_K_M, Q8_0; safetensors bf16 | planned |
+| Qwen3 8B | GGUF Q4_K_M, Q8_0 | planned |
+| OLMoE-1B-7B (MoE) | GGUF Q4_K_M, Q8_0 | planned |
+| SmolLM2-135M, TinyLlama 1.1B | safetensors, GGUF | test models |
+
+[docs/models.md](docs/models.md) has the memory math for each model on a 16 GB machine.
+
+## Benchmarks
+
+Decode and prefill tokens/s against llama.cpp on the same GGUF file will be published here
+in Phase 5.
+
+## Layout
+
+```
+rml/<module>/   Headers, sources, tests and benchmarks side by side
+examples/       Runnable programs
+tools/          Python scripts for fixtures and model downloads (not needed to build)
+docs/           Architecture, models and kernel notes
+```
+
+## Dependencies
+
+| Dependency | Use | License |
+|---|---|---|
+| [GoogleTest](https://github.com/google/googletest) | Unit tests (test only) | BSD-3-Clause |
+| [Google Benchmark](https://github.com/google/benchmark) | Benchmarks (planned) | Apache-2.0 |
+| [nlohmann/json](https://github.com/nlohmann/json) | Model config parsing (planned) | MIT |
+| [rules_cc](https://github.com/bazelbuild/rules_cc), [platforms](https://github.com/bazelbuild/platforms) | Bazel rules | Apache-2.0 |
+| Accelerate, Metal | Optional macOS backends | System frameworks |
+
+All are permissive and compatible with this project's license.
+
+## License
+
+[Apache License 2.0](LICENSE).
