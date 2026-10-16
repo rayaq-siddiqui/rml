@@ -58,6 +58,38 @@ rml_cc_library(
     ],
 )
 
+rml_cc_library(
+    name = "clip",
+    srcs = ["clip.cc"],
+    hdrs = ["clip.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:ops",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "schedule",
+    srcs = ["schedule.cc"],
+    hdrs = ["schedule.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:check"],
+)
+
+rml_cc_library(
+    name = "accumulation",
+    srcs = ["accumulation.cc"],
+    hdrs = ["accumulation.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":optimizer",
+        "//rml/core:check",
+    ],
+)
+
 rml_cc_test(
     name = "optimizer_test",
     deps = [
@@ -68,6 +100,31 @@ rml_cc_test(
         "//rml/autograd:ops",
         "//rml/autograd:variable",
         "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "clip_test",
+    deps = [
+        ":clip",
+        "//rml/autograd:variable",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "schedule_test",
+    deps = [":schedule"],
+)
+
+rml_cc_test(
+    name = "accumulation_test",
+    deps = [
+        ":accumulation",
+        ":sgd",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
         "//rml/core:tensor",
     ],
 )

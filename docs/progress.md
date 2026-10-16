@@ -33,7 +33,7 @@ Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 - [x] `random/`: Philox RNG, Bernoulli / Categorical / Normal, `log_prob`, KL
 - [x] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
 - [x] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
-- [ ] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
+- [x] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
 - [ ] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
 - [ ] `io/`: training checkpoint save/load
 - [ ] Examples: MLP on a synthetic MNIST stand-in to a stated accuracy; ~10M-param char GPT whose loss falls; same seed ⇒ same result
@@ -123,5 +123,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. `rml/optim`: optimizers, gradient clipping and learning-rate schedules.
-2. `rml/data`, then the MLP example.
+1. `rml/data`: Dataset / DataLoader, splits, k-fold, scalers, one-hot.
+2. `rml/io` training checkpoints, then the MLP and char-GPT examples.
