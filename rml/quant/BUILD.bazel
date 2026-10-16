@@ -22,3 +22,41 @@ rml_cc_test(
         "//rml/core:dtype",
     ],
 )
+
+rml_cc_library(
+    name = "blocks",
+    hdrs = ["blocks.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:dtype"],
+)
+
+rml_cc_library(
+    name = "dequantize",
+    srcs = ["dequantize.cc"],
+    hdrs = ["dequantize.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":blocks",
+        ":ggml_type",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "dequantize_test",
+    data = ["testdata/gguf_quants.json"],
+    deps = [
+        ":blocks",
+        ":dequantize",
+        ":ggml_type",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "@nlohmann_json//:json",
+    ],
+)
