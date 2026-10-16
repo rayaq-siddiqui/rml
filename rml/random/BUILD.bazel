@@ -20,3 +20,30 @@ rml_cc_test(
     name = "philox_test",
     deps = [":philox"],
 )
+
+rml_cc_library(
+    name = "distributions",
+    srcs = ["distributions.cc"],
+    hdrs = ["distributions.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":philox",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "distributions_test",
+    deps = [
+        ":distributions",
+        ":philox",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
