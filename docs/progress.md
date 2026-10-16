@@ -31,7 +31,7 @@ Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 
 - [x] Reverse-mode tape, `grad_fn` graph, `no_grad`, `detach`, custom `Function`, numerical gradient checker
 - [x] `random/`: Philox RNG, Bernoulli / Categorical / Normal, `log_prob`, KL
-- [ ] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
+- [x] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
 - [ ] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
 - [ ] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
 - [ ] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
@@ -123,6 +123,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. `rml/nn`: Module and parameters, Linear, Embedding, norms, Dropout, initializers,
-   attention and Transformer blocks.
-2. `rml/losses`, `rml/optim`, `rml/data`, then the MLP example.
+1. `rml/losses`: regression and classification losses with gradient checks.
+2. `rml/optim`: optimizers and schedules, then `rml/data` and the MLP example.

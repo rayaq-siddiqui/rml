@@ -238,3 +238,35 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "transformer",
+    srcs = ["transformer.cc"],
+    hdrs = ["transformer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":attention",
+        ":linear",
+        ":module",
+        ":normalization",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "transformer_test",
+    deps = [
+        ":transformer",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
