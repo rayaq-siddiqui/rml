@@ -58,6 +58,13 @@ Train a Vision Transformer on the same glyphs, cut into 3x3 patches (`[seed] [ep
 bazel run --config=opt //examples/vit
 ```
 
+Train a diagonal state-space model on the adding problem at 200 steps, four times the
+length the LSTM handles (`[seed] [length] [epochs] [lr]`):
+
+```sh
+bazel run --config=opt //examples/ssm
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

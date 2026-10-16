@@ -12,6 +12,7 @@ rml_cc_library(
     name = "rnn_lib",
     srcs = ["rnn.cc"],
     hdrs = ["rnn.h"],
+    visibility = ["//examples:__subpackages__"],
     deps = [
         "//rml/autograd:ops",
         "//rml/autograd:variable",

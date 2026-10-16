@@ -1,0 +1,53 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "ssm_lib",
+    srcs = ["ssm.cc"],
+    hdrs = ["ssm.h"],
+    deps = [
+        "//examples/rnn:rnn_lib",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:regression",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "ssm",
+    srcs = ["main.cc"],
+    deps = [
+        ":ssm_lib",
+        "//examples/rnn:rnn_lib",
+    ],
+)
+
+rml_cc_test(
+    name = "ssm_test",
+    size = "medium",
+    srcs = ["ssm_test.cc"],
+    deps = [
+        ":ssm_lib",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
