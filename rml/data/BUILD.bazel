@@ -23,11 +23,59 @@ rml_cc_library(
     ],
 )
 
+rml_cc_library(
+    name = "split",
+    srcs = ["split.cc"],
+    hdrs = ["split.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "preprocessing",
+    srcs = ["preprocessing.cc"],
+    hdrs = ["preprocessing.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
 rml_cc_test(
     name = "dataset_test",
     deps = [
         ":dataset",
         "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "split_test",
+    deps = [
+        ":split",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "preprocessing_test",
+    deps = [
+        ":preprocessing",
+        "//rml/core:dtype",
+        "//rml/core:ops",
         "//rml/core:shape",
         "//rml/core:tensor",
     ],
