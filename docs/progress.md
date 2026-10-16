@@ -35,7 +35,7 @@ Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 - [x] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
 - [x] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
 - [x] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
-- [ ] `io/`: training checkpoint save/load
+- [x] `io/`: training checkpoint save/load (safetensors format, mmap reader, model + optimizer state)
 - [ ] Examples: MLP on a synthetic MNIST stand-in to a stated accuracy; ~10M-param char GPT whose loss falls; same seed ⇒ same result
 
 ## Phase 3 — Classical ML + metrics + linalg
@@ -123,5 +123,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. `rml/io` training checkpoints (model + optimizer state).
-2. MLP and char-GPT examples.
+1. MLP and char-GPT examples (Phase 2 exit).
+2. Phase 3: linalg decompositions, metrics, classical models.
