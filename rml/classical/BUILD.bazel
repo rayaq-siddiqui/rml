@@ -103,3 +103,31 @@ rml_cc_test(
         "//rml/core:tensor",
     ],
 )
+
+rml_cc_library(
+    name = "kmeans",
+    srcs = ["kmeans.cc"],
+    hdrs = ["kmeans.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "kmeans_test",
+    deps = [
+        ":kmeans",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
