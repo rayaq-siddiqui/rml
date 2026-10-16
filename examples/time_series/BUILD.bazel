@@ -1,0 +1,40 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "time_series_lib",
+    srcs = ["time_series.cc"],
+    hdrs = ["time_series.h"],
+    deps = [
+        "//rml/classical:linear_regression",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "time_series",
+    srcs = ["main.cc"],
+    deps = [":time_series_lib"],
+)
+
+rml_cc_test(
+    name = "time_series_test",
+    size = "small",
+    srcs = ["time_series_test.cc"],
+    deps = [
+        ":time_series_lib",
+        "//rml/core:tensor",
+    ],
+)

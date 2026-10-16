@@ -89,6 +89,14 @@ reference model (`[seed] [pairs] [epochs] [lr]`):
 bazel run --config=opt //examples/dpo
 ```
 
+Forecast a trending, seasonal series with naive, seasonal naive, Holt-Winters and
+seasonal autoregression forecasters, scored by a rolling-origin backtest
+(`[seed] [lags] [noise_ar]`):
+
+```sh
+bazel run --config=opt //examples/time_series
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
