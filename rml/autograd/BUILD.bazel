@@ -1,0 +1,103 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "variable",
+    srcs = ["variable.cc"],
+    hdrs = ["variable.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "ops",
+    srcs = ["ops.cc"],
+    hdrs = ["ops.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":variable",
+        "//rml/core:check",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/linalg:matmul",
+    ],
+)
+
+rml_cc_library(
+    name = "function",
+    srcs = ["function.cc"],
+    hdrs = ["function.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":variable",
+        "//rml/core:check",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "grad_check",
+    srcs = ["grad_check.cc"],
+    hdrs = ["grad_check.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":ops",
+        ":variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "variable_test",
+    deps = [
+        ":ops",
+        ":variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "ops_test",
+    deps = [
+        ":grad_check",
+        ":ops",
+        ":variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "function_test",
+    deps = [
+        ":function",
+        ":grad_check",
+        ":ops",
+        ":variable",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)

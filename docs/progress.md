@@ -29,7 +29,7 @@ Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 
 ## Phase 2 — Autograd + nn + optim + data
 
-- [ ] Reverse-mode tape, `grad_fn` graph, `no_grad`, `detach`, custom `Function`, numerical gradient checker
+- [x] Reverse-mode tape, `grad_fn` graph, `no_grad`, `detach`, custom `Function`, numerical gradient checker
 - [ ] `random/`: Philox RNG, Bernoulli / Categorical / Normal, `log_prob`, KL
 - [ ] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
 - [ ] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
@@ -123,7 +123,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. `rml/autograd`: reverse-mode tape over `Tensor`, `NoGrad` scope, `Detach`, custom
-   `Function`, numerical gradient checker; gradients for every core op and `MatMul`.
-2. `rml/random`: Philox counter-based RNG and distributions.
-3. `rml/nn`, `rml/losses`, `rml/optim`, `rml/data`, then the MLP example.
+1. `rml/random`: Philox counter-based RNG and distributions.
+2. `rml/nn`, `rml/losses`, `rml/optim`, `rml/data`, then the MLP example.
