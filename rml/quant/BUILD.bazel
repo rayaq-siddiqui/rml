@@ -1,4 +1,4 @@
-load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+load("//rml/copts:rml.bzl", "rml_cc_benchmark", "rml_cc_library", "rml_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -58,5 +58,42 @@ rml_cc_test(
         "//rml/core:status",
         "//rml/core:tensor",
         "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_library(
+    name = "dot",
+    srcs = ["dot.cc"],
+    hdrs = ["dot.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":blocks",
+        ":dequantize",
+        ":ggml_type",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "dot_test",
+    deps = [
+        ":blocks",
+        ":dequantize",
+        ":dot",
+        ":ggml_type",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_benchmark(
+    name = "dot_benchmark",
+    deps = [
+        ":dot",
+        ":ggml_type",
+        "//rml/random:philox",
     ],
 )

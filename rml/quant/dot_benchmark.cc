@@ -1,0 +1,44 @@
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "benchmark/benchmark.h"
+#include "rml/quant/dot.h"
+#include "rml/quant/ggml_type.h"
+#include "rml/random/philox.h"
+
+namespace rml::quant {
+namespace {
+
+// One 4096-element row against quantized activations: the inner loop of a
+// decode-time matrix-vector product. Scale bytes are random, so the result is
+// meaningless but the work is the real work.
+template <GgmlType kType, bool kRef>
+void BM_VecDot(benchmark::State& state) {
+  constexpr std::int64_t kN = 4096;
+  const GgmlType act = *DotActivationType(kType);
+  random::Generator gen(1);
+  std::vector<std::byte> w(kN / GgmlBlockElems(kType) * GgmlBlockBytes(kType));
+  std::vector<std::byte> x(kN / GgmlBlockElems(act) * GgmlBlockBytes(act));
+  for (std::byte& b : w) b = static_cast<std::byte>(gen.NextU32() & 0x3B);
+  for (std::byte& b : x) b = static_cast<std::byte>(gen.NextU32() & 0x3B);
+  for (auto _ : state) {
+    benchmark::DoNotOptimize(kRef ? VecDotRef(kType, w.data(), x.data(), kN)
+                                  : VecDot(kType, w.data(), x.data(), kN));
+  }
+  state.SetItemsProcessed(state.iterations() * kN);
+  state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(w.size()));
+}
+
+BENCHMARK(BM_VecDot<GgmlType::kQ8_0, true>)->Name("VecDotRef/Q8_0");
+BENCHMARK(BM_VecDot<GgmlType::kQ8_0, false>)->Name("VecDot/Q8_0");
+BENCHMARK(BM_VecDot<GgmlType::kQ4_0, true>)->Name("VecDotRef/Q4_0");
+BENCHMARK(BM_VecDot<GgmlType::kQ4_0, false>)->Name("VecDot/Q4_0");
+BENCHMARK(BM_VecDot<GgmlType::kQ4_K, true>)->Name("VecDotRef/Q4_K");
+BENCHMARK(BM_VecDot<GgmlType::kQ4_K, false>)->Name("VecDot/Q4_K");
+BENCHMARK(BM_VecDot<GgmlType::kQ5_K, false>)->Name("VecDot/Q5_K");
+BENCHMARK(BM_VecDot<GgmlType::kQ6_K, true>)->Name("VecDotRef/Q6_K");
+BENCHMARK(BM_VecDot<GgmlType::kQ6_K, false>)->Name("VecDot/Q6_K");
+
+}  // namespace
+}  // namespace rml::quant

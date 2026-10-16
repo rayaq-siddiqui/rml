@@ -62,12 +62,48 @@ accumulation error grows with k. The suite also runs under ASan, UBSan and TSan.
 The axpy baseline this replaced ran at 8–10 GFLOP/s on one thread and 29 GFLOP/s on four
 for 1024³.
 
+## Quantized dot products — `rml/quant/dot.h`
+
+`VecDot(type, w, x, n)` is one weight row in its stored format against activations
+quantized to int8 on the fly, the inner loop of a decode-time matrix-vector product.
+
+- **Pairing.** Q8_0 and Q4_0 weights dot against Q8_0 activations: 32 int8 and an f16
+  scale per block. Q4_K, Q5_K and Q6_K dot against Q8_K activations: 256 int8, an f32
+  scale, and the sum of each group of 16 (`bsums`).
+- **Integer core.** Within a block every product is exact int32. For Q4_K and Q5_K the
+  sub-block minimum term is `min * (bsums[2j] + bsums[2j+1])`, so it costs one
+  multiply instead of 32. Only block scales are float, applied once per block. The
+  int32 bound is far from overflow: Q6_K's worst sub-block sum is 16 · 32 · 128 · 128.
+- **Kernel.** Each block is unpacked into an aligned int8 array in element order
+  (shifts and masks, vectorized by the compiler), then dotted 16 or 32 lanes at a time.
+  With ARMv8.4 dotprod (every Apple Silicon core) that is `sdot`: 16 int8 pairs into
+  four int32 lanes per instruction, so a 32-element block is two `sdot`s and one
+  horizontal add. Elsewhere a plain widening loop, which baseline SSE2 lowers to
+  unpacks and `pmaddwd`.
+- **Reference.** `VecDotRef` decodes each element on its own, as written in
+  `blocks.h`, and accumulates the same int32 sums. Both functions share the float
+  combination step, so the test compares them with `EXPECT_FLOAT_EQ` (they differ only
+  if the compiler contracts that step into an FMA differently). The test also checks
+  the reference against the f64 dot of the dequantized rows, and against the true f32
+  dot within the activation rounding error. Sizes are 1–17 blocks per type, under ASan
+  and UBSan too. The `sdot` path is compiled and tested only on `macos-14` CI.
+
+| Linux x86_64 container, GCC 13 `-O3`, SSE2, 4096 elements, 1 thread | Reference | Kernel |
+|---|---|---|
+| Q8_0 | 1.2 µs | 1.2 µs |
+| Q4_0 | 3.9 µs | 1.3 µs |
+| Q4_K | 12.9 µs | 1.1 µs |
+| Q5_K | — | 1.4 µs |
+| Q6_K | 13.7 µs | 2.9 µs |
+
+SSE2 has no int8 multiply, so on x86 every product goes through int16. These numbers
+are a floor; the target is the `sdot` path.
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
-- **Quantized GEMV.** Activations quantized to int8 per 32-block on the fly; Q8_0 /
-  Q4_0 weights dotted with `sdot` (or `smmla` for two rows at a time), scales applied per
-  block in f32. Exact-integer tests against the scalar block dot product.
+- **Quantized GEMV.** `VecDot` wired into `llm::MatMul`; `smmla` for two rows at a
+  time.
 - **Attention.** Tiled online softmax over the KV cache (causal and sliding window,
   GQA by sharing a KV head across its query group, f16 KV).
 - **Fusions.** RMSNorm + quantize, SwiGLU, in-place RoPE, residual add.
