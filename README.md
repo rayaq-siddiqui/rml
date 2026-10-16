@@ -50,6 +50,13 @@ stays at the error of predicting the mean):
 bazel run --config=opt //examples/rnn
 ```
 
+Train a variational autoencoder with a 2-D latent on 8x8 bars images and print what the
+decoder draws across the latent plane:
+
+```sh
+bazel run --config=opt //examples/vae
+```
+
 Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
 
 ```sh
