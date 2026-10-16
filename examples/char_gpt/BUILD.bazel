@@ -1,0 +1,57 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "char_gpt_lib",
+    srcs = [
+        "char_gpt.cc",
+        "corpus.cc",
+    ],
+    hdrs = ["char_gpt.h"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/losses:classification",
+        "//rml/nn:embedding",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/nn:normalization",
+        "//rml/nn:transformer",
+        "//rml/optim:adam",
+        "//rml/optim:clip",
+        "//rml/optim:schedule",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "char_gpt",
+    srcs = ["main.cc"],
+    deps = [
+        ":char_gpt_lib",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "char_gpt_test",
+    size = "medium",
+    deps = [
+        ":char_gpt_lib",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)

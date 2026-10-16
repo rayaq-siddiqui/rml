@@ -9,7 +9,7 @@ and every module has tests that pass in CI. Memory math: [`docs/models.md`](mode
 
 ## Status
 
-Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
+Current phase: **3 — Classical ML + metrics + linalg**. Phases 1–2 are complete.
 
 ## Phase 1 — Core
 
@@ -36,7 +36,7 @@ Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 - [x] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
 - [x] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
 - [x] `io/`: training checkpoint save/load (safetensors format, mmap reader, model + optimizer state)
-- [ ] Examples: MLP on a synthetic MNIST stand-in to a stated accuracy; ~10M-param char GPT whose loss falls; same seed ⇒ same result
+- [x] Examples: MLP on a synthetic MNIST stand-in to a stated accuracy; ~10M-param char GPT whose loss falls; same seed ⇒ same result
 
 ## Phase 3 — Classical ML + metrics + linalg
 
@@ -120,8 +120,11 @@ marked "—" are prose-only on the site or belong to a later phase.
   instead of `include/` + `src/` + `tests/`, and files use `.h` / `.cc`.
 - `MODULE.bazel.lock` is not committed: cloud sessions resolve modules through a GitHub
   mirror of the Bazel Central Registry, which would rewrite the lockfile.
+- The char-GPT example takes about 10 s per training step at its default 10.7M-parameter
+  size in the Linux container (portable GEMM), so the binary defaults to 200 steps and the
+  test trains a tiny config. Faster GEMM arrives in Phase 5.
 
 ## Next steps
 
-1. MLP and char-GPT examples (Phase 2 exit).
-2. Phase 3: linalg decompositions, metrics, classical models.
+1. Phase 3: linalg decompositions (LU, QR, Cholesky, eigen, SVD).
+2. metrics, then classical models and sklearn fixtures.

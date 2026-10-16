@@ -12,7 +12,7 @@ A machine learning library written from scratch in C++20, with two goals:
 There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
 model runtime are all here.
 
-> **Status:** early. Phase 1 (core types) is in progress; see [docs/progress.md](docs/progress.md).
+> **Status:** early. Phases 1–2 (core, autograd, nn, optim, data) are done; see [docs/progress.md](docs/progress.md).
 
 ## Build
 
@@ -34,6 +34,12 @@ Train a small MLP on synthetic digits (about 99% test accuracy in a few seconds)
 
 ```sh
 bazel run --config=opt //examples/mlp
+```
+
+Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
+
+```sh
+bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
 Chat with a local model, coming in Phase 4:
