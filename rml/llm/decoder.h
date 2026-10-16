@@ -84,7 +84,6 @@ class DecoderLM {
     std::vector<float> gate, up, ffn_out;
     std::vector<float> router;
     std::vector<float> cos, sin;
-    std::vector<float> scores;
     std::vector<std::byte> quantized_input;  // Activations as int8 blocks.
   };
 
@@ -92,7 +91,7 @@ class DecoderLM {
       : config_(std::move(config)), weights_(std::move(weights)), rope_(std::move(rope)) {}
 
   Status LoadLayers();
-  void Reserve(std::int64_t n, std::int64_t capacity);
+  void Reserve(std::int64_t n);
   void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
                  KvCache& cache);
   void DenseFfn(const Layer& layer, std::int64_t n);

@@ -15,6 +15,7 @@
 #include "rml/core/thread_pool.h"
 #include "rml/io/gguf.h"
 #include "rml/io/safetensors_model.h"
+#include "rml/llm/attention.h"
 #include "rml/llm/config.h"
 #include "rml/llm/kernels.h"
 #include "rml/llm/kv_cache.h"
@@ -145,7 +146,7 @@ Expected<KvCache> DecoderLM::NewCache(std::int64_t max_tokens) const {
   return KvCache::Create(config_, max_tokens);
 }
 
-void DecoderLM::Reserve(std::int64_t n, std::int64_t capacity) {
+void DecoderLM::Reserve(std::int64_t n) {
   const ModelConfig& c = config_;
   Grow(ws_.x, n * c.hidden_size);
   Grow(ws_.normed, n * c.hidden_size);
@@ -162,7 +163,6 @@ void DecoderLM::Reserve(std::int64_t n, std::int64_t capacity) {
   Grow(ws_.router, n * c.num_experts);
   Grow(ws_.cos, n * c.head_dim / 2);
   Grow(ws_.sin, n * c.head_dim / 2);
-  Grow(ws_.scores, c.num_heads * capacity);
   std::size_t quantized = QuantizedInputBytes(output_, n);
   const auto need = [&](const WeightMatrix& w) {
     quantized = std::max(quantized, QuantizedInputBytes(w, n));
@@ -203,7 +203,7 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
   }
   const std::int64_t start = cache.size();
   RML_RETURN_IF_ERROR(cache.Extend(n));
-  Reserve(n, cache.capacity());
+  Reserve(n);
 
   const std::int64_t hidden = c.hidden_size;
   float* x = ws_.x.data();
@@ -273,41 +273,9 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
     std::copy_n(v + i * c.kv_size(), c.kv_size(), cache.Value(l, start + i));
   }
 
-  const std::int64_t group = c.num_heads / c.num_kv_heads;
-  const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
-  const std::int64_t capacity = cache.capacity();
-  const KvCache& kv = cache;
-  auto heads = [&](std::int64_t h_begin, std::int64_t h_end) {
-    for (std::int64_t h = h_begin; h < h_end; ++h) {
-      const std::int64_t kv_offset = (h / group) * head_dim;
-      float* scores = ws_.scores.data() + h * capacity;
-      for (std::int64_t i = 0; i < n; ++i) {
-        const std::int64_t pos = start + i;
-        const std::int64_t lo =
-            c.sliding_window ? std::max<std::int64_t>(0, pos - *c.sliding_window + 1) : 0;
-        const float* qh = q + i * c.q_size() + h * head_dim;
-        for (std::int64_t j = lo; j <= pos; ++j) {
-          const float* kh = kv.Key(l, j) + kv_offset;
-          float dot = 0.0f;
-          for (std::int64_t d = 0; d < head_dim; ++d) dot += qh[d] * kh[d];
-          scores[j - lo] = dot * scale;
-        }
-        Softmax(scores, pos - lo + 1);
-        float* out = ws_.attn.data() + i * c.q_size() + h * head_dim;
-        std::fill_n(out, head_dim, 0.0f);
-        for (std::int64_t j = lo; j <= pos; ++j) {
-          const float* vh = kv.Value(l, j) + kv_offset;
-          const float p = scores[j - lo];
-          for (std::int64_t d = 0; d < head_dim; ++d) out[d] += p * vh[d];
-        }
-      }
-    }
-  };
-  if (pool_ != nullptr) {
-    pool_->ParallelFor(0, c.num_heads, 1, heads);
-  } else {
-    heads(0, c.num_heads);
-  }
+  const AttentionShape shape{c.num_heads, c.num_kv_heads, head_dim, c.sliding_window,
+                             1.0f / std::sqrt(static_cast<float>(head_dim))};
+  Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_);
   Mul(layer.o, ws_.attn.data(), n, ws_.proj.data());
 }
 

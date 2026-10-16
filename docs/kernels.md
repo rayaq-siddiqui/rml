@@ -107,11 +107,31 @@ dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stay
 allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
 against the float reference, which is what llama.cpp does too.
 
+## Attention — `rml/llm/attention.h`
+
+`Attend` is one pass of online softmax over the KV cache. A task is one kv head and
+one query position, so the `group = num_heads / num_kv_heads` query heads that share a
+kv head are handled together: each key and value row is read once per group, not once
+per query head. Keys are taken 32 at a time; the tile's scores live in a
+`[group, 32]` stack array and the running output in `[group, head_dim]` (at most
+32 KiB, so it stays in L1). Each tile folds its maximum into the running maximum
+first, so the output is rescaled once per tile rather than once per key. The dot
+product keeps four partial sums. `AttendRef` is the textbook version — every score,
+softmax, weighted sum — and the test holds the two within 2e-5 and checks threaded
+output is bit-identical to serial.
+
+Llama-3-8B layer shape (32 heads, 8 kv heads, 128 dims), one decode step on one x86
+core, `--config=opt`:
+
+| Context | `AttendRef` | `Attend` |
+|---|---|---|
+| 512 | 3.3 ms | 1.2 ms |
+| 4096 | 64 ms | 21 ms |
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
 - **`smmla` GEMV.** Two weight rows against two activation rows per instruction for
   prefill (ARMv8.6 i8mm, M2 and later).
-- **Attention.** Tiled online softmax over the KV cache (causal and sliding window,
-  GQA by sharing a KV head across its query group, f16 KV).
+- **f16 KV.** Store the cache in f16 and convert inside the attention tile.
 - **Fusions.** RMSNorm + quantize, SwiGLU, in-place RoPE, residual add.

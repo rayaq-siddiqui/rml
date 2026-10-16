@@ -1,4 +1,4 @@
-load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+load("//rml/copts:rml.bzl", "rml_cc_benchmark", "rml_cc_library", "rml_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -228,6 +228,45 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "attention",
+    srcs = ["attention.cc"],
+    hdrs = ["attention.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kernels",
+        ":kv_cache",
+        "//rml/core:check",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_test(
+    name = "attention_test",
+    deps = [
+        ":attention",
+        ":config",
+        ":kv_cache",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_benchmark(
+    name = "attention_benchmark",
+    deps = [
+        ":attention",
+        ":config",
+        ":kv_cache",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
     name = "weight_source",
     srcs = ["weight_source.cc"],
     hdrs = ["weight_source.h"],
@@ -266,6 +305,7 @@ rml_cc_library(
     hdrs = ["decoder.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":attention",
         ":config",
         ":kernels",
         ":kv_cache",

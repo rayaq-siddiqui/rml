@@ -1,0 +1,162 @@
+#include "rml/llm/attention.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
+
+#include "rml/core/check.h"
+#include "rml/core/thread_pool.h"
+#include "rml/llm/kernels.h"
+#include "rml/llm/kv_cache.h"
+
+namespace rml::llm {
+namespace {
+
+std::int64_t WindowStart(const AttentionShape& shape, std::int64_t pos) {
+  return shape.sliding_window ? std::max<std::int64_t>(0, pos - *shape.sliding_window + 1) : 0;
+}
+
+// Four independent partial sums, so the loop is not one long dependency chain
+// and the compiler can keep them in vector lanes.
+float Dot(const float* a, const float* b, std::int64_t n) {
+  float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+  std::int64_t d = 0;
+  for (; d + 4 <= n; d += 4) {
+    s0 += a[d] * b[d];
+    s1 += a[d + 1] * b[d + 1];
+    s2 += a[d + 2] * b[d + 2];
+    s3 += a[d + 3] * b[d + 3];
+  }
+  for (; d < n; ++d) s0 += a[d] * b[d];
+  return (s0 + s1) + (s2 + s3);
+}
+
+// One kv head against one query's group of heads, keys taken kTile at a time.
+//
+// The tile's scores sit in a [group, kTile] stack array; the running output
+// is [group, head_dim] (at most 32 KiB, L1-resident). Each key and value row
+// is loaded once and used by every head in the group, which is where GQA
+// saves its memory traffic. A tile's maximum is folded in before its
+// exponentials are taken, so each output row is rescaled once per tile rather
+// than once per key.
+void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,
+                 const float* q, std::int64_t kv_head, std::int64_t pos, float* out) {
+  constexpr std::int64_t kTile = 32;
+  const std::int64_t head_dim = shape.head_dim;
+  const std::int64_t group = shape.num_heads / shape.num_kv_heads;
+  const std::int64_t kv_offset = kv_head * head_dim;
+  float max[kMaxAttentionGroup];
+  float sum[kMaxAttentionGroup];
+  float scores[kMaxAttentionGroup][kTile];
+  float acc[kMaxAttentionGroup * kMaxAttentionHeadDim];
+  std::fill_n(max, group, -std::numeric_limits<float>::infinity());
+  std::fill_n(sum, group, 0.0f);
+  std::fill_n(acc, group * head_dim, 0.0f);
+
+  for (std::int64_t begin = WindowStart(shape, pos); begin <= pos; begin += kTile) {
+    const std::int64_t len = std::min(kTile, pos + 1 - begin);
+    for (std::int64_t t = 0; t < len; ++t) {
+      const float* k = cache.Key(layer, begin + t) + kv_offset;
+      for (std::int64_t g = 0; g < group; ++g) {
+        scores[g][t] = Dot(q + g * head_dim, k, head_dim) * shape.scale;
+      }
+    }
+    for (std::int64_t g = 0; g < group; ++g) {
+      const float tile_max = *std::max_element(scores[g], scores[g] + len);
+      const float new_max = std::max(max[g], tile_max);
+      const float correction = std::exp(max[g] - new_max);
+      max[g] = new_max;
+      float tile_sum = 0.0f;
+      for (std::int64_t t = 0; t < len; ++t) {
+        scores[g][t] = std::exp(scores[g][t] - new_max);
+        tile_sum += scores[g][t];
+      }
+      sum[g] = sum[g] * correction + tile_sum;
+      if (correction != 1.0f) {
+        float* a = acc + g * head_dim;
+        for (std::int64_t d = 0; d < head_dim; ++d) a[d] *= correction;
+      }
+    }
+    for (std::int64_t t = 0; t < len; ++t) {
+      const float* v = cache.Value(layer, begin + t) + kv_offset;
+      for (std::int64_t g = 0; g < group; ++g) {
+        const float p = scores[g][t];
+        float* a = acc + g * head_dim;
+        for (std::int64_t d = 0; d < head_dim; ++d) a[d] += p * v[d];
+      }
+    }
+  }
+  for (std::int64_t g = 0; g < group; ++g) {
+    const float inv = 1.0f / sum[g];
+    for (std::int64_t d = 0; d < head_dim; ++d) out[g * head_dim + d] = acc[g * head_dim + d] * inv;
+  }
+}
+
+void CheckShape(const AttentionShape& shape, const KvCache& cache, std::int64_t n,
+                std::int64_t start) {
+  RML_CHECK(shape.num_kv_heads > 0 && shape.num_heads % shape.num_kv_heads == 0,
+            "query heads must split evenly over kv heads");
+  RML_CHECK(shape.num_kv_heads * shape.head_dim == cache.kv_size(), "cache kv_size mismatch");
+  RML_CHECK(start >= 0 && n >= 0 && start + n <= cache.size(), "positions not in the cache");
+}
+
+}  // namespace
+
+void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t layer, const float* q,
+            std::int64_t n, std::int64_t start, float* out, ThreadPool* pool) {
+  CheckShape(shape, cache, n, start);
+  const std::int64_t group = shape.num_heads / shape.num_kv_heads;
+  RML_CHECK(group <= kMaxAttentionGroup, "query group too large");
+  RML_CHECK(shape.head_dim <= kMaxAttentionHeadDim, "head_dim too large");
+  const std::int64_t q_size = shape.num_heads * shape.head_dim;
+  const std::int64_t group_size = group * shape.head_dim;
+  auto tasks = [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t task = begin; task < end; ++task) {
+      const std::int64_t i = task / shape.num_kv_heads;
+      const std::int64_t h = task % shape.num_kv_heads;
+      AttendGroup(shape, cache, layer, q + i * q_size + h * group_size, h, start + i,
+                  out + i * q_size + h * group_size);
+    }
+  };
+  const std::int64_t num_tasks = n * shape.num_kv_heads;
+  if (pool != nullptr) {
+    pool->ParallelFor(0, num_tasks, 1, tasks);
+  } else {
+    tasks(0, num_tasks);
+  }
+}
+
+void AttendRef(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,
+               const float* q, std::int64_t n, std::int64_t start, float* out) {
+  CheckShape(shape, cache, n, start);
+  const std::int64_t head_dim = shape.head_dim;
+  const std::int64_t group = shape.num_heads / shape.num_kv_heads;
+  const std::int64_t q_size = shape.num_heads * head_dim;
+  std::vector<float> scores(static_cast<std::size_t>(start + n));
+  for (std::int64_t i = 0; i < n; ++i) {
+    const std::int64_t pos = start + i;
+    const std::int64_t lo = WindowStart(shape, pos);
+    for (std::int64_t h = 0; h < shape.num_heads; ++h) {
+      const std::int64_t kv_offset = (h / group) * head_dim;
+      const float* qh = q + i * q_size + h * head_dim;
+      for (std::int64_t j = lo; j <= pos; ++j) {
+        const float* k = cache.Key(layer, j) + kv_offset;
+        float dot = 0.0f;
+        for (std::int64_t d = 0; d < head_dim; ++d) dot += qh[d] * k[d];
+        scores[static_cast<std::size_t>(j - lo)] = dot * shape.scale;
+      }
+      Softmax(scores.data(), pos - lo + 1);
+      float* o = out + i * q_size + h * head_dim;
+      std::fill_n(o, head_dim, 0.0f);
+      for (std::int64_t j = lo; j <= pos; ++j) {
+        const float* v = cache.Value(layer, j) + kv_offset;
+        const float p = scores[static_cast<std::size_t>(j - lo)];
+        for (std::int64_t d = 0; d < head_dim; ++d) o[d] += p * v[d];
+      }
+    }
+  }
+}
+
+}  // namespace rml::llm
