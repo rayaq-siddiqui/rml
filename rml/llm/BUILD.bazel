@@ -271,6 +271,24 @@ rml_cc_benchmark(
     ],
 )
 
+rml_cc_benchmark(
+    name = "decoder_benchmark",
+    deps = [
+        ":decoder",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/io:gguf",
+        "//rml/quant:dequantize",
+        "//rml/quant:ggml_type",
+        "//rml/random:philox",
+    ],
+)
+
 rml_cc_library(
     name = "weight_source",
     srcs = ["weight_source.cc"],
