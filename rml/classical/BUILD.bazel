@@ -184,3 +184,30 @@ rml_cc_test(
         "//rml/core:tensor",
     ],
 )
+
+rml_cc_library(
+    name = "decision_tree",
+    srcs = ["decision_tree.cc"],
+    hdrs = ["decision_tree.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "decision_tree_test",
+    deps = [
+        ":decision_tree",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
