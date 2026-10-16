@@ -78,71 +78,151 @@ std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
 
 namespace {
 
-void QuantizedMatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
-                     ThreadPool* pool, std::span<std::byte> scratch) {
-  const quant::GgmlType act = *quant::DotActivationType(w.type);
-  const std::size_t x_row_bytes = QuantizedInputBytes(w, 1);
-  const Status s = quant::QuantizeActivations(
-      act, std::span<const float>(x, static_cast<std::size_t>(n * w.cols)),
-      scratch.first(x_row_bytes * static_cast<std::size_t>(n)));
-  RML_DCHECK(s.ok(), s.message());
-  const auto rows = [&](std::int64_t lo, std::int64_t hi) {
-    for (std::int64_t r = lo; r < hi; ++r) {
-      const std::byte* row = w.Row(r).data();
-      for (std::int64_t t = 0; t < n; ++t) {
-        y[t * w.rows + r] = quant::VecDot(
-            w.type, row, scratch.data() + static_cast<std::size_t>(t) * x_row_bytes, w.cols);
-      }
-    }
-  };
-  if (pool == nullptr) {
-    rows(0, w.rows);
-  } else {
-    pool->ParallelFor(0, w.rows, 16, rows);
+// Tokens handled per weight row at a time: their dot products sit on the stack.
+constexpr std::int64_t kTokenChunk = 64;
+
+// The `n` input rows of a product, with their int8 form when the weights have
+// a quantized dot product and the caller gave scratch for it.
+struct Input {
+  const float* x;
+  std::int64_t n;
+  const std::byte* quantized = nullptr;
+  std::size_t quantized_row_bytes = 0;
+};
+
+// Quantizes `x` once for all of `ws` when they share an activation format and
+// `scratch` is large enough; otherwise the products run in f32.
+Input PrepareInput(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
+                   std::span<std::byte> scratch) {
+  Input in{x, n};
+  const std::optional<quant::GgmlType> act = quant::DotActivationType(ws[0]->type);
+  const std::size_t bytes = QuantizedInputBytes(*ws[0], n);
+  if (!act || bytes == 0 || scratch.size() < bytes) return in;
+  for (const WeightMatrix* w : ws) {
+    if (quant::DotActivationType(w->type) != act || w->cols != ws[0]->cols) return in;
   }
+  const Status s = quant::QuantizeActivations(
+      *act, std::span<const float>(x, static_cast<std::size_t>(n * ws[0]->cols)),
+      scratch.first(bytes));
+  RML_DCHECK(s.ok(), s.message());
+  in.quantized = scratch.data();
+  in.quantized_row_bytes = QuantizedInputBytes(*ws[0], 1);
+  return in;
 }
 
-}  // namespace
-
-void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
-            std::span<std::byte> scratch) {
-  const std::size_t quantized_bytes = QuantizedInputBytes(w, n);
-  if (quantized_bytes > 0 && scratch.size() >= quantized_bytes) {
-    QuantizedMatMul(w, x, n, y, pool, scratch);
+// out[t - t0] = input t · row r of w, for t in [t0, t1). The f32 path expands
+// the row 256 elements at a time on the stack and reuses each segment for
+// every token, so prefill does not re-read the weights per token.
+void RowDots(const WeightMatrix& w, std::int64_t r, const Input& in, std::int64_t t0,
+             std::int64_t t1, float* out) {
+  const std::span<const std::byte> row = w.Row(r);
+  if (in.quantized != nullptr) {
+    for (std::int64_t t = t0; t < t1; ++t) {
+      out[t - t0] = quant::VecDot(
+          w.type, row.data(), in.quantized + static_cast<std::size_t>(t) * in.quantized_row_bytes,
+          w.cols);
+    }
     return;
   }
   const std::int64_t block = static_cast<std::int64_t>(quant::GgmlBlockElems(w.type));
   const std::size_t block_bytes = quant::GgmlBlockBytes(w.type);
-  const auto rows = [&](std::int64_t lo, std::int64_t hi) {
-    float segment[kSegment];
-    for (std::int64_t r = lo; r < hi; ++r) {
-      const std::span<const std::byte> row = w.Row(r);
-      for (std::int64_t t = 0; t < n; ++t) {
-        y[t * w.rows + r] = 0.0f;
+  std::fill(out, out + (t1 - t0), 0.0f);
+  float segment[kSegment];
+  for (std::int64_t k = 0; k < w.cols; k += kSegment) {
+    const std::int64_t len = std::min(kSegment, w.cols - k);
+    const std::size_t offset = static_cast<std::size_t>(k / block) * block_bytes;
+    const std::size_t bytes = static_cast<std::size_t>(len / block) * block_bytes;
+    const Status s = quant::DequantizeRow(w.type, row.subspan(offset, bytes),
+                                          std::span<float>(segment, static_cast<std::size_t>(len)));
+    RML_DCHECK(s.ok(), s.message());
+    for (std::int64_t t = t0; t < t1; ++t) {
+      float sum = out[t - t0];
+      const float* xt = in.x + t * w.cols + k;
+      for (std::int64_t i = 0; i < len; ++i) {
+        sum += segment[i] * xt[i];
       }
-      for (std::int64_t k = 0; k < w.cols; k += kSegment) {
-        const std::int64_t len = std::min(kSegment, w.cols - k);
-        const std::size_t offset = static_cast<std::size_t>(k / block) * block_bytes;
-        const std::size_t bytes = static_cast<std::size_t>(len / block) * block_bytes;
-        const Status s = quant::DequantizeRow(w.type, row.subspan(offset, bytes),
-                                              std::span<float>(segment, len));
-        RML_DCHECK(s.ok(), s.message());
-        for (std::int64_t t = 0; t < n; ++t) {
-          float sum = y[t * w.rows + r];
-          const float* xt = x + t * w.cols + k;
-          for (std::int64_t i = 0; i < len; ++i) {
-            sum += segment[i] * xt[i];
-          }
-          y[t * w.rows + r] = sum;
+      out[t - t0] = sum;
+    }
+  }
+}
+
+template <class Fn>
+void ForRows(std::int64_t rows, ThreadPool* pool, const Fn& fn) {
+  if (pool == nullptr) {
+    fn(std::int64_t{0}, rows);
+  } else {
+    pool->ParallelFor(0, rows, 16, fn);
+  }
+}
+
+float Silu(float x) { return x / (1.0f + std::exp(-x)); }
+
+}  // namespace
+
+void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
+            std::span<std::byte> scratch, bool accumulate) {
+  const WeightMatrix* ws[] = {&w};
+  const Input in = PrepareInput(ws, x, n, scratch);
+  ForRows(w.rows, pool, [&](std::int64_t lo, std::int64_t hi) {
+    float dots[kTokenChunk];
+    for (std::int64_t r = lo; r < hi; ++r) {
+      for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
+        const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
+        RowDots(w, r, in, t0, t1, dots);
+        for (std::int64_t t = t0; t < t1; ++t) {
+          float& out = y[t * w.rows + r];
+          out = accumulate ? out + dots[t - t0] : dots[t - t0];
         }
       }
     }
-  };
-  if (pool == nullptr) {
-    rows(0, w.rows);
-  } else {
-    pool->ParallelFor(0, w.rows, 16, rows);
+  });
+}
+
+void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
+                std::span<float* const> ys, ThreadPool* pool, std::span<std::byte> scratch) {
+  RML_CHECK(!ws.empty() && ws.size() == ys.size(), "one output per weight matrix");
+  std::int64_t total = 0;
+  for (const WeightMatrix* w : ws) {
+    RML_CHECK(w->cols == ws[0]->cols, "weights must share an input width");
+    total += w->rows;
   }
+  const Input in = PrepareInput(ws, x, n, scratch);
+  ForRows(total, pool, [&](std::int64_t lo, std::int64_t hi) {
+    float dots[kTokenChunk];
+    std::size_t m = 0;
+    std::int64_t first_row = 0;
+    for (std::int64_t g = lo; g < hi; ++g) {
+      while (g - first_row >= ws[m]->rows) first_row += ws[m++]->rows;
+      const WeightMatrix& w = *ws[m];
+      const std::int64_t r = g - first_row;
+      for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
+        const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
+        RowDots(w, r, in, t0, t1, dots);
+        for (std::int64_t t = t0; t < t1; ++t) ys[m][t * w.rows + r] = dots[t - t0];
+      }
+    }
+  });
+}
+
+void MatMulSwiGlu(const WeightMatrix& gate, const WeightMatrix& up, const float* x, std::int64_t n,
+                  float* y, ThreadPool* pool, std::span<std::byte> scratch) {
+  RML_CHECK(gate.rows == up.rows && gate.cols == up.cols, "gate and up must have one shape");
+  const WeightMatrix* ws[] = {&gate, &up};
+  const Input in = PrepareInput(ws, x, n, scratch);
+  ForRows(gate.rows, pool, [&](std::int64_t lo, std::int64_t hi) {
+    float g[kTokenChunk];
+    float u[kTokenChunk];
+    for (std::int64_t r = lo; r < hi; ++r) {
+      for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
+        const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
+        RowDots(gate, r, in, t0, t1, g);
+        RowDots(up, r, in, t0, t1, u);
+        for (std::int64_t t = t0; t < t1; ++t) {
+          y[t * gate.rows + r] = Silu(g[t - t0]) * u[t - t0];
+        }
+      }
+    }
+  });
 }
 
 void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y) {
@@ -168,7 +248,7 @@ void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, 
 
 void SwiGlu(const float* gate, const float* up, std::int64_t size, float* out) {
   for (std::int64_t i = 0; i < size; ++i) {
-    out[i] = gate[i] / (1.0f + std::exp(-gate[i])) * up[i];
+    out[i] = Silu(gate[i]) * up[i];
   }
 }
 

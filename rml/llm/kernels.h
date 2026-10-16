@@ -47,10 +47,23 @@ std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n);
 // never allocates. When `scratch` holds QuantizedInputBytes(w, n) > 0 bytes,
 // `x` is quantized into it to int8 and each output is an integer dot product
 // against the weights in their stored format. Otherwise each weight row is
-// expanded to f32, 256 elements at a time on the stack, and reused for all
-// `n` inputs, so prefill does not re-read the weights per token.
+// expanded to f32, 256 elements at a time on the stack, and reused for every
+// input, so prefill does not re-read the weights per token. With
+// `accumulate`, y += x · wᵀ: a residual add folded into the product.
 void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
-            std::span<std::byte> scratch = {});
+            std::span<std::byte> scratch = {}, bool accumulate = false);
+
+// ys[i] = x · ws[i]ᵀ for weights sharing an input width (a layer's q, k and v):
+// the input is quantized once and every row of every matrix goes to the pool
+// in one dispatch. Equal to one MatMul per matrix.
+void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
+                std::span<float* const> ys, ThreadPool* pool, std::span<std::byte> scratch = {});
+
+// y = silu(x · gateᵀ) * (x · upᵀ), the SwiGLU half of a feed-forward network,
+// with one quantization of `x` and no intermediate gate or up buffers. Equal
+// to two MatMuls and SwiGlu.
+void MatMulSwiGlu(const WeightMatrix& gate, const WeightMatrix& up, const float* x, std::int64_t n,
+                  float* y, ThreadPool* pool, std::span<std::byte> scratch = {});
 // The definition: expand a whole row, then take the dot products.
 void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
 

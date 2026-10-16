@@ -172,6 +172,87 @@ INSTANTIATE_TEST_SUITE_P(Types, QuantizedMatMulTest,
                                          MatMulCase{GgmlType::kQ8_0, 19, 64, 5},
                                          MatMulCase{GgmlType::kQ4_0, 64, 288, 4}));
 
+// The fused products must equal the unfused ones exactly: same quantized
+// input, same dot products, same float operations after them.
+class FusedMatMulTest : public testing::TestWithParam<MatMulCase> {
+ protected:
+  WeightMatrix Matrix(std::int64_t rows, std::uint64_t seed) {
+    const auto [type, unused_rows, cols, unused_n] = GetParam();
+    storage_.push_back(Encode(type, RandomValues(rows * cols, seed)));
+    Expected<WeightMatrix> w = MakeWeightMatrix(type, rows, cols, storage_.back());
+    EXPECT_TRUE(w.has_value()) << w.status().message();
+    return *w;
+  }
+
+  std::vector<std::vector<std::byte>> storage_;
+};
+
+TEST_P(FusedMatMulTest, ManyEqualsOneMatMulEach) {
+  const auto [type, rows, cols, n] = GetParam();
+  storage_.reserve(3);
+  const WeightMatrix q = Matrix(rows, 10);
+  const WeightMatrix k = Matrix(rows / 2 + 1, 11);
+  const WeightMatrix v = Matrix(rows / 2 + 1, 12);
+  const std::vector<float> x = RandomValues(n * cols, 13);
+  std::vector<std::byte> scratch(QuantizedInputBytes(q, n));
+  ThreadPool pool(4);
+  for (ThreadPool* p : {static_cast<ThreadPool*>(nullptr), &pool}) {
+    std::vector<std::vector<float>> expected;
+    std::vector<std::vector<float>> got;
+    for (const WeightMatrix* w : {&q, &k, &v}) {
+      expected.emplace_back(static_cast<std::size_t>(n * w->rows));
+      MatMul(*w, x.data(), n, expected.back().data(), p, scratch);
+      got.emplace_back(expected.back().size(), NAN);
+    }
+    const WeightMatrix* ws[] = {&q, &k, &v};
+    float* ys[] = {got[0].data(), got[1].data(), got[2].data()};
+    MatMulMany(ws, x.data(), n, ys, p, scratch);
+    EXPECT_EQ(got, expected);
+  }
+}
+
+TEST_P(FusedMatMulTest, SwiGluEqualsTwoMatMulsAndSwiGlu) {
+  const auto [type, rows, cols, n] = GetParam();
+  storage_.reserve(2);
+  const WeightMatrix gate = Matrix(rows, 20);
+  const WeightMatrix up = Matrix(rows, 21);
+  const std::vector<float> x = RandomValues(n * cols, 22);
+  std::vector<std::byte> scratch(QuantizedInputBytes(gate, n));
+  ThreadPool pool(4);
+  for (ThreadPool* p : {static_cast<ThreadPool*>(nullptr), &pool}) {
+    std::vector<float> g(static_cast<std::size_t>(n * rows));
+    std::vector<float> u(g.size());
+    MatMul(gate, x.data(), n, g.data(), p, scratch);
+    MatMul(up, x.data(), n, u.data(), p, scratch);
+    std::vector<float> expected(g.size());
+    SwiGlu(g.data(), u.data(), n * rows, expected.data());
+    std::vector<float> got(g.size(), NAN);
+    MatMulSwiGlu(gate, up, x.data(), n, got.data(), p, scratch);
+    EXPECT_EQ(got, expected);
+  }
+}
+
+TEST_P(FusedMatMulTest, AccumulateAddsToTheOutput) {
+  const auto [type, rows, cols, n] = GetParam();
+  const WeightMatrix w = Matrix(rows, 30);
+  const std::vector<float> x = RandomValues(n * cols, 31);
+  const std::vector<float> residual = RandomValues(n * rows, 32);
+  std::vector<std::byte> scratch(QuantizedInputBytes(w, n));
+  ThreadPool pool(4);
+  std::vector<float> expected(residual.size());
+  MatMul(w, x.data(), n, expected.data(), &pool, scratch);
+  for (std::size_t i = 0; i < expected.size(); ++i) expected[i] = residual[i] + expected[i];
+  std::vector<float> got = residual;
+  MatMul(w, x.data(), n, got.data(), &pool, scratch, /*accumulate=*/true);
+  EXPECT_EQ(got, expected);
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, FusedMatMulTest,
+                         testing::Values(MatMulCase{GgmlType::kF32, 9, 64, 1},
+                                         MatMulCase{GgmlType::kF16, 40, 320, 70},
+                                         MatMulCase{GgmlType::kQ8_0, 50, 544, 1},
+                                         MatMulCase{GgmlType::kQ4_0, 37, 288, 3}));
+
 TEST(MatMulTest, F32ReferenceIsTheProduct) {
   const std::vector<float> values = {1, 2, 3, 4, 5, 6};
   const std::vector<std::byte> bytes = Encode(GgmlType::kF32, values);
