@@ -11,6 +11,7 @@
 // decode loop uses the fused kernels in rml/backend instead.
 
 #include <cstdint>
+#include <span>
 
 #include "rml/core/tensor.h"
 
@@ -89,6 +90,10 @@ Tensor IndexSelect(const Tensor& x, int axis, const Tensor& index);
 // accumulate. `source` has the shape IndexSelect(x, axis, index) would return.
 // This is the adjoint of IndexSelect, used for its gradient.
 Tensor IndexAdd(const Tensor& x, int axis, const Tensor& index, const Tensor& source);
+
+// Joins tensors of one dtype end to end along `axis`; every other dimension
+// must match. Works for any dtype.
+Tensor Concat(std::span<const Tensor> parts, int axis);
 
 // True when every element of `a` is within atol + rtol * |b| of `b`.
 bool AllClose(const Tensor& a, const Tensor& b, float rtol = 1e-5f, float atol = 1e-8f);

@@ -393,6 +393,28 @@ Tensor IndexAdd(const Tensor& x, int axis, const Tensor& index, const Tensor& so
   return out;
 }
 
+Tensor Concat(std::span<const Tensor> parts, int axis) {
+  RML_CHECK(!parts.empty(), "Concat: needs at least one tensor");
+  const Tensor& first = parts.front();
+  axis = NormalizeAxis(axis, first.rank());
+  Shape shape = first.shape();
+  shape[axis] = 0;
+  for (const Tensor& part : parts) {
+    bool fits = part.dtype() == first.dtype() && part.rank() == first.rank();
+    for (int d = 0; fits && d < first.rank(); ++d) fits = d == axis || part.dim(d) == first.dim(d);
+    RML_CHECK(fits, "Concat: cannot join " + part.shape().ToString() + " to " +
+                        first.shape().ToString() + " along axis " + std::to_string(axis));
+    shape[axis] += part.dim(axis);
+  }
+  Tensor out = Tensor::Empty(shape, first.dtype());
+  std::int64_t offset = 0;
+  for (const Tensor& part : parts) {
+    out.Slice(axis, offset, offset + part.dim(axis)).CopyFrom(part);
+    offset += part.dim(axis);
+  }
+  return out;
+}
+
 bool AllClose(const Tensor& a, const Tensor& b, float rtol, float atol) {
   CheckF32(a, "AllClose");
   CheckF32(b, "AllClose");

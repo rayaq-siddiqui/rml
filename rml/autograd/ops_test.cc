@@ -181,6 +181,14 @@ TEST(OpsGradTest, IndexSelectWithRepeatedIndices) {
                {Random(Shape{2, 4})});
 }
 
+TEST(OpsGradTest, Concat) {
+  ExpectGradOk([](std::span<const Variable> v) { return Concat(v, 1); },
+               {Random(Shape{2, 1, 3}, -1, 1, 4), Random(Shape{2, 3, 3}, -1, 1, 5),
+                Random(Shape{2, 2, 3}, -1, 1, 6)});
+  ExpectGradOk([](std::span<const Variable> v) { return Concat(v, -1); },
+               {Random(Shape{3, 2}, -1, 1, 7), Random(Shape{3, 1}, -1, 1, 8)});
+}
+
 TEST(OpsGradTest, ComposedNetworkLayer) {
   // A two-layer MLP with a softmax cross-entropy-like head.
   Tensor x = Random(Shape{4, 3}, -1, 1, 8);

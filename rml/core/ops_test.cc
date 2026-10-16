@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -221,6 +222,34 @@ TEST(OpsTest, IndexAddIsAdjointOfIndexSelect) {
   const float lhs = SumAll(Mul(IndexSelect(x, 1, index), y));
   const float rhs = SumAll(Mul(x, IndexAdd(Tensor::Zeros(x.shape()), 1, index, y)));
   EXPECT_FLOAT_EQ(lhs, rhs);
+}
+
+TEST(OpsTest, ConcatJoinsAlongAnAxis) {
+  const Tensor a = Tensor::Arange(6).Reshape(Shape{2, 3});
+  const Tensor b = Tensor::Arange(4).Reshape(Shape{2, 2});
+  const Tensor rows = Tensor::FromValues(Shape{1, 3}, {7, 8, 9});
+  EXPECT_TRUE(AllClose(Concat(std::vector<Tensor>{a, b}, -1),
+                       Tensor::FromValues(Shape{2, 5}, {0, 1, 2, 0, 1, 3, 4, 5, 2, 3}), 0, 0));
+  EXPECT_TRUE(AllClose(Concat(std::vector<Tensor>{rows, a}, 0),
+                       Tensor::FromValues(Shape{3, 3}, {7, 8, 9, 0, 1, 2, 3, 4, 5}), 0, 0));
+  // Strided inputs and integer dtypes.
+  const Tensor at = a.Transpose(0, 1);  // [3, 2]
+  const Tensor joined = Concat(std::vector<Tensor>{at, at}, 1);
+  ASSERT_EQ(joined.shape(), (Shape{3, 4}));
+  EXPECT_EQ(joined.At<float>({2, 3}), at.At<float>({2, 1}));
+  std::vector<std::int32_t> ids = {4, 5};
+  const Tensor i = Tensor::FromValues<std::int32_t>(Shape{2}, ids);
+  const Tensor ii = Concat(std::vector<Tensor>{i, i, i}, 0);
+  EXPECT_EQ(ii.dtype(), DType::kI32);
+  EXPECT_EQ(ii.At<std::int32_t>({5}), 5);
+}
+
+TEST(OpsDeathTest, ConcatMismatch) {
+  const Tensor a = Tensor::Zeros(Shape{2, 3});
+  EXPECT_DEATH(Concat(std::vector<Tensor>{a, Tensor::Zeros(Shape{3, 3})}, 1), "cannot join");
+  EXPECT_DEATH(Concat(std::vector<Tensor>{a, Tensor::Zeros(Shape{2, 3}, DType::kI32)}, 0),
+               "cannot join");
+  EXPECT_DEATH(Concat(std::span<const Tensor>(), 0), "at least one");
 }
 
 TEST(OpsDeathTest, IndexOutOfRange) {

@@ -375,6 +375,29 @@ Variable Select(const Variable& x, int axis, std::int64_t index) {
                 });
 }
 
+Variable Concat(std::span<const Variable> parts, int axis) {
+  std::vector<Tensor> values;
+  std::vector<std::int64_t> ends;
+  values.reserve(parts.size());
+  std::int64_t end = 0;
+  for (const Variable& part : parts) {
+    values.push_back(part.value());
+    end += part.value().dim(axis);
+    ends.push_back(end);
+  }
+  return MakeResult(rml::Concat(values, axis), "Concat", parts,
+                    [axis, ends = std::move(ends)](const Tensor& g, std::span<const bool>) {
+                      std::vector<Tensor> grads;
+                      grads.reserve(ends.size());
+                      std::int64_t start = 0;
+                      for (const std::int64_t stop : ends) {
+                        grads.push_back(g.Slice(axis, start, stop));
+                        start = stop;
+                      }
+                      return grads;
+                    });
+}
+
 Variable Squeeze(const Variable& x, int axis) {
   return Record(x.value().Squeeze(axis), "Squeeze", {x},
                 [in = x.shape()](const Tensor& g, std::span<const bool>) {

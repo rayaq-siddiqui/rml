@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <initializer_list>
+#include <span>
 
 #include "rml/autograd/variable.h"
 #include "rml/core/shape.h"
@@ -77,6 +78,9 @@ Variable Select(const Variable& x, int axis, std::int64_t index);
 Variable Squeeze(const Variable& x, int axis);
 Variable Unsqueeze(const Variable& x, int axis);
 Variable Expand(const Variable& x, const Shape& shape);
+
+// Joins along `axis` (see rml::Concat); each input's gradient is its slice of g.
+Variable Concat(std::span<const Variable> parts, int axis);
 
 // --- Operators ---
 inline Variable operator+(const Variable& a, const Variable& b) { return Add(a, b); }
