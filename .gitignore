@@ -1,0 +1,11 @@
+/build*/
+/models/
+/.cache/
+compile_commands.json
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
+*.gguf
+*.safetensors
+*.bin
