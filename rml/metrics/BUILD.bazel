@@ -64,3 +64,25 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "calibration",
+    srcs = ["calibration.cc"],
+    hdrs = ["calibration.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":inputs",
+        "//rml/core:check",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "calibration_test",
+    deps = [
+        ":calibration",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
