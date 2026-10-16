@@ -18,7 +18,7 @@ Current phase: **1 — Core**.
 - [x] `Status` / `Expected<T>` error types, `RML_CHECK`
 - [x] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
 - [x] Apache-2.0 LICENSE; dependency licenses audited
-- [ ] 64-byte aligned allocator, bump arena with reset/markers, allocation counter (debug)
+- [x] 64-byte aligned allocator, bump arena with reset/markers, allocation counter
 - [ ] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
 - [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
 - [ ] Persistent thread pool with `parallel_for`
