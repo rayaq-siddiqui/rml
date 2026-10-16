@@ -1,0 +1,117 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "reduction",
+    srcs = ["reduction.cc"],
+    hdrs = ["reduction.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+    ],
+)
+
+rml_cc_library(
+    name = "regression",
+    srcs = ["regression.cc"],
+    hdrs = ["regression.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":reduction",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "regression_test",
+    deps = [
+        ":reduction",
+        ":regression",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "classification",
+    srcs = ["classification.cc"],
+    hdrs = ["classification.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":reduction",
+        "//rml/autograd:function",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "classification_test",
+    deps = [
+        ":classification",
+        ":reduction",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "contrastive",
+    srcs = ["contrastive.cc"],
+    hdrs = ["contrastive.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":classification",
+        ":reduction",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "contrastive_test",
+    deps = [
+        ":contrastive",
+        ":reduction",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
