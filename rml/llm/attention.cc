@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #include "rml/core/check.h"
+#include "rml/core/dtype.h"
 #include "rml/core/thread_pool.h"
 #include "rml/llm/kernels.h"
 #include "rml/llm/kv_cache.h"
@@ -33,6 +36,36 @@ float Dot(const float* a, const float* b, std::int64_t n) {
   return (s0 + s1) + (s2 + s3);
 }
 
+template <class T>
+const T* KeyRow(const KvCache& cache, std::int64_t layer, std::int64_t position) {
+  if constexpr (std::is_same_v<T, float>) {
+    return cache.Key(layer, position);
+  } else {
+    return cache.KeyF16(layer, position);
+  }
+}
+
+template <class T>
+const T* ValueRow(const KvCache& cache, std::int64_t layer, std::int64_t position) {
+  if constexpr (std::is_same_v<T, float>) {
+    return cache.Value(layer, position);
+  } else {
+    return cache.ValueF16(layer, position);
+  }
+}
+
+// An f32 view of `n` cache entries: the entries themselves, or their
+// conversion into `buffer`.
+template <class T>
+const float* AsFloat(const T* row, std::int64_t n, float* buffer) {
+  if constexpr (std::is_same_v<T, float>) {
+    return row;
+  } else {
+    HalfToFloat(row, buffer, static_cast<std::size_t>(n));
+    return buffer;
+  }
+}
+
 // One kv head against one query's group of heads, keys taken kTile at a time.
 //
 // The tile's scores sit in a [group, kTile] stack array; the running output
@@ -40,7 +73,9 @@ float Dot(const float* a, const float* b, std::int64_t n) {
 // is loaded once and used by every head in the group, which is where GQA
 // saves its memory traffic. A tile's maximum is folded in before its
 // exponentials are taken, so each output row is rescaled once per tile rather
-// than once per key.
+// than once per key. An f16 cache row is widened into a head_dim stack buffer
+// as it is read.
+template <class T>
 void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,
                  const float* q, std::int64_t kv_head, std::int64_t pos, float* out) {
   constexpr std::int64_t kTile = 32;
@@ -51,6 +86,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
   float sum[kMaxAttentionGroup];
   float scores[kMaxAttentionGroup][kTile];
   float acc[kMaxAttentionGroup * kMaxAttentionHeadDim];
+  float row[kMaxAttentionHeadDim];
   std::fill_n(max, group, -std::numeric_limits<float>::infinity());
   std::fill_n(sum, group, 0.0f);
   std::fill_n(acc, group * head_dim, 0.0f);
@@ -58,7 +94,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
   for (std::int64_t begin = WindowStart(shape, pos); begin <= pos; begin += kTile) {
     const std::int64_t len = std::min(kTile, pos + 1 - begin);
     for (std::int64_t t = 0; t < len; ++t) {
-      const float* k = cache.Key(layer, begin + t) + kv_offset;
+      const float* k = AsFloat(KeyRow<T>(cache, layer, begin + t) + kv_offset, head_dim, row);
       for (std::int64_t g = 0; g < group; ++g) {
         scores[g][t] = Dot(q + g * head_dim, k, head_dim) * shape.scale;
       }
@@ -80,7 +116,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
       }
     }
     for (std::int64_t t = 0; t < len; ++t) {
-      const float* v = cache.Value(layer, begin + t) + kv_offset;
+      const float* v = AsFloat(ValueRow<T>(cache, layer, begin + t) + kv_offset, head_dim, row);
       for (std::int64_t g = 0; g < group; ++g) {
         const float p = scores[g][t];
         float* a = acc + g * head_dim;
@@ -112,12 +148,13 @@ void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t laye
   RML_CHECK(shape.head_dim <= kMaxAttentionHeadDim, "head_dim too large");
   const std::int64_t q_size = shape.num_heads * shape.head_dim;
   const std::int64_t group_size = group * shape.head_dim;
+  const auto group_fn = cache.dtype() == DType::kF16 ? &AttendGroup<Float16> : &AttendGroup<float>;
   auto tasks = [&](std::int64_t begin, std::int64_t end) {
     for (std::int64_t task = begin; task < end; ++task) {
       const std::int64_t i = task / shape.num_kv_heads;
       const std::int64_t h = task % shape.num_kv_heads;
-      AttendGroup(shape, cache, layer, q + i * q_size + h * group_size, h, start + i,
-                  out + i * q_size + h * group_size);
+      group_fn(shape, cache, layer, q + i * q_size + h * group_size, h, start + i,
+               out + i * q_size + h * group_size);
     }
   };
   const std::int64_t num_tasks = n * shape.num_kv_heads;
@@ -135,6 +172,15 @@ void AttendRef(const AttentionShape& shape, const KvCache& cache, std::int64_t l
   const std::int64_t group = shape.num_heads / shape.num_kv_heads;
   const std::int64_t q_size = shape.num_heads * head_dim;
   std::vector<float> scores(static_cast<std::size_t>(start + n));
+  std::vector<float> row(static_cast<std::size_t>(cache.kv_size()));
+  // Position j's keys (which = 0) or values (1), every kv head, as f32.
+  auto read = [&](std::int64_t j, int which) -> const float* {
+    if (cache.dtype() == DType::kF32)
+      return which == 0 ? cache.Key(layer, j) : cache.Value(layer, j);
+    const Float16* h = which == 0 ? cache.KeyF16(layer, j) : cache.ValueF16(layer, j);
+    for (std::size_t d = 0; d < row.size(); ++d) row[d] = h[d].ToFloat();
+    return row.data();
+  };
   for (std::int64_t i = 0; i < n; ++i) {
     const std::int64_t pos = start + i;
     const std::int64_t lo = WindowStart(shape, pos);
@@ -142,7 +188,7 @@ void AttendRef(const AttentionShape& shape, const KvCache& cache, std::int64_t l
       const std::int64_t kv_offset = (h / group) * head_dim;
       const float* qh = q + i * q_size + h * head_dim;
       for (std::int64_t j = lo; j <= pos; ++j) {
-        const float* k = cache.Key(layer, j) + kv_offset;
+        const float* k = read(j, 0) + kv_offset;
         float dot = 0.0f;
         for (std::int64_t d = 0; d < head_dim; ++d) dot += qh[d] * k[d];
         scores[static_cast<std::size_t>(j - lo)] = dot * shape.scale;
@@ -151,7 +197,7 @@ void AttendRef(const AttentionShape& shape, const KvCache& cache, std::int64_t l
       float* o = out + i * q_size + h * head_dim;
       std::fill_n(o, head_dim, 0.0f);
       for (std::int64_t j = lo; j <= pos; ++j) {
-        const float* v = cache.Value(layer, j) + kv_offset;
+        const float* v = read(j, 1) + kv_offset;
         const float p = scores[static_cast<std::size_t>(j - lo)];
         for (std::int64_t d = 0; d < head_dim; ++d) o[d] += p * v[d];
       }

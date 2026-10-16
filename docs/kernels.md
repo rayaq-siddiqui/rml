@@ -123,15 +123,22 @@ output is bit-identical to serial.
 Llama-3-8B layer shape (32 heads, 8 kv heads, 128 dims), one decode step on one x86
 core, `--config=opt`:
 
-| Context | `AttendRef` | `Attend` |
-|---|---|---|
-| 512 | 3.3 ms | 1.2 ms |
-| 4096 | 64 ms | 21 ms |
+| Context | `AttendRef` | `Attend` (f32 KV) | `Attend` (f16 KV) |
+|---|---|---|---|
+| 512 | 3.3 ms | 1.3 ms | 1.6 ms |
+| 4096 | 64 ms | 25 ms | 32 ms |
+
+With an f16 cache (`KvCache` takes a dtype; `DecoderLM::NewCache` defaults to f16)
+each key and value row is widened into a `head_dim` stack buffer as it is read, by
+`HalfToFloat` (`rml/core/dtype.h`): shift exponent and mantissa into f32 position and
+multiply by 2^112, branch-free and bit-exact against `Float16::ToFloat` on all 65536
+halves. On SSE2, with no F16C, the conversion costs more than the halved memory
+traffic saves; on Apple Silicon `fcvtl` makes it nearly free, and the cache is half
+the size either way.
 
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
 - **`smmla` GEMV.** Two weight rows against two activation rows per instruction for
   prefill (ARMv8.6 i8mm, M2 and later).
-- **f16 KV.** Store the cache in f16 and convert inside the attention tile.
 - **Fusions.** RMSNorm + quantize, SwiGLU, in-place RoPE, residual add.

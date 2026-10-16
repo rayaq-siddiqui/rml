@@ -64,7 +64,7 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 - [x] Quantized GEMV with SDOT, on-the-fly int8 activation quantization (Q8_0, Q4_0, Q4_K, Q5_K, Q6_K) — the `sdot` path is verified only on macOS CI
 - [ ] SMMLA (i8mm) path for prefill
 - [x] Fused tiled online-softmax attention, causal + sliding window, GQA — 2.8x the two-pass reference
-- [ ] f16 KV cache
+- [x] f16 KV cache (default for `NewCache`), widened per row inside the attention tile
 - [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add
 - [ ] Zero allocations per decoded token, verified by the debug allocation counter
 - [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS

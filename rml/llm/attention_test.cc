@@ -10,6 +10,7 @@
 
 #include "gtest/gtest.h"
 #include "rml/core/check.h"
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/llm/config.h"
@@ -30,21 +31,25 @@ struct Case {
 
 // A two-layer cache holding start + n random positions in pages of 4, so the
 // keys cross page boundaries and attention tiles.
-KvCache FilledCache(const Case& c, random::Generator& gen, float magnitude = 1.0f) {
+KvCache FilledCache(const Case& c, random::Generator& gen, DType dtype = DType::kF32,
+                    float magnitude = 1.0f) {
   ModelConfig config;
   config.num_layers = 2;
   config.num_heads = c.num_heads;
   config.num_kv_heads = c.num_kv_heads;
   config.head_dim = c.head_dim;
-  Expected<KvCache> cache = KvCache::Create(config, c.start + c.n, /*page_size=*/4);
+  Expected<KvCache> cache = KvCache::Create(config, c.start + c.n, /*page_size=*/4, dtype);
   RML_CHECK(cache.has_value(), "cache");
   RML_CHECK(cache->Extend(c.start + c.n).ok(), "extend");
+  std::vector<float> k(static_cast<std::size_t>(cache->kv_size()));
+  std::vector<float> v(k.size());
   for (std::int64_t l = 0; l < 2; ++l) {
     for (std::int64_t j = 0; j < c.start + c.n; ++j) {
-      for (std::int64_t d = 0; d < cache->kv_size(); ++d) {
-        cache->Key(l, j)[d] = magnitude * gen.NextNormal();
-        cache->Value(l, j)[d] = gen.NextNormal();
+      for (std::size_t d = 0; d < k.size(); ++d) {
+        k[d] = magnitude * gen.NextNormal();
+        v[d] = gen.NextNormal();
       }
+      cache->Store(l, j, k.data(), v.data());
     }
   }
   return std::move(*cache);
@@ -65,27 +70,30 @@ class AttendTest : public testing::TestWithParam<Case> {};
 
 TEST_P(AttendTest, MatchesReference) {
   const Case& c = GetParam();
-  random::Generator gen(5);
-  const KvCache cache = FilledCache(c, gen);
-  const std::vector<float> q = RandomQueries(c, gen);
-  const AttentionShape shape = ShapeOf(c);
-  std::vector<float> expected(q.size()), serial(q.size()), threaded(q.size());
-  AttendRef(shape, cache, 1, q.data(), c.n, c.start, expected.data());
-  Attend(shape, cache, 1, q.data(), c.n, c.start, serial.data(), nullptr);
-  ThreadPool pool(3);
-  Attend(shape, cache, 1, q.data(), c.n, c.start, threaded.data(), &pool);
-  for (std::size_t i = 0; i < q.size(); ++i) {
-    // Outputs are convex combinations of N(0, 1) values; only the summation
-    // order differs from the reference.
-    EXPECT_NEAR(serial[i], expected[i], 2e-5f) << i;
-    EXPECT_EQ(threaded[i], serial[i]) << i;
+  for (DType dtype : {DType::kF32, DType::kF16}) {
+    SCOPED_TRACE(DTypeName(dtype));
+    random::Generator gen(5);
+    const KvCache cache = FilledCache(c, gen, dtype);
+    const std::vector<float> q = RandomQueries(c, gen);
+    const AttentionShape shape = ShapeOf(c);
+    std::vector<float> expected(q.size()), serial(q.size()), threaded(q.size());
+    AttendRef(shape, cache, 1, q.data(), c.n, c.start, expected.data());
+    Attend(shape, cache, 1, q.data(), c.n, c.start, serial.data(), nullptr);
+    ThreadPool pool(3);
+    Attend(shape, cache, 1, q.data(), c.n, c.start, threaded.data(), &pool);
+    for (std::size_t i = 0; i < q.size(); ++i) {
+      // Outputs are convex combinations of N(0, 1) values; only the summation
+      // order differs from the reference, which reads the same f16 entries.
+      EXPECT_NEAR(serial[i], expected[i], 2e-5f) << i;
+      EXPECT_EQ(threaded[i], serial[i]) << i;
+    }
   }
 }
 
 TEST_P(AttendTest, StaysFiniteForLargeScores) {
   const Case& c = GetParam();
   random::Generator gen(9);
-  const KvCache cache = FilledCache(c, gen, 30.0f);
+  const KvCache cache = FilledCache(c, gen, DType::kF32, 30.0f);
   const std::vector<float> q = RandomQueries(c, gen, 30.0f);
   const AttentionShape shape = ShapeOf(c);
   std::vector<float> expected(q.size()), actual(q.size());

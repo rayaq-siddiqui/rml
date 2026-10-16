@@ -142,8 +142,8 @@ Status DecoderLM::LoadLayers() {
   return OkStatus();
 }
 
-Expected<KvCache> DecoderLM::NewCache(std::int64_t max_tokens) const {
-  return KvCache::Create(config_, max_tokens);
+Expected<KvCache> DecoderLM::NewCache(std::int64_t max_tokens, DType dtype) const {
+  return KvCache::Create(config_, max_tokens, /*page_size=*/16, dtype);
 }
 
 void DecoderLM::Reserve(std::int64_t n) {
@@ -269,8 +269,7 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
     const std::span<const float> sin(ws_.sin.data() + i * half, Size(half));
     rope_.Apply(q + i * c.q_size(), c.num_heads, cos, sin);
     rope_.Apply(k + i * c.kv_size(), c.num_kv_heads, cos, sin);
-    std::copy_n(k + i * c.kv_size(), c.kv_size(), cache.Key(l, start + i));
-    std::copy_n(v + i * c.kv_size(), c.kv_size(), cache.Value(l, start + i));
+    cache.Store(l, start + i, k + i * c.kv_size(), v + i * c.kv_size());
   }
 
   const AttentionShape shape{c.num_heads, c.num_kv_heads, head_dim, c.sliding_window,

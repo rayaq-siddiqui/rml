@@ -214,6 +214,7 @@ rml_cc_library(
     deps = [
         ":config",
         "//rml/core:check",
+        "//rml/core:dtype",
         "//rml/core:status",
     ],
 )
@@ -221,6 +222,7 @@ rml_cc_library(
 rml_cc_test(
     name = "kv_cache_test",
     deps = [
+        "//rml/core:dtype",
         ":config",
         ":kv_cache",
         "//rml/core:status",
@@ -236,6 +238,7 @@ rml_cc_library(
         ":kernels",
         ":kv_cache",
         "//rml/core:check",
+        "//rml/core:dtype",
         "//rml/core:thread_pool",
     ],
 )
@@ -243,6 +246,7 @@ rml_cc_library(
 rml_cc_test(
     name = "attention_test",
     deps = [
+        "//rml/core:dtype",
         ":attention",
         ":config",
         ":kv_cache",
@@ -256,6 +260,7 @@ rml_cc_test(
 rml_cc_benchmark(
     name = "attention_benchmark",
     deps = [
+        "//rml/core:dtype",
         ":attention",
         ":config",
         ":kv_cache",
@@ -313,6 +318,7 @@ rml_cc_library(
         ":tokenizer",
         ":weight_source",
         "//rml/core:check",
+        "//rml/core:dtype",
         "//rml/core:status",
         "//rml/core:thread_pool",
         "//rml/io:gguf",
@@ -324,6 +330,7 @@ rml_cc_test(
     name = "decoder_test",
     data = glob(["testdata/models/**"]),
     deps = [
+        "//rml/core:dtype",
         ":decoder",
         ":kv_cache",
         ":tokenizer",

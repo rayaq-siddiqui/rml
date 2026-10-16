@@ -6,10 +6,12 @@
 #include <fstream>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
 #include "nlohmann/json.hpp"
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/llm/kv_cache.h"
@@ -62,7 +64,7 @@ TEST_P(DecoderGoldenTest, PrefillMatchesReference) {
   const std::int64_t vocab = model->config().vocab_size;
   const std::int64_t n = static_cast<std::int64_t>(expected.tokens.size());
 
-  Expected<KvCache> cache = model->NewCache(64);
+  Expected<KvCache> cache = model->NewCache(64, DType::kF32);
   ASSERT_TRUE(cache.has_value());
   std::vector<float> logits(static_cast<std::size_t>(n * vocab));
   const Status status = model->Forward(expected.tokens, *cache, logits, /*all_logits=*/true);
@@ -131,6 +133,22 @@ TEST(DecoderTest, RejectsBadInputsWithoutTouchingTheCache) {
   Expected<KvCache> other_cache = other->NewCache(4);
   ASSERT_TRUE(other_cache.has_value());
   EXPECT_EQ(model->Forward(two, *other_cache, logits).code(), StatusCode::kInvalidArgument);
+}
+
+TEST(DecoderTest, F16CacheStaysCloseToF32) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + "llama.gguf");
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const std::vector<TokenId> tokens = ReadExpected("llama", "f16").tokens;
+  const std::size_t size = tokens.size() * static_cast<std::size_t>(model->config().vocab_size);
+  std::vector<float> f32(size), f16(size);
+  for (auto [dtype, logits] : {std::pair{DType::kF32, &f32}, std::pair{DType::kF16, &f16}}) {
+    Expected<KvCache> cache = model->NewCache(64, dtype);
+    ASSERT_TRUE(cache.has_value());
+    ASSERT_TRUE(model->Forward(tokens, *cache, *logits, /*all_logits=*/true).ok());
+  }
+  for (std::size_t i = 0; i < size; ++i) {
+    EXPECT_NEAR(f16[i], f32[i], 1e-2f + 1e-2f * std::abs(f32[i])) << i;
+  }
 }
 
 TEST(DecoderTest, ThreadedMatchesSerial) {

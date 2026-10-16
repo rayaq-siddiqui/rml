@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/io/gguf.h"
@@ -56,7 +57,9 @@ class DecoderLM {
   // Defaults to ThreadPool::Default(); nullptr runs on the calling thread.
   void set_thread_pool(ThreadPool* pool) { pool_ = pool; }
 
-  Expected<KvCache> NewCache(std::int64_t max_tokens) const;
+  // f16 entries by default: half the memory, and logits within about 1e-2
+  // of an f32 cache's.
+  Expected<KvCache> NewCache(std::int64_t max_tokens, DType dtype = DType::kF16) const;
 
   // Runs `tokens` at positions cache.size() onward, appending their keys and
   // values to `cache`. Writes the last token's vocab_size logits, or every

@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <set>
+#include <vector>
 
 #include "gtest/gtest.h"
+#include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/config.h"
 
@@ -86,12 +88,41 @@ TEST(KvCacheTest, ExtendPastCapacityChangesNothing) {
 TEST(KvCacheTest, RejectsEmptyShapes) {
   EXPECT_EQ(KvCache::Create(ModelConfig{}, 8).status().code(), StatusCode::kInvalidArgument);
   EXPECT_EQ(KvCache::Create(Config(), 0).status().code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(KvCache::Create(Config(), 8, 4, DType::kBF16).status().code(),
+            StatusCode::kInvalidArgument);
 }
 
 TEST(KvCacheDeathTest, TruncateBeyondSizeDies) {
   Expected<KvCache> cache = KvCache::Create(Config(), 8);
   ASSERT_TRUE(cache.has_value());
   EXPECT_DEATH(cache->Truncate(1), "truncate");
+}
+
+TEST(KvCacheTest, StoreRoundsToF16) {
+  Expected<KvCache> cache = KvCache::Create(Config(), 8, 4, DType::kF16);
+  ASSERT_TRUE(cache.has_value());
+  EXPECT_EQ(cache->dtype(), DType::kF16);
+  ASSERT_TRUE(cache->Extend(6).ok());
+  std::vector<float> k(16), v(16);
+  for (std::size_t i = 0; i < 16; ++i) {
+    k[i] = 0.1f * static_cast<float>(i);
+    v[i] = -1000.0f / static_cast<float>(i + 1);
+  }
+  cache->Store(2, 5, k.data(), v.data());
+  for (std::size_t i = 0; i < 16; ++i) {
+    EXPECT_EQ(cache->KeyF16(2, 5)[i].bits, Float16::FromFloat(k[i]).bits);
+    EXPECT_EQ(cache->ValueF16(2, 5)[i].bits, Float16::FromFloat(v[i]).bits);
+  }
+}
+
+TEST(KvCacheTest, StoreCopiesF32) {
+  Expected<KvCache> cache = KvCache::Create(Config(), 8, 4);
+  ASSERT_TRUE(cache.has_value());
+  ASSERT_TRUE(cache->Extend(1).ok());
+  std::vector<float> k(16, 0.1f), v(16, -3.0f);
+  cache->Store(0, 0, k.data(), v.data());
+  EXPECT_EQ(cache->Key(0, 0)[7], 0.1f);
+  EXPECT_EQ(cache->Value(0, 0)[15], -3.0f);
 }
 
 }  // namespace
