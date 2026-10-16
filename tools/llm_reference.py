@@ -1,7 +1,7 @@
 """A float64 numpy forward pass for decoder-only LLMs.
 
 It follows the Hugging Face transformers modeling code for the families rml
-loads (Llama, Qwen2/3, Qwen3-MoE, Mixtral, Gemma 3), taking weights named as in
+loads (Llama, Qwen2/3, Qwen3-MoE, Mixtral, Gemma 3, OLMoE), taking weights named as in
 a Hugging Face checkpoint. make_llm_fixtures.py and make_real_model_goldens.py
 use it as the reference rml's decoder is tested against.
 """
@@ -121,10 +121,15 @@ def forward(cfg, w, tokens, dtype=np.float64):
             out = h @ w[p + f"self_attn.{name}_proj.weight"].T
             return out + w.get(p + f"self_attn.{name}_proj.bias", 0.0)
 
-        q = proj("q").reshape(n, heads, head_dim).transpose(1, 0, 2)
-        k = proj("k").reshape(n, kv_heads, head_dim).transpose(1, 0, 2)
-        v = proj("v").reshape(n, kv_heads, head_dim).transpose(1, 0, 2)
-        if p + "self_attn.q_norm.weight" in w:
+        q, k, v = proj("q"), proj("k"), proj("v")
+        if arch == "olmoe":
+            # OLMoE normalizes each projection across all heads at once.
+            q = rms_norm(q, w[p + "self_attn.q_norm.weight"], eps)
+            k = rms_norm(k, w[p + "self_attn.k_norm.weight"], eps)
+        q = q.reshape(n, heads, head_dim).transpose(1, 0, 2)
+        k = k.reshape(n, kv_heads, head_dim).transpose(1, 0, 2)
+        v = v.reshape(n, kv_heads, head_dim).transpose(1, 0, 2)
+        if arch != "olmoe" and p + "self_attn.q_norm.weight" in w:
             q = rms_norm(q, w[p + "self_attn.q_norm.weight"], eps)
             k = rms_norm(k, w[p + "self_attn.k_norm.weight"], eps)
         q = q * cos + rotate_half(q) * sin
@@ -141,7 +146,7 @@ def forward(cfg, w, tokens, dtype=np.float64):
         else:
             x = x + attn
             h = rms_norm(x, w[p + "post_attention_layernorm.weight"], eps)
-        if arch in ("mixtral", "qwen3_moe"):
+        if arch in ("mixtral", "qwen3_moe", "olmoe"):
             if arch == "mixtral":
                 router = w[p + "block_sparse_moe.gate.weight"]
                 names = [
@@ -159,7 +164,7 @@ def forward(cfg, w, tokens, dtype=np.float64):
                      p + f"mlp.experts.{e}.down_proj.weight")
                     for e in range(router.shape[0])
                 ]
-                normalize = cfg["norm_topk_prob"]
+                normalize = cfg.get("norm_topk_prob", False)
             probs = softmax(h @ router.T)
             out = np.zeros_like(h)
             for t in range(n):

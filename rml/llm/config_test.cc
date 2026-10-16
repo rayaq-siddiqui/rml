@@ -132,6 +132,32 @@ TEST(ConfigTest, Qwen3MoeUsesExpertWidth) {
   EXPECT_TRUE(config->normalize_expert_weights);
 }
 
+TEST(ConfigTest, OlmoeNormsSpanEveryHead) {
+  Expected<ModelConfig> config = ParseHfConfig(R"({
+    "model_type": "olmoe", "vocab_size": 50304, "hidden_size": 2048, "intermediate_size": 1024,
+    "num_hidden_layers": 16, "num_attention_heads": 16, "num_key_value_heads": 16,
+    "max_position_embeddings": 4096, "rope_theta": 10000.0, "num_experts": 64,
+    "num_experts_per_tok": 8, "norm_topk_prob": false, "clip_qkv": null,
+    "tie_word_embeddings": false, "bos_token_id": null, "eos_token_id": 50279})");
+  ASSERT_TRUE(config.has_value()) << config.status().message();
+  EXPECT_EQ(config->intermediate_size, 1024);
+  EXPECT_EQ(config->num_experts, 64);
+  EXPECT_EQ(config->num_experts_per_token, 8);
+  EXPECT_FALSE(config->normalize_expert_weights);
+  EXPECT_TRUE(config->qk_norm);
+  EXPECT_TRUE(config->qk_norm_whole);
+  // OLMoE-1B-7B: 6.9 billion parameters, 1.3 billion of them active.
+  EXPECT_EQ(ParameterCount(*config), 6'919'161'856);
+
+  EXPECT_EQ(ParseHfConfig(R"({
+    "model_type": "olmoe", "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+    "num_hidden_layers": 2, "num_attention_heads": 4, "max_position_embeddings": 64,
+    "num_experts": 4, "num_experts_per_tok": 2, "clip_qkv": 8.0})")
+                .status()
+                .code(),
+            StatusCode::kUnsupported);
+}
+
 TEST(ConfigTest, Gemma3) {
   Expected<ModelConfig> config = ParseHfConfig(R"({
     "model_type": "gemma3_text", "vocab_size": 262144, "hidden_size": 1152, "head_dim": 256,
@@ -339,6 +365,27 @@ TEST_F(GgufConfigTest, ReadsExpertsAndScaling) {
   EXPECT_FLOAT_EQ(config->rope_scaling.factor, 4.0f);
   EXPECT_EQ(config->rope_scaling.original_max_position, 32);
   EXPECT_EQ(config->sliding_window, 16);
+}
+
+TEST_F(GgufConfigTest, ReadsOlmoeWholeNormsAndExpertWeights) {
+  const GgufMetadata experts = {{"olmoe.expert_count", GgufValue::U32(4)},
+                                {"olmoe.expert_used_count", GgufValue::U32(2)}};
+  const io::GgufReader gguf = Write("olmoe", experts, {"blk.0.attn_q_norm.weight"});
+  Expected<ModelConfig> config = ModelConfigFromGguf(gguf);
+  ASSERT_TRUE(config.has_value()) << config.status().message();
+  EXPECT_EQ(config->architecture, "olmoe");
+  EXPECT_EQ(config->num_experts, 4);
+  EXPECT_TRUE(config->qk_norm);
+  EXPECT_TRUE(config->qk_norm_whole);
+  EXPECT_FALSE(config->normalize_expert_weights);
+
+  GgufMetadata normalized = experts;
+  normalized.push_back({"olmoe.expert_weights_norm", GgufValue::U32(1)});
+  const io::GgufReader renormalized = Write("olmoe", normalized, {});
+  Expected<ModelConfig> renormalized_config = ModelConfigFromGguf(renormalized);
+  ASSERT_TRUE(renormalized_config.has_value()) << renormalized_config.status().message();
+  EXPECT_TRUE(renormalized_config->normalize_expert_weights);
+  EXPECT_FALSE(renormalized_config->qk_norm);
 }
 
 TEST_F(GgufConfigTest, LlamaWithExpertsIsMixtral) {

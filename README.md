@@ -156,7 +156,7 @@ bazel run --config=opt //examples/rml_chat:rml-chat -- \
 |---|---|---|
 | Llama 3.1 8B Instruct | GGUF Q4_K_M, Q8_0; safetensors bf16 | planned |
 | Qwen3 8B | GGUF Q4_K_M, Q8_0 | planned |
-| OLMoE-1B-7B (MoE) | GGUF Q4_K_M, Q8_0 | planned |
+| OLMoE-1B-7B (MoE) | GGUF Q4_K_M, Q8_0 | toy configs (safetensors, GGUF); real weights planned |
 | SmolLM2-135M, TinyLlama 1.1B | safetensors, GGUF | test models |
 
 [docs/models.md](docs/models.md) has the memory math for each model on a 16 GB machine.

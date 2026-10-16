@@ -129,8 +129,10 @@ Status DecoderLM::LoadLayers() {
       RML_ASSIGN_OR_RETURN(layer.v_bias, w.Vector(p + "attn_v.bias", c.kv_size()));
     }
     if (c.qk_norm) {
-      RML_ASSIGN_OR_RETURN(layer.q_norm, w.Vector(p + "attn_q_norm.weight", c.head_dim));
-      RML_ASSIGN_OR_RETURN(layer.k_norm, w.Vector(p + "attn_k_norm.weight", c.head_dim));
+      const std::int64_t q_norm_size = c.qk_norm_whole ? c.q_size() : c.head_dim;
+      const std::int64_t k_norm_size = c.qk_norm_whole ? c.kv_size() : c.head_dim;
+      RML_ASSIGN_OR_RETURN(layer.q_norm, w.Vector(p + "attn_q_norm.weight", q_norm_size));
+      RML_ASSIGN_OR_RETURN(layer.k_norm, w.Vector(p + "attn_k_norm.weight", k_norm_size));
     }
     const std::int64_t inter = c.intermediate_size;
     if (!c.is_moe()) {
@@ -299,8 +301,8 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   AddBias(k, n, layer.k_bias);
   AddBias(v, n, layer.v_bias);
   if (c.qk_norm) {
-    NormEach(q, n * c.num_heads, layer.q_norm, c.rms_norm_eps);
-    NormEach(k, n * c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
+    NormEach(q, c.qk_norm_whole ? n : n * c.num_heads, layer.q_norm, c.rms_norm_eps);
+    NormEach(k, c.qk_norm_whole ? n : n * c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
   }
   const bool sliding = c.IsSlidingLayer(l);
   const bool local = sliding && local_rope_.has_value();

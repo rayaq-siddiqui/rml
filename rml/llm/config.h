@@ -75,6 +75,8 @@ struct ModelConfig {
   bool tie_word_embeddings = false;
   bool attention_bias = false;  // Biases on q, k and v.
   bool qk_norm = false;
+  // The q and k norms span every head at once (OLMoE) instead of one head.
+  bool qk_norm_whole = false;
   GluActivation activation = GluActivation::kSilu;
   // Token embeddings are multiplied by this before the first layer.
   float embedding_scale = 1.0f;

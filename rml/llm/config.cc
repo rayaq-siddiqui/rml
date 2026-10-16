@@ -20,8 +20,8 @@ namespace {
 
 using Json = nlohmann::json;
 
-constexpr std::string_view kSupported[] = {"llama", "mistral",   "mixtral",    "qwen2",
-                                           "qwen3", "qwen3_moe", "gemma3_text"};
+constexpr std::string_view kSupported[] = {"llama", "mistral",   "mixtral",     "qwen2",
+                                           "qwen3", "qwen3_moe", "gemma3_text", "olmoe"};
 
 constexpr std::int64_t kGemmaSlidingPattern = 6;
 constexpr float kGemmaLocalRopeTheta = 10000.0f;
@@ -197,6 +197,10 @@ Status ParseMoe(const Json& root, ModelConfig& config) {
     if (step != 1 || dense_layers) {
       return UnsupportedError("config.json: unsupported mix of dense and MoE layers");
     }
+  } else if (config.architecture == "olmoe") {
+    RML_ASSIGN_OR_RETURN(config.num_experts, RequiredInt(root, "num_experts"));
+    RML_ASSIGN_OR_RETURN(config.num_experts_per_token, RequiredInt(root, "num_experts_per_tok"));
+    config.normalize_expert_weights = BoolOr(root, "norm_topk_prob", false);
   }
   return OkStatus();
 }
@@ -332,7 +336,13 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
   const bool gemma = config.architecture == "gemma3_text";
   config.tie_word_embeddings = BoolOr(root, "tie_word_embeddings", gemma);
   config.attention_bias = config.architecture == "qwen2" || BoolOr(root, "attention_bias", false);
-  config.qk_norm = config.architecture == "qwen3" || config.architecture == "qwen3_moe" || gemma;
+  const bool olmoe = config.architecture == "olmoe";
+  config.qk_norm =
+      config.architecture == "qwen3" || config.architecture == "qwen3_moe" || gemma || olmoe;
+  config.qk_norm_whole = olmoe;
+  if (Has(root, "clip_qkv")) {
+    return UnsupportedError("config.json: unsupported clip_qkv");
+  }
 
   const bool qwen = config.architecture.starts_with("qwen");
   if (qwen && BoolOr(root, "use_sliding_window", false)) {
@@ -384,6 +394,8 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
     config.architecture = "qwen3_moe";
   } else if (arch == "gemma3") {
     config.architecture = "gemma3_text";
+  } else if (arch == "olmoe") {
+    config.architecture = arch;
   } else {
     return UnsupportedError("gguf: unsupported architecture \"" + arch + "\"");
   }
@@ -405,6 +417,13 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
   }
   if (config.is_moe()) {
     RML_ASSIGN_OR_RETURN(config.num_experts_per_token, gguf.GetInt(key("expert_used_count")));
+    // llama.cpp renormalizes the chosen experts' weights for every MoE
+    // architecture but OLMoE unless the file says otherwise.
+    config.normalize_expert_weights = arch != "olmoe";
+    if (gguf.Contains(key("expert_weights_norm"))) {
+      RML_ASSIGN_OR_RETURN(const std::int64_t norm, gguf.GetInt(key("expert_weights_norm")));
+      config.normalize_expert_weights = norm != 0;
+    }
     RML_ASSIGN_OR_RETURN(config.intermediate_size,
                          gguf.Contains(key("expert_feed_forward_length"))
                              ? gguf.GetInt(key("expert_feed_forward_length"))
@@ -445,6 +464,10 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
   config.tie_word_embeddings = !has_tensor("output.weight");
   config.attention_bias = has_tensor("blk.0.attn_q.bias");
   config.qk_norm = has_tensor("blk.0.attn_q_norm.weight");
+  if (config.qk_norm) {
+    RML_ASSIGN_OR_RETURN(const io::GgufTensorInfo q_norm, gguf.Info("blk.0.attn_q_norm.weight"));
+    config.qk_norm_whole = q_norm.shape.rank() == 1 && q_norm.shape[0] != config.head_dim;
+  }
 
   if (gguf.Contains(key("vocab_size"))) {
     RML_ASSIGN_OR_RETURN(config.vocab_size, gguf.GetInt(key("vocab_size")));
@@ -469,7 +492,8 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
 std::int64_t ParameterCount(const ModelConfig& c) {
   const std::int64_t attention =
       c.hidden_size * (c.q_size() + 2 * c.kv_size()) + c.q_size() * c.hidden_size +
-      (c.attention_bias ? c.q_size() + 2 * c.kv_size() : 0) + (c.qk_norm ? 2 * c.head_dim : 0);
+      (c.attention_bias ? c.q_size() + 2 * c.kv_size() : 0) +
+      (c.qk_norm ? (c.qk_norm_whole ? c.q_size() + c.kv_size() : 2 * c.head_dim) : 0);
   const std::int64_t expert = 3 * c.hidden_size * c.intermediate_size;
   const std::int64_t ffn =
       c.is_moe() ? c.num_experts * expert + c.hidden_size * c.num_experts : expert;

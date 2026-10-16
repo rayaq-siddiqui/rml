@@ -54,7 +54,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
 - [x] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
 - [x] `rml-chat` CLI
-- [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe, gemma3; safetensors and GGUF, Q8_0)
+- [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe, gemma3, olmoe; safetensors and GGUF, Q8_0)
 - [x] Golden tests on real weights: `real_model_test` checks a downloaded checkpoint against `rml/llm/testdata/goldens/<model>.json` (from `tools/make_real_model_goldens.py`): tokenizer ids against HF `tokenizers` on assorted texts, the chat prompt, the top-8 logits at every prompt position against the numpy reference (worst error 1.4e-4 on SmolLM2-135M-Instruct) and an 8-token greedy continuation. It skips when `RML_MODELS_DIR` has no copy of the model
 - [ ] Real-weight goldens for Llama 3.1 8B (Q8_0 / Q4) and OLMoE (done: TinyLlama-1.1B-Chat 1.1e-4, Qwen3-0.6B 1.1e-4 and Gemma 3 1B 1.7e-4 worst logit error in f32, run in the container — CI downloads only SmolLM2)
 
@@ -72,7 +72,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
 
-- [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE), golden-tested on toy configs
+- [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE, OLMoE), golden-tested on toy configs
 - [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models; `rml-chat --kv i8` selects it
 - [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). The toy draft and target are the same size, so a real speedup is unmeasured here and needs real weights on the Mac
 - [ ] Metal backend (macOS only)

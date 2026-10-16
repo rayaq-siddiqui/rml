@@ -88,6 +88,13 @@ VARIANTS = {
         final_logit_softcapping=None,
         attn_logit_softcapping=None,
     ),
+    "olmoe": dict(
+        model_type="olmoe",
+        num_experts=4,
+        num_experts_per_tok=2,
+        norm_topk_prob=False,
+        clip_qkv=None,
+    ),
 }
 
 PROMPT_LENGTH = 10
@@ -140,6 +147,9 @@ def make_weights(cfg, rng):
         if arch in ("qwen3", "qwen3_moe", "gemma3_text"):
             w[p + "self_attn.q_norm.weight"] = norm(head_dim)
             w[p + "self_attn.k_norm.weight"] = norm(head_dim)
+        if arch == "olmoe":
+            w[p + "self_attn.q_norm.weight"] = norm(q_size)
+            w[p + "self_attn.k_norm.weight"] = norm(kv_size)
         if arch == "mixtral":
             inter = cfg["intermediate_size"]
             w[p + "block_sparse_moe.gate.weight"] = mat(cfg["num_local_experts"], hidden)
@@ -148,8 +158,8 @@ def make_weights(cfg, rng):
                 w[q + "w1.weight"] = mat(inter, hidden)
                 w[q + "w3.weight"] = mat(inter, hidden)
                 w[q + "w2.weight"] = mat(hidden, inter)
-        elif arch == "qwen3_moe":
-            inter = cfg["moe_intermediate_size"]
+        elif arch in ("qwen3_moe", "olmoe"):
+            inter = cfg["moe_intermediate_size" if arch == "qwen3_moe" else "intermediate_size"]
             w[p + "mlp.gate.weight"] = mat(cfg["num_experts"], hidden)
             for e in range(cfg["num_experts"]):
                 q = p + f"mlp.experts.{e}."
@@ -184,7 +194,7 @@ def write_safetensors(path, weights):
 
 
 GGUF_ARCH = {"llama": "llama", "mistral": "llama", "mixtral": "llama",
-             "qwen2": "qwen2", "qwen3": "qwen3", "qwen3_moe": "qwen3moe", "gemma3_text": "gemma3"}
+             "qwen2": "qwen2", "qwen3": "qwen3", "qwen3_moe": "qwen3moe", "gemma3_text": "gemma3", "olmoe": "olmoe"}
 
 GGUF_BLOCK_NAMES = {
     "input_layernorm.weight": "attn_norm.weight",

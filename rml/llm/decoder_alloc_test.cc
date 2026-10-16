@@ -92,7 +92,7 @@ INSTANTIATE_TEST_SUITE_P(Models, DecodeAllocationTest,
                          testing::Values(Case{"llama.gguf", 0}, Case{"llama.gguf", 4},
                                          Case{"llama.q8_0.gguf", 4}, Case{"qwen3.gguf", 4},
                                          Case{"mixtral.gguf", 4}, Case{"qwen3_moe.gguf", 4},
-                                         Case{"llama.gguf", 4, DType::kI8}),
+                                         Case{"olmoe.gguf", 4}, Case{"llama.gguf", 4, DType::kI8}),
                          [](const testing::TestParamInfo<Case>& param_info) {
                            std::string name = param_info.param.file;
                            for (char& c : name) {
