@@ -166,3 +166,30 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "eigen",
+    srcs = ["eigen.cc"],
+    hdrs = ["eigen.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":matrix",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "eigen_test",
+    deps = [
+        ":eigen",
+        ":matmul",
+        ":matrix",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
