@@ -70,3 +70,29 @@ rml_cc_test(
         "@nlohmann_json//:json",
     ],
 )
+
+rml_cc_library(
+    name = "hf_tokenizer",
+    srcs = ["hf_tokenizer.cc"],
+    hdrs = ["hf_tokenizer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":pretokenizer",
+        ":tokenizer",
+        "//rml/core:status",
+        "//rml/io:mapped_file",
+        "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_test(
+    name = "hf_tokenizer_test",
+    data = glob(["testdata/*.tokenizer.json"]) + ["testdata/tokenizer_cases.json"],
+    deps = [
+        ":hf_tokenizer",
+        ":pretokenizer",
+        ":tokenizer",
+        "//rml/core:status",
+        "@nlohmann_json//:json",
+    ],
+)

@@ -49,7 +49,8 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 
 - [x] `io/`: safetensors (mmap, sharded `index.json`), GGUF v2/v3 reader and writer (mmap, metadata, tensor table, bounds-checked)
 - [x] `quant/`: ggml type table, every block layout (Q4_0…Q8_1, Q2_K…Q8_K), scalar dequantize, Q8_0/Q4_0 quantize; checked against gguf-py fixtures
-- [ ] Tokenizers: byte-level BPE from `tokenizer.json`, SentencePiece; ids match reference exactly
+- [x] Tokenizers: byte-level BPE (GPT-2, Llama 3, Qwen2 pre-splits) and SentencePiece BPE (merges or scores, byte fallback), `tokenizer.json` loader; ids match HF `tokenizers` and `sentencepiece` exactly on trained fixtures
+- [ ] GGUF tokenizer loader (`tokenizer.ggml.*` metadata)
 - [ ] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
 - [ ] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
 - [ ] `rml-chat` CLI
@@ -124,9 +125,14 @@ marked "—" are prose-only on the site or belong to a later phase.
 - The char-GPT example takes about 10 s per training step at its default 10.7M-parameter
   size in the Linux container (portable GEMM), so the binary defaults to 200 steps and the
   test trains a tiny config. Faster GEMM arrives in Phase 5.
+- Pre-tokenizer regexes are matched by hand-written code for the known patterns (GPT-2,
+  Llama 3, Qwen2, digits) instead of a regex engine; an unknown `Split` regex is rejected.
+- The `tokenizer.json` loader skips an NFC normalizer (Qwen2), which only changes text
+  that is not already NFC, and treats Metaspace `prepend_scheme: first` like `always`
+  (they differ only right after a special token).
 
 ## Next steps
 
-1. Byte-level BPE and SentencePiece tokenizers with golden id tests.
+1. GGUF tokenizer loader.
 2. `DecoderLM` from a config, checked against a toy-config fixture.
 3. Paged KV cache, sampling, chat templates, `rml-chat`.
