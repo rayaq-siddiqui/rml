@@ -252,3 +252,36 @@ rml_cc_test(
         "//rml/io:safetensors_model",
     ],
 )
+
+rml_cc_library(
+    name = "decoder",
+    srcs = ["decoder.cc"],
+    hdrs = ["decoder.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":config",
+        ":kernels",
+        ":kv_cache",
+        ":rope",
+        ":tokenizer",
+        ":weight_source",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/io:gguf",
+        "//rml/io:safetensors_model",
+    ],
+)
+
+rml_cc_test(
+    name = "decoder_test",
+    data = glob(["testdata/models/**"]),
+    deps = [
+        ":decoder",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "@nlohmann_json//:json",
+    ],
+)

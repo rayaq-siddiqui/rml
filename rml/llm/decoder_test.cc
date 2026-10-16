@@ -1,0 +1,154 @@
+#include "rml/llm/decoder.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <fstream>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "gtest/gtest.h"
+#include "nlohmann/json.hpp"
+#include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
+#include "rml/llm/kv_cache.h"
+#include "rml/llm/tokenizer.h"
+
+namespace rml::llm {
+namespace {
+
+constexpr char kDir[] = "rml/llm/testdata/models/";
+
+struct Reference {
+  std::vector<TokenId> tokens;
+  std::vector<std::vector<float>> logits;
+};
+
+Reference ReadExpected(const std::string& variant, const std::string& weights) {
+  std::ifstream in(std::string(kDir) + variant + "/logits.json");
+  const nlohmann::json json = nlohmann::json::parse(in)[weights];
+  return {json["tokens"].get<std::vector<TokenId>>(),
+          json["logits"].get<std::vector<std::vector<float>>>()};
+}
+
+// Logits from a float32 forward pass track the float64 reference to a few
+// ulps of the logit range.
+void ExpectClose(std::span<const float> actual, const std::vector<float>& expected,
+                 const std::string& where) {
+  ASSERT_EQ(actual.size(), expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_NEAR(actual[i], expected[i], 2e-4f + 2e-4f * std::abs(expected[i]))
+        << where << " logit " << i;
+  }
+}
+
+struct Case {
+  const char* variant;
+  const char* file;     // Under kDir: a .gguf, or a Hugging Face directory.
+  const char* weights;  // The logits.json entry.
+};
+
+class DecoderGoldenTest : public testing::TestWithParam<Case> {};
+
+TEST_P(DecoderGoldenTest, PrefillMatchesReference) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + GetParam().file);
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const Reference expected = ReadExpected(GetParam().variant, GetParam().weights);
+  const std::int64_t vocab = model->config().vocab_size;
+  const std::int64_t n = static_cast<std::int64_t>(expected.tokens.size());
+
+  Expected<KvCache> cache = model->NewCache(64);
+  ASSERT_TRUE(cache.has_value());
+  std::vector<float> logits(static_cast<std::size_t>(n * vocab));
+  const Status status = model->Forward(expected.tokens, *cache, logits, /*all_logits=*/true);
+  ASSERT_TRUE(status.ok()) << status.message();
+  EXPECT_EQ(cache->size(), n);
+  for (std::int64_t i = 0; i < n; ++i) {
+    ExpectClose(std::span<const float>(logits).subspan(static_cast<std::size_t>(i * vocab),
+                                                       static_cast<std::size_t>(vocab)),
+                expected.logits[static_cast<std::size_t>(i)], "position " + std::to_string(i));
+  }
+}
+
+TEST_P(DecoderGoldenTest, DecodingTokenByTokenMatchesReference) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + GetParam().file);
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  model->set_thread_pool(nullptr);
+  const Reference expected = ReadExpected(GetParam().variant, GetParam().weights);
+  // A page size of 4 makes the sequence span several cache pages.
+  Expected<KvCache> cache = KvCache::Create(model->config(), 32, /*page_size=*/4);
+  ASSERT_TRUE(cache.has_value());
+  std::vector<float> logits(static_cast<std::size_t>(model->config().vocab_size));
+  // A three-token prefill, then one token at a time.
+  const std::span<const TokenId> tokens(expected.tokens);
+  ASSERT_TRUE(model->Forward(tokens.first(3), *cache, logits).ok());
+  ExpectClose(logits, expected.logits[2], "prefill");
+  for (std::size_t i = 3; i < tokens.size(); ++i) {
+    ASSERT_TRUE(model->Forward(tokens.subspan(i, 1), *cache, logits).ok());
+    ExpectClose(logits, expected.logits[i], "step " + std::to_string(i));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Models, DecoderGoldenTest,
+    testing::Values(Case{"llama", "llama", "f16"}, Case{"llama", "llama.gguf", "f16"},
+                    Case{"llama", "llama.q8_0.gguf", "q8_0"}, Case{"qwen2", "qwen2", "f16"},
+                    Case{"qwen2", "qwen2.gguf", "f16"}, Case{"qwen3", "qwen3", "f16"},
+                    Case{"qwen3", "qwen3.gguf", "f16"}, Case{"mistral", "mistral", "f16"},
+                    Case{"mistral", "mistral.gguf", "f16"}, Case{"mixtral", "mixtral", "f16"},
+                    Case{"mixtral", "mixtral.gguf", "f16"}, Case{"qwen3_moe", "qwen3_moe", "f16"},
+                    Case{"qwen3_moe", "qwen3_moe.gguf", "f16"}),
+    [](const testing::TestParamInfo<Case>& param_info) {
+      std::string name = param_info.param.file;
+      std::replace(name.begin(), name.end(), '.', '_');
+      return name;
+    });
+
+TEST(DecoderTest, RejectsBadInputsWithoutTouchingTheCache) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + "llama.gguf");
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const std::int64_t vocab = model->config().vocab_size;
+  Expected<KvCache> cache = KvCache::Create(model->config(), 4, /*page_size=*/4);
+  ASSERT_TRUE(cache.has_value());
+  std::vector<float> logits(static_cast<std::size_t>(vocab));
+  const std::vector<TokenId> bad_id = {1, static_cast<TokenId>(vocab)};
+  EXPECT_EQ(model->Forward(bad_id, *cache, logits).code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(model->Forward({}, *cache, logits).code(), StatusCode::kInvalidArgument);
+  const std::vector<TokenId> two = {1, 2};
+  EXPECT_EQ(model->Forward(two, *cache, logits, /*all_logits=*/true).code(),
+            StatusCode::kInvalidArgument);
+  const std::vector<TokenId> five = {1, 2, 3, 4, 5};
+  EXPECT_EQ(model->Forward(five, *cache, logits).code(), StatusCode::kOutOfRange);
+  EXPECT_EQ(cache->size(), 0);
+
+  Expected<DecoderLM> other = DecoderLM::Load(std::string(kDir) + "qwen3.gguf");
+  ASSERT_TRUE(other.has_value());
+  Expected<KvCache> other_cache = other->NewCache(4);
+  ASSERT_TRUE(other_cache.has_value());
+  EXPECT_EQ(model->Forward(two, *other_cache, logits).code(), StatusCode::kInvalidArgument);
+}
+
+TEST(DecoderTest, ThreadedMatchesSerial) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + "mixtral.gguf");
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const std::vector<TokenId> tokens = {1, 5, 9, 14, 3, 30};
+  const std::size_t vocab = static_cast<std::size_t>(model->config().vocab_size);
+  std::vector<float> serial(vocab), threaded(vocab);
+  Expected<KvCache> cache = model->NewCache(16);
+  ASSERT_TRUE(cache.has_value());
+  model->set_thread_pool(nullptr);
+  ASSERT_TRUE(model->Forward(tokens, *cache, serial).ok());
+  ThreadPool pool(4);
+  model->set_thread_pool(&pool);
+  cache->Clear();
+  ASSERT_TRUE(model->Forward(tokens, *cache, threaded).ok());
+  EXPECT_EQ(serial, threaded);
+}
+
+TEST(DecoderTest, MissingTensorsAreReported) {
+  EXPECT_FALSE(DecoderLM::Load(std::string(kDir) + "no_such_model.gguf").has_value());
+}
+
+}  // namespace
+}  // namespace rml::llm
