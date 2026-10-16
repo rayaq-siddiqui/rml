@@ -1,0 +1,60 @@
+#include <cstdint>
+#include <random>
+#include <vector>
+
+#include "benchmark/benchmark.h"
+#include "rml/core/thread_pool.h"
+#include "rml/linalg/gemm.h"
+
+namespace rml::linalg {
+namespace {
+
+struct Operands {
+  explicit Operands(std::int64_t n)
+      : a(static_cast<std::size_t>(n * n)),
+        b(static_cast<std::size_t>(n * n)),
+        c(static_cast<std::size_t>(n * n)) {
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (float& x : a) x = dist(rng);
+    for (float& x : b) x = dist(rng);
+  }
+  std::vector<float> a, b, c;
+};
+
+void SetFlops(benchmark::State& state, std::int64_t n) {
+  state.counters["GFLOP/s"] = benchmark::Counter(
+      2.0 * static_cast<double>(n * n * n) * static_cast<double>(state.iterations()),
+      benchmark::Counter::kIsRate, benchmark::Counter::kIs1000);
+}
+
+void BM_GemmRef(benchmark::State& state) {
+  const std::int64_t n = state.range(0);
+  Operands x(n);
+  for (auto _ : state) {
+    GemmRef(RowMajor(x.a.data(), n, n, n), RowMajor(x.b.data(), n, n, n), x.c.data(), n);
+    benchmark::DoNotOptimize(x.c.data());
+  }
+  SetFlops(state, n);
+}
+BENCHMARK(BM_GemmRef)->Arg(64)->Arg(128)->Arg(256);
+
+// Args: matrix size, threads.
+void BM_Gemm(benchmark::State& state) {
+  const std::int64_t n = state.range(0);
+  ThreadPool pool(static_cast<int>(state.range(1)));
+  Operands x(n);
+  for (auto _ : state) {
+    Gemm(RowMajor(x.a.data(), n, n, n), RowMajor(x.b.data(), n, n, n), x.c.data(), n, 1.0f, 0.0f,
+         pool);
+    benchmark::DoNotOptimize(x.c.data());
+  }
+  SetFlops(state, n);
+}
+BENCHMARK(BM_Gemm)
+    ->ArgsProduct({{64, 256, 1024}, {1, 4}})
+    ->UseRealTime()
+    ->Unit(benchmark::kMicrosecond);
+
+}  // namespace
+}  // namespace rml::linalg

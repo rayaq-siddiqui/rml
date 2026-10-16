@@ -1,4 +1,4 @@
-load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+load("//rml/copts:rml.bzl", "rml_cc_benchmark", "rml_cc_library", "rml_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -49,5 +49,13 @@ rml_cc_test(
         "//rml/core:ops",
         "//rml/core:shape",
         "//rml/core:tensor",
+    ],
+)
+
+rml_cc_benchmark(
+    name = "gemm_benchmark",
+    deps = [
+        ":gemm",
+        "//rml/core:thread_pool",
     ],
 )

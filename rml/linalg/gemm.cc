@@ -23,6 +23,12 @@ void ScaleRow(float* c_row, std::int64_t n, float beta) {
   }
 }
 
+// y += alpha * x. The restrict qualifiers tell the compiler a row of C never
+// aliases a row of B, so it vectorizes without a runtime overlap check.
+void Axpy(float alpha, const float* __restrict x, float* __restrict y, std::int64_t n) {
+  for (std::int64_t j = 0; j < n; ++j) y[j] += alpha * x[j];
+}
+
 }  // namespace
 
 void GemmRef(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, float beta) {
@@ -40,19 +46,21 @@ void GemmRef(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha
   }
 }
 
-// Tiling: C is computed kRowTile rows at a time. For each k-block of B (kKBlock
-// rows, kept hot in L1/L2 while it is reused), every row of B is loaded once
-// and applied to all kRowTile rows of C with an axpy over the full row, a
-// unit-stride loop the compiler vectorizes. Registers hold only the broadcast
-// A element and the axpy's vector temporaries; C rows stream through L1. This
-// is the portable baseline; the register-tiled micro-kernel is Phase 5. B is packed
-// to a contiguous k x n buffer first if its columns are strided (a transposed
-// view), so the inner loop is always unit stride. Rows of C are split across
-// threads; each thread writes disjoint rows, so no synchronization is needed.
+// Tiling: C is computed in tiles of kRowTile rows by kColBlock columns (4 KB,
+// resident in L1). For each tile, B is walked one row at a time over a
+// kKBlock-deep block; each B row segment is loaded once and applied to all
+// kRowTile rows of the C tile with an axpy, a unit-stride loop the compiler
+// vectorizes. Registers hold only the broadcast A element and the axpy's vector
+// temporaries. This is the portable baseline; the register-tiled micro-kernel
+// with packed panels is Phase 5. B is packed to a contiguous k x n buffer first
+// if its columns are strided (a transposed view), so the inner loop is always
+// unit stride. Row tiles are split across threads; each thread writes disjoint
+// rows of C, so no synchronization is needed.
 void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, float beta,
           ThreadPool& pool) {
   CheckShapes(a, b, ldc);
   constexpr std::int64_t kRowTile = 4;
+  constexpr std::int64_t kColBlock = 256;
   constexpr std::int64_t kKBlock = 256;
   const std::int64_t m = a.rows;
   const std::int64_t n = b.cols;
@@ -78,14 +86,15 @@ void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, f
       const std::int64_t i0 = tile * kRowTile;
       const std::int64_t rows = std::min(kRowTile, m - i0);
       for (std::int64_t r = 0; r < rows; ++r) ScaleRow(c + (i0 + r) * ldc, n, beta);
-      for (std::int64_t p0 = 0; p0 < k; p0 += kKBlock) {
-        const std::int64_t p1 = std::min(k, p0 + kKBlock);
-        for (std::int64_t p = p0; p < p1; ++p) {
-          const float* b_row = b.data + p * b.row_stride;
-          for (std::int64_t r = 0; r < rows; ++r) {
-            const float a_ip = alpha * a(i0 + r, p);
-            float* c_row = c + (i0 + r) * ldc;
-            for (std::int64_t j = 0; j < n; ++j) c_row[j] += a_ip * b_row[j];
+      for (std::int64_t j0 = 0; j0 < n; j0 += kColBlock) {
+        const std::int64_t cols = std::min(kColBlock, n - j0);
+        for (std::int64_t p0 = 0; p0 < k; p0 += kKBlock) {
+          const std::int64_t p1 = std::min(k, p0 + kKBlock);
+          for (std::int64_t p = p0; p < p1; ++p) {
+            const float* b_row = b.data + p * b.row_stride + j0;
+            for (std::int64_t r = 0; r < rows; ++r) {
+              Axpy(alpha * a(i0 + r, p), b_row, c + (i0 + r) * ldc + j0, cols);
+            }
           }
         }
       }
