@@ -30,7 +30,13 @@ Requires a C++20 compiler: Apple Clang 15+, Clang 16+ or GCC 13+.
 
 ## Quick start
 
-Coming in Phase 4:
+Train a small MLP on synthetic digits (about 99% test accuracy in a few seconds):
+
+```sh
+bazel run --config=opt //examples/mlp
+```
+
+Chat with a local model, coming in Phase 4:
 
 ```sh
 bazel run --config=opt //examples:rml-chat -- --model models/llama-3.1-8b-q4_k_m.gguf \
