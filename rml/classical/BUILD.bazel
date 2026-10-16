@@ -77,3 +77,29 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "knn",
+    srcs = ["knn.cc"],
+    hdrs = ["knn.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "knn_test",
+    deps = [
+        ":knn",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
