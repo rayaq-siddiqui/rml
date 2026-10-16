@@ -156,3 +156,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 1. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
 2. Gemma 3's tokenizer and chat template once real weights are available.
+3. Concept pages still marked "Phase 7 examples" in the coverage table: gans, flow-matching,
+   graph-neural-networks, vision-transformer, state-space-models, encoder-only,
+   fine-tuning, preference-optimization and time-series, each as a small tested example.
