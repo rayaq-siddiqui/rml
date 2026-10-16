@@ -81,3 +81,28 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "safetensors_model",
+    srcs = ["safetensors_model.cc"],
+    hdrs = ["safetensors_model.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":safetensors",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_test(
+    name = "safetensors_model_test",
+    deps = [
+        ":safetensors",
+        ":safetensors_model",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
