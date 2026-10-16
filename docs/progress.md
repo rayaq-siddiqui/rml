@@ -85,7 +85,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] RNN versus LSTM example: `examples/rnn` trains both on the adding problem with 50 steps; the LSTM reaches a test MSE of 0.002 to 0.01 across seeds while the RNN stays at the 1/6 of predicting the mean
 - [x] VAE: `examples/vae` trains an MLP VAE with a 2-D latent on 8x8 bars images (one row and one column lit, 64 images); reconstructions are 99.9 to 100% pixel-accurate, and decoding N(0, I) samples gives exactly valid images 20 to 50% of the time, reaching 50 to 60 of the 64
 - [x] Diffusion toy: `examples/diffusion` trains a DDPM (linear betas over 100 steps, an MLP noise predictor on sinusoidal timestep features, warmup-cosine learning rate) on eight Gaussians on a ring; 74 to 81% of samples land within 3 sd of a mode across seeds (N(0, I): 5%), split 10 to 15% per mode
-- [ ] RL toy
+- [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
 ## Concept coverage
 
@@ -128,7 +128,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | inference | latency-and-throughput | profile |
 | inference | reproducibility | random |
 | inference | distillation, model-serving, monitoring-and-drift | — |
-| specialized | reinforcement-learning, time-series, … | Phase 7 examples |
+| specialized | reinforcement-learning | examples/rl |
+| specialized | time-series, … | Phase 7 examples |
 
 ## Deviations
 
@@ -151,7 +152,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Phase 7: an RL toy with its concept page linked.
-2. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
+1. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
-3. Gemma 3's tokenizer and chat template once real weights are available.
+2. Gemma 3's tokenizer and chat template once real weights are available.

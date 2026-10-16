@@ -63,6 +63,12 @@ Train a denoising diffusion model on eight Gaussians on a ring and plot its samp
 bazel run --config=opt //examples/diffusion
 ```
 
+Compare value iteration, Q-learning and SARSA on cliff walking (`[seed] [episodes]`):
+
+```sh
+bazel run --config=opt //examples/rl
+```
+
 Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
 
 ```sh

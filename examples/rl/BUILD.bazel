@@ -1,0 +1,27 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "gridworld",
+    srcs = ["gridworld.cc"],
+    hdrs = ["gridworld.h"],
+    deps = ["//rml/random:philox"],
+)
+
+rml_cc_test(
+    name = "gridworld_test",
+    deps = [":gridworld"],
+)
+
+rml_cc_binary(
+    name = "rl",
+    srcs = ["main.cc"],
+    deps = [":gridworld"],
+)
