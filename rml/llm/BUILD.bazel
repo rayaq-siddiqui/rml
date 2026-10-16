@@ -96,3 +96,32 @@ rml_cc_test(
         "@nlohmann_json//:json",
     ],
 )
+
+rml_cc_library(
+    name = "gguf_tokenizer",
+    srcs = ["gguf_tokenizer.cc"],
+    hdrs = ["gguf_tokenizer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":pretokenizer",
+        ":tokenizer",
+        "//rml/core:status",
+        "//rml/io:gguf",
+    ],
+)
+
+rml_cc_test(
+    name = "gguf_tokenizer_test",
+    data = glob(["testdata/*.tokenizer.json"]) + [
+        "testdata/spm.vocab.json",
+        "testdata/tokenizer_cases.json",
+    ],
+    deps = [
+        ":gguf_tokenizer",
+        ":hf_tokenizer",
+        ":tokenizer",
+        "//rml/core:status",
+        "//rml/io:gguf",
+        "@nlohmann_json//:json",
+    ],
+)
