@@ -13,6 +13,7 @@ build:opt -c opt
 build:asan -c dbg
 build:asan --copt=-fsanitize=address --linkopt=-fsanitize=address
 build:asan --copt=-fno-omit-frame-pointer
+test:asan --test_env=ASAN_OPTIONS=allocator_may_return_null=1
 
 build:ubsan -c dbg
 build:ubsan --copt=-fsanitize=undefined --linkopt=-fsanitize=undefined
