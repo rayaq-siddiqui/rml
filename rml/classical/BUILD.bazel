@@ -159,3 +159,28 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "naive_bayes",
+    srcs = ["naive_bayes.cc"],
+    hdrs = ["naive_bayes.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "naive_bayes_test",
+    deps = [
+        ":naive_bayes",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
