@@ -110,7 +110,9 @@ def main():
         return tokenizer.encode(text, add_special_tokens=False).ids
 
     prompt = chat_prompt(fmt, MESSAGES)
-    prompt_ids = encode(prompt)
+    # The prompt as a chat runs it: with the BOS the tokenizer's post-processor
+    # adds (Llama 2 and Gemma models need it).
+    prompt_ids = tokenizer.encode(prompt).ids
     logits = forward(cfg, weights, prompt_ids, dtype=np.float32)
     top = []
     for row in logits:

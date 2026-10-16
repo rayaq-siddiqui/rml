@@ -77,9 +77,7 @@ TEST_P(RealModelTest, ChatPromptMatchesTemplate) {
 
   Expected<Tokenizer> tokenizer = LoadHfTokenizer(directory_ + "/tokenizer.json");
   ASSERT_TRUE(tokenizer.has_value()) << tokenizer.status().message();
-  EncodeOptions options;
-  options.add_bos = false;
-  EXPECT_EQ(tokenizer->Encode(*prompt, options), chat["ids"].get<std::vector<TokenId>>());
+  EXPECT_EQ(tokenizer->Encode(*prompt), chat["ids"].get<std::vector<TokenId>>());
 }
 
 TEST_P(RealModelTest, LogitsAndGreedyMatchReference) {
