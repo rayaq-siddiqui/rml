@@ -72,7 +72,8 @@ bool Sampler::Better(TokenId a, TokenId b) const {
   return la > lb || (la == lb && a < b);
 }
 
-TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> history) {
+std::int64_t Sampler::Filter(std::span<const float> logits, std::span<const TokenId> history,
+                             double& total) {
   RML_CHECK(logits.size() == logits_.size());
   std::copy(logits.begin(), logits.end(), logits_.begin());
   if (config_.repetition_penalty != 1.0f) {
@@ -81,7 +82,11 @@ TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> 
   const auto vocab = static_cast<std::int64_t>(logits_.size());
 
   if (config_.temperature == 0.0f) {
-    return static_cast<TokenId>(std::max_element(logits_.begin(), logits_.end()) - logits_.begin());
+    candidates_[0] =
+        static_cast<TokenId>(std::max_element(logits_.begin(), logits_.end()) - logits_.begin());
+    probs_[0] = 1.0f;
+    total = 1.0;
+    return 1;
   }
 
   std::iota(candidates_.begin(), candidates_.end(), TokenId{0});
@@ -103,7 +108,7 @@ TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> 
     best = std::max(best, logits_[static_cast<std::size_t>(candidates_[i])]);
   }
   const float inv_temperature = 1.0f / config_.temperature;
-  double total = 0.0;
+  total = 0.0;
   for (std::int64_t i = 0; i < count; ++i) {
     const float logit = logits_[static_cast<std::size_t>(candidates_[i])];
     probs_[i] = std::exp((logit - best) * inv_temperature);
@@ -137,7 +142,15 @@ TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> 
     }
     count = kept;
   }
+  return count;
+}
 
+TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> history) {
+  double total = 0.0;
+  const std::int64_t count = Filter(logits, history, total);
+  if (config_.temperature == 0.0f) {
+    return candidates_[0];
+  }
   const double target = generator_.NextDouble() * total;
   double cumulative = 0.0;
   for (std::int64_t i = 0; i < count; ++i) {
@@ -147,6 +160,39 @@ TokenId Sampler::Sample(std::span<const float> logits, std::span<const TokenId> 
     }
   }
   return candidates_[count - 1];
+}
+
+void Sampler::Distribution(std::span<const float> logits, std::span<const TokenId> history,
+                           std::span<float> probs) {
+  RML_CHECK(probs.size() == logits_.size());
+  double total = 0.0;
+  const std::int64_t count = Filter(logits, history, total);
+  std::fill(probs.begin(), probs.end(), 0.0f);
+  const auto scale = static_cast<float>(1.0 / total);
+  for (std::int64_t i = 0; i < count; ++i) {
+    probs[static_cast<std::size_t>(candidates_[i])] = probs_[i] * scale;
+  }
+}
+
+TokenId Sampler::Draw(std::span<const float> probs) {
+  double total = 0.0;
+  TokenId last = -1;
+  for (std::size_t i = 0; i < probs.size(); ++i) {
+    total += probs[i];
+    if (probs[i] > 0.0f) {
+      last = static_cast<TokenId>(i);
+    }
+  }
+  RML_CHECK(last >= 0);
+  const double target = generator_.NextDouble() * total;
+  double cumulative = 0.0;
+  for (std::size_t i = 0; i < probs.size(); ++i) {
+    cumulative += probs[i];
+    if (probs[i] > 0.0f && target < cumulative) {
+      return static_cast<TokenId>(i);
+    }
+  }
+  return last;
 }
 
 }  // namespace rml::llm

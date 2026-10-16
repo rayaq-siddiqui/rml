@@ -51,10 +51,26 @@ class Sampler {
   // so far. Uses preallocated scratch: no allocation per call.
   TokenId Sample(std::span<const float> logits, std::span<const TokenId> history);
 
+  // The distribution Sample draws from, written densely to `probs`
+  // (vocab_size entries, zero outside the kept tokens, summing to 1). Greedy
+  // puts all the mass on the arg max.
+  void Distribution(std::span<const float> logits, std::span<const TokenId> history,
+                    std::span<float> probs);
+
+  // A draw from `probs`, which need not be normalized but must have positive
+  // mass, and a uniform draw from [0, 1), both from this sampler's stream.
+  TokenId Draw(std::span<const float> probs);
+  double Uniform() { return generator_.NextDouble(); }
+
   const SamplerConfig& config() const { return config_; }
 
  private:
   Sampler(const SamplerConfig& config, std::int64_t vocab_size);
+
+  // Runs steps 1-5, leaving the kept tokens in candidates_[0, count) with
+  // unnormalized probabilities in probs_ summing to `total`.
+  std::int64_t Filter(std::span<const float> logits, std::span<const TokenId> history,
+                      double& total);
 
   void ApplyRepetitionPenalty(std::span<const TokenId> history);
   // Ranks by logit, ties by the lower id.

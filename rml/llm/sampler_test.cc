@@ -125,6 +125,33 @@ TEST(SamplerTest, FiltersCompose) {
   EXPECT_NEAR(freq[1], 0.5 / 0.8, kFrequencyTolerance);
 }
 
+TEST(SamplerTest, DistributionIsWhatSampleDrawsFrom) {
+  Sampler sampler = Make({.top_k = 3, .top_p = 0.9f, .min_p = 0.4f}, 4);
+  std::vector<float> probs(4);
+  sampler.Distribution(LogitsFor(kProbs), {}, probs);
+  EXPECT_EQ(probs[0], 0.0f);
+  EXPECT_EQ(probs[2], 0.0f);
+  EXPECT_NEAR(probs[1], 0.5 / 0.8, 1e-6);
+  EXPECT_NEAR(probs[3], 0.3 / 0.8, 1e-6);
+
+  Sampler greedy = Make({.temperature = 0.0f}, 4);
+  greedy.Distribution(std::vector<float>{1, 3, 3, 0}, {}, probs);
+  EXPECT_EQ(probs, (std::vector<float>{0, 1, 0, 0}));
+}
+
+TEST(SamplerTest, DrawFollowsUnnormalizedWeights) {
+  Sampler sampler = Make({.seed = 11}, 4);
+  const std::vector<float> weights = {0.0f, 2.0f, 1.0f, 1.0f};
+  std::vector<double> freq(4);
+  for (int i = 0; i < kDraws; ++i) {
+    freq[static_cast<std::size_t>(sampler.Draw(weights))] += 1.0 / kDraws;
+  }
+  EXPECT_EQ(freq[0], 0.0);
+  EXPECT_NEAR(freq[1], 0.5, kFrequencyTolerance);
+  EXPECT_NEAR(freq[2], 0.25, kFrequencyTolerance);
+  EXPECT_NEAR(freq[3], 0.25, kFrequencyTolerance);
+}
+
 TEST(SamplerTest, RepetitionPenaltyDividesPositiveAndMultipliesNegativeLogitsOnce) {
   Sampler sampler = Make({.temperature = 0.0f, .repetition_penalty = 2.0f}, 4);
   // 3 / 2 = 1.5 falls below 2; repeating token 1 must not divide it twice.
