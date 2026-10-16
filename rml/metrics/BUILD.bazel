@@ -1,0 +1,44 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "inputs",
+    srcs = ["inputs.cc"],
+    hdrs = ["inputs.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "classification",
+    srcs = ["classification.cc"],
+    hdrs = ["classification.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":inputs",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "classification_test",
+    deps = [
+        ":classification",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
