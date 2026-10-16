@@ -32,7 +32,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Reverse-mode tape, `grad_fn` graph, `no_grad`, `detach`, custom `Function`, numerical gradient checker
 - [x] `random/`: Philox RNG, Bernoulli / Categorical / Normal, `log_prob`, KL
 - [x] `nn/`: Module, Linear, Embedding, activations, LayerNorm, RMSNorm, Dropout, initializers, MultiheadAttention, Transformer blocks
-- [x] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive
+- [x] `losses/`: MSE, MAE, Huber, BCE/CE with logits (ignore_index, label smoothing), hinge, KL, contrastive, Gaussian KL to N(0, I) and the reparameterized sample (`variational.h`)
 - [x] `optim/`: SGD (+momentum, Nesterov), RMSProp, Adam, AdamW, grad clipping, warmup+cosine / step / one-cycle, grad accumulation
 - [x] `data/`: Dataset / DataLoader, shuffling, batching, collation, splits, k-fold, scalers, one-hot
 - [x] `io/`: training checkpoint save/load (safetensors format, mmap reader, model + optimizer state)

@@ -115,3 +115,33 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "variational",
+    srcs = ["variational.cc"],
+    hdrs = ["variational.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":reduction",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "variational_test",
+    deps = [
+        ":reduction",
+        ":variational",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
