@@ -68,7 +68,7 @@ docs/           Progress, architecture, models and kernel notes
 |---|---|---|
 | [GoogleTest](https://github.com/google/googletest) | Unit tests (test only) | BSD-3-Clause |
 | [Google Benchmark](https://github.com/google/benchmark) | Benchmarks (benchmark only) | Apache-2.0 |
-| [nlohmann/json](https://github.com/nlohmann/json) | Model config parsing (planned) | MIT |
+| [nlohmann/json](https://github.com/nlohmann/json) | safetensors headers, model configs | MIT |
 | [rules_cc](https://github.com/bazelbuild/rules_cc), [platforms](https://github.com/bazelbuild/platforms) | Bazel rules | Apache-2.0 |
 | Accelerate, Metal | Optional macOS backends | System frameworks |
 

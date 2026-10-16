@@ -1,0 +1,25 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "mapped_file",
+    srcs = ["mapped_file.cc"],
+    hdrs = ["mapped_file.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:status"],
+)
+
+rml_cc_test(
+    name = "mapped_file_test",
+    deps = [
+        ":mapped_file",
+        "//rml/core:status",
+    ],
+)
