@@ -198,3 +198,24 @@ rml_cc_test(
         "//rml/core:status",
     ],
 )
+
+rml_cc_library(
+    name = "kv_cache",
+    srcs = ["kv_cache.cc"],
+    hdrs = ["kv_cache.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":config",
+        "//rml/core:check",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "kv_cache_test",
+    deps = [
+        ":config",
+        ":kv_cache",
+        "//rml/core:status",
+    ],
+)
