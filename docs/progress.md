@@ -51,10 +51,11 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 - [x] `quant/`: ggml type table, every block layout (Q4_0…Q8_1, Q2_K…Q8_K), scalar dequantize, Q8_0/Q4_0 quantize; checked against gguf-py fixtures
 - [x] Tokenizers: byte-level BPE (GPT-2, Llama 3, Qwen2 pre-splits) and SentencePiece BPE (merges or scores, byte fallback), `tokenizer.json` loader; ids match HF `tokenizers` and `sentencepiece` exactly on trained fixtures
 - [x] GGUF tokenizer loader (`tokenizer.ggml.*`: llama / gpt2 models, llama-bpe, qwen2, gpt-2, smollm pre-splits)
-- [ ] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
-- [ ] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
-- [ ] `rml-chat` CLI
-- [ ] `tools/make_fixtures.py` + golden tests: toy config → SmolLM2-135M → TinyLlama → Llama 3.1 8B (Q8_0 / Q4)
+- [x] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
+- [x] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
+- [x] `rml-chat` CLI
+- [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe; safetensors and GGUF, Q8_0)
+- [ ] Golden tests on real weights: SmolLM2-135M → TinyLlama → Llama 3.1 8B (Q8_0 / Q4) — need Hugging Face access, so they run on the Mac
 
 ## Phase 5 — Fast on CPU
 
@@ -133,6 +134,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Model config parser (HF `config.json` and GGUF `<arch>.*` metadata).
-2. `DecoderLM` from a config, checked against a toy-config fixture.
-3. Paged KV cache, sampling, chat templates, `rml-chat`.
+1. Real-weight golden tests (SmolLM2-135M first), gated on the model being present in
+   `models/`.
+2. Phase 5: a portable register-tiled f32 GEMM and quantized (Q8_0 / Q4_0 / K-quant) dot
+   products with an int8 activation path, each checked against its scalar reference.
+3. Fused online-softmax attention and a zero-allocation decode loop.
