@@ -26,3 +26,20 @@ rml_cc_test(
     name = "unicode_test",
     deps = [":unicode"],
 )
+
+rml_cc_library(
+    name = "pretokenizer",
+    srcs = ["pretokenizer.cc"],
+    hdrs = ["pretokenizer.h"],
+    visibility = ["//visibility:public"],
+    deps = [":unicode"],
+)
+
+rml_cc_test(
+    name = "pretokenizer_test",
+    data = ["testdata/pretokenizer.json"],
+    deps = [
+        ":pretokenizer",
+        "@nlohmann_json//:json",
+    ],
+)
