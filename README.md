@@ -57,6 +57,12 @@ decoder draws across the latent plane:
 bazel run --config=opt //examples/vae
 ```
 
+Train a denoising diffusion model on eight Gaussians on a ring and plot its samples:
+
+```sh
+bazel run --config=opt //examples/diffusion
+```
+
 Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
 
 ```sh

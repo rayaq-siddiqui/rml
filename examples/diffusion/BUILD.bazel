@@ -1,0 +1,54 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "diffusion_lib",
+    srcs = ["diffusion.cc"],
+    hdrs = ["diffusion.h"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:regression",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/optim:schedule",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "diffusion",
+    srcs = ["main.cc"],
+    deps = [
+        ":diffusion_lib",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "diffusion_test",
+    size = "large",
+    deps = [
+        ":diffusion_lib",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
