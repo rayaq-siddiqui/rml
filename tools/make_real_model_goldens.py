@@ -63,6 +63,17 @@ def chat_prompt(fmt, messages):
             for m in messages
         )
         return text + "<|start_header_id|>assistant<|end_header_id|>\n\n"
+    if fmt == "gemma":
+        prefix = ""
+        if messages and messages[0]["role"] == "system":
+            prefix = messages[0]["content"] + "\n\n"
+            messages = messages[1:]
+        text = ""
+        for i, m in enumerate(messages):
+            role = "model" if m["role"] == "assistant" else m["role"]
+            first = prefix if i == 0 else ""
+            text += f"<start_of_turn>{role}\n{first}{m['content'].strip()}<end_of_turn>\n"
+        return text + "<start_of_turn>model\n"
     raise ValueError(f"unknown chat format {fmt}")
 
 
