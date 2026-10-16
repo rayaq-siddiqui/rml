@@ -37,8 +37,9 @@ models/                       Downloaded weights — gitignored, never committed
 ```
 
 Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`,
-`autograd`, `random`, `nn`, `losses`, `optim`, `data`, `metrics`, `classical`, `llm`,
-`quant`, `io`, `backend` (kernel dispatch), `profile`. See `docs/architecture.md`.
+`autograd`, `random`, `nn`, `losses`, `optim`, `data`, `metrics`, `classical`,
+`retrieval`, `llm`, `quant`, `io`, `backend` (kernel dispatch), `profile`. See
+`docs/architecture.md`.
 
 Hard rules:
 

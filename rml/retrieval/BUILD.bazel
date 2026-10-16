@@ -1,0 +1,62 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "similarity",
+    srcs = ["similarity.cc"],
+    hdrs = ["similarity.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "similarity_test",
+    deps = [
+        ":similarity",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_library(
+    name = "ivf",
+    srcs = ["ivf.cc"],
+    hdrs = ["ivf.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":similarity",
+        "//rml/classical:kmeans",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "ivf_test",
+    deps = [
+        ":ivf",
+        ":similarity",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)

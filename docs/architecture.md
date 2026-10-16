@@ -19,6 +19,7 @@ may depend only on modules above it in this list:
 | `autograd` | Tape, `Variable`, differentiable ops, gradient checker | core, linalg |
 | `nn`, `losses`, `optim` | Modules, losses, optimizers | autograd, random |
 | `data`, `metrics`, `classical` | Datasets and loaders, metrics, classical models | core, linalg, random |
+| `retrieval` | Exact (`FlatIndex`) and inverted-file (`IvfIndex`) nearest-neighbour search over embeddings | core, classical |
 | `quant` | Q8_0 / Q4 quantize and dequantize, quantized dot products | core |
 | `backend` | Kernel dispatch: scalar reference, NEON, Accelerate, Metal | core, linalg, quant |
 | `io` | Checkpoints, safetensors and GGUF over `mmap` | core |

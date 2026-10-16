@@ -117,7 +117,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | generative | variational-autoencoders, gans, diffusion-models, diffusion-unet, flow-matching | Phase 7 examples |
 | language-models | tokenization, embeddings, positional-encoding, attention, decoder-only-llm, decoding, kv-cache | llm |
 | language-models | encoder-only, pretraining, fine-tuning, preference-optimization | Phase 7 examples |
-| retrieval | similarity-search, vector-indexes, … | Phase 7 examples |
+| retrieval | similarity-search, vector-indexes | retrieval |
+| retrieval | … | Phase 7 examples |
 | training-systems | gpu-execution, mixed-precision | backend |
 | training-systems | data-loading-and-batching | data |
 | training-systems | gradient-accumulation | optim |
