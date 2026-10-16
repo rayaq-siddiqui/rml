@@ -77,6 +77,9 @@ std::vector<llm::TokenId> StopIds(const llm::ModelConfig& config, const llm::Tok
     case llm::ChatFormat::kLlama3:
       terminator = "<|eot_id|>";
       break;
+    case llm::ChatFormat::kTulu:
+      terminator = "<|endoftext|>";
+      break;
     case llm::ChatFormat::kZephyr:
     case llm::ChatFormat::kMistral:
     case llm::ChatFormat::kLlama2:

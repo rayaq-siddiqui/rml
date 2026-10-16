@@ -11,6 +11,7 @@
 //   kChatMl   Qwen, SmolLM:   <|im_start|>user\nHi<|im_end|>\n
 //   kLlama3   Llama 3:        <|start_header_id|>user<|end_header_id|>\n\nHi<|eot_id|>
 //   kZephyr   TinyLlama:      <|user|>\nHi</s>\n
+//   kTulu     OLMo, OLMoE:    <|user|>\nHi\n<|assistant|>\nreply<|endoftext|>\n
 //   kMistral  Mistral:        [INST] Hi [/INST]reply</s>
 //   kLlama2   Llama 2:        [INST] <<SYS>>\nsys\n<</SYS>>\n\nHi [/INST] reply </s>
 //   kGemma    Gemma:          <start_of_turn>user\nsys\n\nHi<end_of_turn>\n<start_of_turn>model\n
@@ -26,15 +27,15 @@
 
 namespace rml::llm {
 
-enum class ChatFormat { kChatMl, kLlama3, kZephyr, kMistral, kLlama2, kGemma };
+enum class ChatFormat { kChatMl, kLlama3, kZephyr, kTulu, kMistral, kLlama2, kGemma };
 
 struct ChatMessage {
   std::string role;  // "system", "user" or "assistant".
   std::string content;
 };
 
-// Recognizes a format by name ("chatml", "llama3", "zephyr", "mistral",
-// "llama2", "gemma") or by the markers in a Jinja chat template; kUnsupported
+// Recognizes a format by name ("chatml", "llama3", "zephyr", "tulu",
+// "mistral", "llama2", "gemma") or by the markers in a Jinja chat template; kUnsupported
 // otherwise.
 Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template);
 

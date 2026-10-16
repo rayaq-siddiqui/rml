@@ -47,6 +47,19 @@ std::string Tagged(std::span<const ChatMessage> messages, bool add_generation_pr
   return out;
 }
 
+// Like Zephyr, but only the assistant's turns end with the end-of-text token.
+std::string Tulu(std::span<const ChatMessage> messages, bool add_generation_prompt) {
+  std::string out;
+  for (const ChatMessage& message : messages) {
+    out.append("<|").append(message.role).append("|>\n").append(message.content);
+    out.append(message.role == "assistant" ? "<|endoftext|>\n" : "\n");
+  }
+  if (add_generation_prompt) {
+    out.append("<|assistant|>\n");
+  }
+  return out;
+}
+
 // [INST] and Gemma formats: an optional system message, then user and
 // assistant turns in alternation. Returns the system text and the turns after
 // it.
@@ -133,6 +146,11 @@ Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template) {
   if (text == "llama3" || Contains(text, "<|start_header_id|>")) {
     return ChatFormat::kLlama3;
   }
+  // Zephyr ends every turn with the end-of-sequence token, Tulu only the
+  // assistant's.
+  if (text == "tulu" || Contains(text, "'<|user|>\n' + message['content'] }}")) {
+    return ChatFormat::kTulu;
+  }
   if (text == "zephyr" || Contains(text, "<|user|>")) {
     return ChatFormat::kZephyr;
   }
@@ -160,6 +178,8 @@ Expected<std::string> FormatChat(ChatFormat format, std::span<const ChatMessage>
                     "<|eot_id|>", /*trim=*/true);
     case ChatFormat::kZephyr:
       return Tagged(messages, add_generation_prompt, "<|", "|>\n", "</s>\n", /*trim=*/false);
+    case ChatFormat::kTulu:
+      return Tulu(messages, add_generation_prompt);
     case ChatFormat::kMistral:
       return Mistral(messages);
     case ChatFormat::kLlama2:

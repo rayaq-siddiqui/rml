@@ -50,6 +50,15 @@ TEST(ChatTemplateTest, Zephyr) {
             "<|assistant|>\n");
 }
 
+TEST(ChatTemplateTest, TuluEndsOnlyAssistantTurnsWithEndOfText) {
+  EXPECT_EQ(Format(ChatFormat::kTulu, kConversation),
+            "<|system|>\nBe brief.\n"
+            "<|user|>\nHi\n"
+            "<|assistant|>\nHello!<|endoftext|>\n"
+            "<|user|>\nBye\n"
+            "<|assistant|>\n");
+}
+
 TEST(ChatTemplateTest, MistralFoldsTheSystemPromptIntoTheFirstTurn) {
   EXPECT_EQ(Format(ChatFormat::kMistral, kConversation),
             "[INST] Be brief.\n\nHi [/INST]Hello!</s>[INST] Bye [/INST]");
@@ -96,6 +105,7 @@ TEST(ChatTemplateTest, DetectsFormatsByNameAndByTemplate) {
   EXPECT_EQ(DetectChatFormat("chatml").value(), ChatFormat::kChatMl);
   EXPECT_EQ(DetectChatFormat("llama3").value(), ChatFormat::kLlama3);
   EXPECT_EQ(DetectChatFormat("zephyr").value(), ChatFormat::kZephyr);
+  EXPECT_EQ(DetectChatFormat("tulu").value(), ChatFormat::kTulu);
   EXPECT_EQ(DetectChatFormat("mistral").value(), ChatFormat::kMistral);
   EXPECT_EQ(DetectChatFormat("llama2").value(), ChatFormat::kLlama2);
   EXPECT_EQ(DetectChatFormat("gemma").value(), ChatFormat::kGemma);
@@ -106,6 +116,10 @@ TEST(ChatTemplateTest, DetectsFormatsByNameAndByTemplate) {
             ChatFormat::kLlama3);
   EXPECT_EQ(DetectChatFormat("{{ '<|user|>\\n' + message['content'] + eos_token }}").value(),
             ChatFormat::kZephyr);
+  EXPECT_EQ(DetectChatFormat("{{ '<|user|>\n' + message['content'] }}\n"
+                             "{{ '<|assistant|>\n' + message['content'] + eos_token }}")
+                .value(),
+            ChatFormat::kTulu);
   EXPECT_EQ(DetectChatFormat("{{ '<start_of_turn>' + role + '\\n' }}").value(), ChatFormat::kGemma);
   EXPECT_EQ(DetectChatFormat("{{ '[INST] ' + content + ' [/INST]' }}").value(),
             ChatFormat::kMistral);
