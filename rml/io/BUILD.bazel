@@ -106,3 +106,29 @@ rml_cc_test(
         "//rml/core:tensor",
     ],
 )
+
+rml_cc_library(
+    name = "gguf",
+    srcs = ["gguf.cc"],
+    hdrs = ["gguf.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":mapped_file",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "gguf_test",
+    deps = [
+        ":gguf",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)

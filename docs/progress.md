@@ -47,7 +47,7 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 
 ## Phase 4 — LLM inference, correct first
 
-- [ ] `io/`: safetensors (mmap, sharded `index.json`), GGUF (mmap, metadata, tensor table)
+- [x] `io/`: safetensors (mmap, sharded `index.json`), GGUF v2/v3 reader and writer (mmap, metadata, tensor table, bounds-checked)
 - [ ] Tokenizers: byte-level BPE from `tokenizer.json`, SentencePiece; ids match reference exactly
 - [ ] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
 - [ ] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
@@ -126,6 +126,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Phase 4: GGUF reader (mmap, metadata, tensor table) and sharded safetensors.
+1. Phase 4: K-quant block layouts (Q4_K, Q6_K) with dequantization in `quant/`.
 2. Byte-level BPE and SentencePiece tokenizers with golden id tests.
 3. `DecoderLM` from a config, checked against a toy-config fixture.
