@@ -59,19 +59,25 @@ void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, Thr
 void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
                 std::span<float* const> ys, ThreadPool* pool, std::span<std::byte> scratch = {});
 
-// y = silu(x · gateᵀ) * (x · upᵀ), the SwiGLU half of a feed-forward network,
+// The nonlinearity of a gated feed-forward network: SiLU makes SwiGLU (Llama,
+// Qwen), GELU's tanh approximation makes GeGLU (Gemma).
+enum class GluActivation { kSilu, kGeluTanh };
+
+// y = act(x · gateᵀ) * (x · upᵀ), the gated half of a feed-forward network,
 // with one quantization of `x` and no intermediate gate or up buffers. Equal
-// to two MatMuls and SwiGlu.
-void MatMulSwiGlu(const WeightMatrix& gate, const WeightMatrix& up, const float* x, std::int64_t n,
-                  float* y, ThreadPool* pool, std::span<std::byte> scratch = {});
+// to two MatMuls and Glu.
+void MatMulGlu(const WeightMatrix& gate, const WeightMatrix& up, GluActivation activation,
+               const float* x, std::int64_t n, float* y, ThreadPool* pool,
+               std::span<std::byte> scratch = {});
 // The definition: expand a whole row, then take the dot products.
 void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
 
 // out = x / sqrt(mean(x²) + eps) * weight, over `size` elements.
 void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, float* out);
 
-// x = silu(gate) * up, elementwise.
-void SwiGlu(const float* gate, const float* up, std::int64_t size, float* out);
+// out = act(gate) * up, elementwise.
+void Glu(GluActivation activation, const float* gate, const float* up, std::int64_t size,
+         float* out);
 
 // In-place softmax over `size` elements.
 void Softmax(float* x, std::int64_t size);

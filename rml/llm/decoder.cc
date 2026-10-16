@@ -276,8 +276,8 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
 }
 
 void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n) {
-  MatMulSwiGlu(layer.gate, layer.up, ws_.normed.data(), n, ws_.gate.data(), pool_,
-               ws_.quantized_input);
+  MatMulGlu(layer.gate, layer.up, GluActivation::kSilu, ws_.normed.data(), n, ws_.gate.data(),
+            pool_, ws_.quantized_input);
   Mul(layer.down, ws_.gate.data(), n, ws_.x.data(), /*accumulate=*/true);
 }
 
@@ -311,8 +311,8 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
     for (std::int64_t s = 0; s < top_k; ++s) {
       const std::size_t e = Size(chosen[s]);
       const float weight = c.normalize_expert_weights ? probs[e] / total : probs[e];
-      MatMulSwiGlu(layer.expert_gate[e], layer.expert_up[e], xi, 1, ws_.gate.data(), pool_,
-                   ws_.quantized_input);
+      MatMulGlu(layer.expert_gate[e], layer.expert_up[e], GluActivation::kSilu, xi, 1,
+                ws_.gate.data(), pool_, ws_.quantized_input);
       Mul(layer.expert_down[e], ws_.gate.data(), 1, down_out);
       for (std::int64_t d = 0; d < hidden; ++d) out[d] += weight * down_out[d];
     }

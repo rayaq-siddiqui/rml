@@ -211,7 +211,7 @@ TEST_P(FusedMatMulTest, ManyEqualsOneMatMulEach) {
   }
 }
 
-TEST_P(FusedMatMulTest, SwiGluEqualsTwoMatMulsAndSwiGlu) {
+TEST_P(FusedMatMulTest, GluEqualsTwoMatMulsAndGlu) {
   const auto [type, rows, cols, n] = GetParam();
   storage_.reserve(2);
   const WeightMatrix gate = Matrix(rows, 20);
@@ -224,11 +224,13 @@ TEST_P(FusedMatMulTest, SwiGluEqualsTwoMatMulsAndSwiGlu) {
     std::vector<float> u(g.size());
     MatMul(gate, x.data(), n, g.data(), p, scratch);
     MatMul(up, x.data(), n, u.data(), p, scratch);
-    std::vector<float> expected(g.size());
-    SwiGlu(g.data(), u.data(), n * rows, expected.data());
-    std::vector<float> got(g.size(), NAN);
-    MatMulSwiGlu(gate, up, x.data(), n, got.data(), p, scratch);
-    EXPECT_EQ(got, expected);
+    for (GluActivation activation : {GluActivation::kSilu, GluActivation::kGeluTanh}) {
+      std::vector<float> expected(g.size());
+      Glu(activation, g.data(), u.data(), n * rows, expected.data());
+      std::vector<float> got(g.size(), NAN);
+      MatMulGlu(gate, up, activation, x.data(), n, got.data(), p, scratch);
+      EXPECT_EQ(got, expected);
+    }
   }
 }
 
@@ -299,10 +301,21 @@ TEST(KernelsTest, SwiGlu) {
   const std::vector<float> gate = {0, 1, -2};
   const std::vector<float> up = {5, 2, 3};
   std::vector<float> out(3);
-  SwiGlu(gate.data(), up.data(), 3, out.data());
+  Glu(GluActivation::kSilu, gate.data(), up.data(), 3, out.data());
   EXPECT_FLOAT_EQ(out[0], 0);
   EXPECT_FLOAT_EQ(out[1], 2 / (1 + std::exp(-1.0f)));
   EXPECT_FLOAT_EQ(out[2], -6 / (1 + std::exp(2.0f)));
+}
+
+TEST(KernelsTest, GeGlu) {
+  const std::vector<float> gate = {0, 1.5f, -2};
+  const std::vector<float> up = {5, 2, 3};
+  std::vector<float> out(3);
+  Glu(GluActivation::kGeluTanh, gate.data(), up.data(), 3, out.data());
+  // torch.nn.functional.gelu(x, approximate="tanh") at 1.5 and -2.
+  EXPECT_FLOAT_EQ(out[0], 0);
+  EXPECT_NEAR(out[1], 2 * 1.3995715f, 1e-5f);
+  EXPECT_NEAR(out[2], 3 * -0.04540230f, 1e-6f);
 }
 
 TEST(KernelsTest, SoftmaxIsStableForLargeInputs) {

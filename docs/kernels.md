@@ -155,8 +155,9 @@ Each fusion removes a pass over an activation buffer, or a buffer altogether:
   dispatch covers all of them instead of three. The gate and up projections share
   their input the same way. This is the RMSNorm + quantize fusion in effect: the
   normalized row is quantized once per layer half, not once per matrix.
-- **SwiGLU.** `MatMulSwiGlu` computes a gate row and the matching up row in the same
-  task and writes `silu(gate) * up` directly, so the `up` buffer is gone.
+- **Gated FFN.** `MatMulGlu` computes a gate row and the matching up row in the same
+  task and writes `act(gate) * up` directly, so the `up` buffer is gone. `act` is SiLU
+  (SwiGLU: Llama, Qwen, Mistral) or GELU's tanh approximation (GeGLU: Gemma).
 - **Residual add.** `MatMul(..., accumulate = true)` adds into `y`. The output and down
   projections write into the residual stream, which removes the `proj` and `ffn_out`
   buffers and the add loops. The MoE path adds each expert's weighted output straight

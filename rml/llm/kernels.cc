@@ -157,6 +157,17 @@ void ForRows(std::int64_t rows, ThreadPool* pool, const Fn& fn) {
 
 float Silu(float x) { return x / (1.0f + std::exp(-x)); }
 
+// 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
+// gelu(approximate="tanh").
+float GeluTanh(float x) {
+  constexpr float kSqrt2OverPi = 0.7978845608028654f;
+  return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
+}
+
+float Activate(GluActivation activation, float x) {
+  return activation == GluActivation::kSilu ? Silu(x) : GeluTanh(x);
+}
+
 }  // namespace
 
 void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
@@ -204,8 +215,9 @@ void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::in
   });
 }
 
-void MatMulSwiGlu(const WeightMatrix& gate, const WeightMatrix& up, const float* x, std::int64_t n,
-                  float* y, ThreadPool* pool, std::span<std::byte> scratch) {
+void MatMulGlu(const WeightMatrix& gate, const WeightMatrix& up, GluActivation activation,
+               const float* x, std::int64_t n, float* y, ThreadPool* pool,
+               std::span<std::byte> scratch) {
   RML_CHECK(gate.rows == up.rows && gate.cols == up.cols, "gate and up must have one shape");
   const WeightMatrix* ws[] = {&gate, &up};
   const Input in = PrepareInput(ws, x, n, scratch);
@@ -218,7 +230,7 @@ void MatMulSwiGlu(const WeightMatrix& gate, const WeightMatrix& up, const float*
         RowDots(gate, r, in, t0, t1, g);
         RowDots(up, r, in, t0, t1, u);
         for (std::int64_t t = t0; t < t1; ++t) {
-          y[t * gate.rows + r] = Silu(g[t - t0]) * u[t - t0];
+          y[t * gate.rows + r] = Activate(activation, g[t - t0]) * u[t - t0];
         }
       }
     }
@@ -246,9 +258,10 @@ void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, 
   }
 }
 
-void SwiGlu(const float* gate, const float* up, std::int64_t size, float* out) {
+void Glu(GluActivation activation, const float* gate, const float* up, std::int64_t size,
+         float* out) {
   for (std::int64_t i = 0; i < size; ++i) {
-    out[i] = Silu(gate[i]) * up[i];
+    out[i] = Activate(activation, gate[i]) * up[i];
   }
 }
 
