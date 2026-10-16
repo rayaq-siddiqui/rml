@@ -42,3 +42,25 @@ rml_cc_test(
         "//rml/core:tensor",
     ],
 )
+
+rml_cc_library(
+    name = "ranking",
+    srcs = ["ranking.cc"],
+    hdrs = ["ranking.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":inputs",
+        "//rml/core:check",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "ranking_test",
+    deps = [
+        ":ranking",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
