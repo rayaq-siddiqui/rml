@@ -73,7 +73,7 @@ Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4
 
 - [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE), golden-tested on toy configs
 - [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models; `rml-chat --kv i8` selects it
-- [ ] Speculative decoding (draft model, rejection sampling that keeps the target distribution)
+- [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). The toy draft and target are the same size, so a real speedup is unmeasured here and needs real weights on the Mac
 - [ ] Metal backend (macOS only)
 - [ ] Second architecture family beyond Llama/Mistral/Qwen (e.g. Gemma or Phi)
 
