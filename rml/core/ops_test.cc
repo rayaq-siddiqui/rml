@@ -85,6 +85,32 @@ TEST(OpsTest, MaximumMinimum) {
   EXPECT_TRUE(AllClose(Minimum(a, b), Tensor::FromValues(Shape{3}, {1, 2, 3})));
 }
 
+TEST(OpsTest, ComparisonsReturnMasks) {
+  Tensor a = Tensor::FromValues(Shape{3}, {1, 2, 3});
+  Tensor b = Tensor::FromValues(Shape{}, {2});
+  EXPECT_TRUE(AllClose(Greater(a, b), Tensor::FromValues(Shape{3}, {0, 0, 1})));
+  EXPECT_TRUE(AllClose(GreaterEqual(a, b), Tensor::FromValues(Shape{3}, {0, 1, 1})));
+  EXPECT_TRUE(AllClose(Less(a, b), Tensor::FromValues(Shape{3}, {1, 0, 0})));
+  EXPECT_TRUE(AllClose(LessEqual(a, b), Tensor::FromValues(Shape{3}, {1, 1, 0})));
+  EXPECT_TRUE(AllClose(Equal(a, b), Tensor::FromValues(Shape{3}, {0, 1, 0})));
+}
+
+TEST(OpsTest, Sign) {
+  Tensor s = Sign(Tensor::FromValues(Shape{4}, {-2.5f, 0, 3, NAN}));
+  EXPECT_EQ(s.At<float>({0}), -1);
+  EXPECT_EQ(s.At<float>({1}), 0);
+  EXPECT_EQ(s.At<float>({2}), 1);
+  EXPECT_TRUE(std::isnan(s.At<float>({3})));
+}
+
+TEST(OpsTest, WhereBroadcastsAllThree) {
+  Tensor cond = Tensor::FromValues(Shape{2, 1}, {1, 0});
+  Tensor a = Tensor::FromValues(Shape{3}, {1, 2, 3});
+  Tensor b = Tensor::FromValues(Shape{}, {-1});
+  EXPECT_TRUE(AllClose(Where(cond, a, b), Tensor::FromValues(Shape{2, 3}, {1, 2, 3, -1, -1, -1})));
+  EXPECT_DEATH(Where(Tensor::Zeros(Shape{2}), a, b), "do not broadcast");
+}
+
 TEST(OpsTest, IncompatibleShapesDie) {
   EXPECT_DEATH(Add(Tensor::Zeros(Shape{2, 3}), Tensor::Zeros(Shape{2})), "do not broadcast");
   EXPECT_DEATH(Neg(Tensor::Zeros(Shape{2}, DType::kI32)), "needs an f32");

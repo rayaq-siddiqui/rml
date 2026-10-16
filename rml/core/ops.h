@@ -33,6 +33,8 @@ Tensor Silu(const Tensor& x);
 Tensor Gelu(const Tensor& x);
 Tensor Pow(const Tensor& x, float exponent);
 Tensor Clamp(const Tensor& x, float lo, float hi);
+// -1, 0 or 1; NaN stays NaN.
+Tensor Sign(const Tensor& x);
 
 // --- Binary, broadcasting ---
 Tensor Add(const Tensor& a, const Tensor& b);
@@ -44,6 +46,18 @@ Tensor Minimum(const Tensor& a, const Tensor& b);
 
 Tensor Add(const Tensor& a, float b);
 Tensor Mul(const Tensor& a, float b);
+
+// --- Comparisons, broadcasting ---
+// Each returns an f32 mask of 1 where the comparison holds and 0 elsewhere, so
+// a mask can be multiplied straight into another tensor.
+Tensor Greater(const Tensor& a, const Tensor& b);
+Tensor GreaterEqual(const Tensor& a, const Tensor& b);
+Tensor Less(const Tensor& a, const Tensor& b);
+Tensor LessEqual(const Tensor& a, const Tensor& b);
+Tensor Equal(const Tensor& a, const Tensor& b);
+
+// a where cond is nonzero, b elsewhere; all three broadcast together.
+Tensor Where(const Tensor& cond, const Tensor& a, const Tensor& b);
 
 // --- Reductions ---
 // Each reduces over `axis` (negative counts from the end) and drops it unless

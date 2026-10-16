@@ -168,6 +168,13 @@ Tensor Clamp(const Tensor& x, float lo, float hi) {
   RML_CHECK(lo <= hi, "Clamp needs lo <= hi");
   return Unary(x, "Clamp", [lo, hi](float v) { return std::clamp(v, lo, hi); });
 }
+Tensor Sign(const Tensor& x) {
+  return Unary(x, "Sign", [](float v) {
+    if (v > 0) return 1.0f;
+    if (v < 0) return -1.0f;
+    return v;  // Keeps 0, -0 and NaN.
+  });
+}
 
 Tensor Add(const Tensor& a, const Tensor& b) {
   return Binary(a, b, "Add", [](float x, float y) { return x + y; });
@@ -187,6 +194,52 @@ Tensor Maximum(const Tensor& a, const Tensor& b) {
 Tensor Minimum(const Tensor& a, const Tensor& b) {
   return Binary(a, b, "Minimum", [](float x, float y) { return std::min(x, y); });
 }
+Tensor Greater(const Tensor& a, const Tensor& b) {
+  return Binary(a, b, "Greater", [](float x, float y) { return x > y ? 1.0f : 0.0f; });
+}
+Tensor GreaterEqual(const Tensor& a, const Tensor& b) {
+  return Binary(a, b, "GreaterEqual", [](float x, float y) { return x >= y ? 1.0f : 0.0f; });
+}
+Tensor Less(const Tensor& a, const Tensor& b) {
+  return Binary(a, b, "Less", [](float x, float y) { return x < y ? 1.0f : 0.0f; });
+}
+Tensor LessEqual(const Tensor& a, const Tensor& b) {
+  return Binary(a, b, "LessEqual", [](float x, float y) { return x <= y ? 1.0f : 0.0f; });
+}
+Tensor Equal(const Tensor& a, const Tensor& b) {
+  return Binary(a, b, "Equal", [](float x, float y) { return x == y ? 1.0f : 0.0f; });
+}
+
+Tensor Where(const Tensor& cond, const Tensor& a, const Tensor& b) {
+  CheckF32(cond, "Where");
+  CheckF32(a, "Where");
+  CheckF32(b, "Where");
+  std::optional<Shape> shape = BroadcastShapes(a.shape(), b.shape());
+  if (shape.has_value()) shape = BroadcastShapes(cond.shape(), *shape);
+  RML_CHECK(shape.has_value(), "Where: shapes " + cond.shape().ToString() + ", " +
+                                   a.shape().ToString() + " and " + b.shape().ToString() +
+                                   " do not broadcast");
+  Tensor out = Tensor::Empty(*shape);
+  const std::array<Strides, 4> strides = {out.strides(),
+                                          BroadcastStrides(cond.shape(), cond.strides(), *shape),
+                                          BroadcastStrides(a.shape(), a.strides(), *shape),
+                                          BroadcastStrides(b.shape(), b.strides(), *shape)};
+  float* dst = out.data<float>();
+  const float* pc = cond.data<float>();
+  const float* pa = a.data<float>();
+  const float* pb = b.data<float>();
+  internal::ForEachRow<4>(*shape, strides, [&](auto offsets, std::int64_t n, auto inner) {
+    float* o = dst + offsets[0];
+    const float* c = pc + offsets[1];
+    const float* x = pa + offsets[2];
+    const float* y = pb + offsets[3];
+    for (std::int64_t i = 0; i < n; ++i) {
+      o[i] = c[i * inner[1]] != 0.0f ? x[i * inner[2]] : y[i * inner[3]];
+    }
+  });
+  return out;
+}
+
 Tensor Add(const Tensor& a, float b) {
   return Unary(a, "Add", [b](float x) { return x + b; });
 }
