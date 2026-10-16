@@ -74,8 +74,8 @@ def rotate_half(x):
     return np.concatenate([-x[..., half:], x[..., :half]], axis=-1)
 
 
-def forward(cfg, w, tokens):
-    w = {k: v.astype(np.float64) for k, v in w.items()}
+def forward(cfg, w, tokens, dtype=np.float64):
+    w = {k: v.astype(dtype) for k, v in w.items()}
     arch = cfg["model_type"]
     eps = cfg["rms_norm_eps"]
     heads, kv_heads = cfg["num_attention_heads"], cfg["num_key_value_heads"]

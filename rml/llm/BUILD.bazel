@@ -473,3 +473,19 @@ rml_cc_test(
         "//rml/core:status",
     ],
 )
+
+rml_cc_test(
+    name = "real_model_test",
+    size = "large",
+    data = glob(["testdata/goldens/*.json"]),
+    deps = [
+        ":chat_template",
+        ":decoder",
+        ":hf_tokenizer",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "@nlohmann_json//:json",
+    ],
+)
