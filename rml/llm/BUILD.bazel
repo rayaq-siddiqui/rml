@@ -177,3 +177,24 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "rope",
+    srcs = ["rope.cc"],
+    hdrs = ["rope.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":config",
+        "//rml/core:check",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "rope_test",
+    deps = [
+        ":config",
+        ":rope",
+        "//rml/core:status",
+    ],
+)
