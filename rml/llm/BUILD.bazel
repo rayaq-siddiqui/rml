@@ -285,3 +285,25 @@ rml_cc_test(
         "@nlohmann_json//:json",
     ],
 )
+
+rml_cc_library(
+    name = "sampler",
+    srcs = ["sampler.cc"],
+    hdrs = ["sampler.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tokenizer",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_test(
+    name = "sampler_test",
+    deps = [
+        ":sampler",
+        ":tokenizer",
+        "//rml/core:status",
+    ],
+)
