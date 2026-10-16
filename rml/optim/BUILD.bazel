@@ -1,0 +1,73 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "optimizer",
+    srcs = ["optimizer.cc"],
+    hdrs = ["optimizer.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_library(
+    name = "sgd",
+    srcs = ["sgd.cc"],
+    hdrs = ["sgd.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":optimizer",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+    ],
+)
+
+rml_cc_library(
+    name = "rmsprop",
+    srcs = ["rmsprop.cc"],
+    hdrs = ["rmsprop.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":optimizer",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+    ],
+)
+
+rml_cc_library(
+    name = "adam",
+    srcs = ["adam.cc"],
+    hdrs = ["adam.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":optimizer",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+    ],
+)
+
+rml_cc_test(
+    name = "optimizer_test",
+    deps = [
+        ":adam",
+        ":optimizer",
+        ":rmsprop",
+        ":sgd",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:status",
+        "//rml/core:tensor",
+    ],
+)
