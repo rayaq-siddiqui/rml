@@ -2,7 +2,7 @@
 #define RML_CLASSICAL_NAIVE_BAYES_H_
 
 // Naive Bayes classifiers.
-// https://rayaq.ca/ml-models/naive-bayes
+// https://rayaq.ca/ml-models/bayes-rule
 //
 // Bayes' rule gives p(y | x) proportional to p(y) p(x | y). The naive
 // assumption is that features are independent given the class, so

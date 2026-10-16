@@ -2,7 +2,7 @@
 #define RML_CLASSICAL_KNN_H_
 
 // k-nearest neighbors for classification and regression.
-// https://rayaq.ca/ml-models/k-nearest-neighbors
+// https://rayaq.ca/ml-models/nearest-neighbors
 //
 // Fit only stores the training set; each prediction finds the k training
 // points closest to the query in Euclidean distance (by brute force, which is

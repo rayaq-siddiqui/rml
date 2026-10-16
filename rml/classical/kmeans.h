@@ -2,7 +2,7 @@
 #define RML_CLASSICAL_KMEANS_H_
 
 // k-means clustering with k-means++ seeding.
-// https://rayaq.ca/ml-models/k-means
+// https://rayaq.ca/ml-models/clustering
 //
 // k-means looks for k centers that minimize the inertia, the summed squared
 // distance from each point to its nearest center. Lloyd's algorithm

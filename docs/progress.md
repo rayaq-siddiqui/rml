@@ -110,14 +110,15 @@ marked "—" are prose-only on the site or belong to a later phase.
 | foundations | linear-algebra-toolkit | linalg (SVD, eigen) |
 | foundations | matrix-decompositions | linalg (LU, QR, Cholesky, norms) |
 | foundations | derivatives-and-gradients, chain-rule | autograd |
-| foundations | probability-and-distributions, expectation-and-variance, bayes-rule, entropy-and-kl | random |
+| foundations | probability-and-distributions, expectation-and-variance, bayes-rule, entropy-and-kl | random; classical (naive Bayes) |
 | core-ml | loss-functions | losses |
 | core-ml | regularization | optim (weight decay), nn (dropout) |
 | core-ml | learning-paradigms, generalization, bias-variance, overfitting | examples |
 | data-evaluation | data-splits, cross-validation, preprocessing, missing-data, class-imbalance | data |
 | data-evaluation | classification-metrics, regression-metrics, calibration | metrics |
 | data-evaluation | data-leakage, uncertainty | examples / docs |
-| classical-ml | linear-regression … pca (9 pages) | classical |
+| classical-ml | linear-regression, logistic-regression, nearest-neighbors, clustering, pca, decision-trees, random-forests, gradient-boosting | classical |
+| classical-ml | support-vector-machines | Phase 7 examples |
 | neural-networks | neurons-and-layers, activation-functions, initialization, layernorm-and-residuals | nn |
 | neural-networks | backpropagation, computation-graphs | autograd |
 | neural-networks | optimizers, learning-rate-schedules, training-loop | optim |
@@ -130,7 +131,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 | language-models | encoder-only, pretraining | examples (encoder) |
 | language-models | fine-tuning, preference-optimization | examples (finetune, dpo) |
 | retrieval | similarity-search, vector-indexes | retrieval |
-| retrieval | … | Phase 7 examples |
+| retrieval | collaborative-filtering, two-tower-models, learning-to-rank, retrieval-augmented-generation | Phase 7 examples |
 | training-systems | gpu-execution, mixed-precision | backend |
 | training-systems | data-loading-and-batching | data |
 | training-systems | gradient-accumulation | optim |
@@ -143,7 +144,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 | inference | distillation, model-serving, monitoring-and-drift | — |
 | specialized | reinforcement-learning | examples/rl |
 | specialized | time-series | examples (time_series) |
-| specialized | … | Phase 7 examples |
+| specialized | online-learning, causal-inference, multimodal-models | Phase 7 examples |
 
 ## Deviations
 
@@ -170,5 +171,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 1. On the Mac: NEON kernels and benchmarks against llama.cpp, the Metal backend, Llama 3.1
    8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
+   Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
 3. Concept pages still marked "Phase 7 examples" in the coverage table: diffusion-unet,
-   and the remaining retrieval and specialized pages, each as a small tested example.
+   support-vector-machines, collaborative-filtering, two-tower-models, learning-to-rank,
+   retrieval-augmented-generation, online-learning, causal-inference and multimodal-models,
+   each as a small tested example.
