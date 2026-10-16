@@ -83,7 +83,9 @@ TEST_P(GgufByteLevelTest, MatchesHuggingFaceIds) {
   const io::GgufReader gguf = WriteAndOpen(name + ".gguf", ByteLevelMetadata(*hf, GetParam().pre));
   Expected<Tokenizer> tokenizer = LoadGgufTokenizer(gguf);
   ASSERT_TRUE(tokenizer.has_value()) << tokenizer.status().message();
-  for (const nlohmann::json& c : ReadJson("rml/llm/testdata/tokenizer_cases.json")[name]) {
+  const nlohmann::json cases = ReadJson("rml/llm/testdata/tokenizer_cases.json")[name];
+  ASSERT_FALSE(cases.empty());
+  for (const nlohmann::json& c : cases) {
     const auto text = c["text"].get<std::string>();
     EXPECT_EQ(tokenizer->Encode(text), c["ids_with_bos"].get<std::vector<TokenId>>()) << text;
   }
@@ -124,7 +126,9 @@ TEST(GgufTokenizerTest, SentencePieceMatchesReference) {
   EXPECT_EQ(tokenizer->kind(), TokenizerKind::kSentencePieceBpe);
   EXPECT_TRUE(tokenizer->add_bos());
   EXPECT_EQ(tokenizer->eos_ids(), std::vector<TokenId>{2});
-  for (const nlohmann::json& c : ReadJson("rml/llm/testdata/tokenizer_cases.json")["spm"]) {
+  const nlohmann::json cases = ReadJson("rml/llm/testdata/tokenizer_cases.json")["spm"];
+  ASSERT_FALSE(cases.empty());
+  for (const nlohmann::json& c : cases) {
     const auto text = c["text"].get<std::string>();
     std::vector<TokenId> ids = {1};
     for (TokenId id : c["ids"].get<std::vector<TokenId>>()) {
