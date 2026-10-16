@@ -136,9 +136,41 @@ halves. On SSE2, with no F16C, the conversion costs more than the halved memory
 traffic saves; on Apple Silicon `fcvtl` makes it nearly free, and the cache is half
 the size either way.
 
+## Decoder fusions — `rml/llm/kernels.h`
+
+Each fusion removes a pass over an activation buffer, or a buffer altogether:
+
+- **Shared input.** `MatMulMany` runs q, k and v off one normalized input. The input is
+  quantized once, and the rows of all three matrices go into one `ParallelFor`, so one
+  dispatch covers all of them instead of three. The gate and up projections share
+  their input the same way. This is the RMSNorm + quantize fusion in effect: the
+  normalized row is quantized once per layer half, not once per matrix.
+- **SwiGLU.** `MatMulSwiGlu` computes a gate row and the matching up row in the same
+  task and writes `silu(gate) * up` directly, so the `up` buffer is gone.
+- **Residual add.** `MatMul(..., accumulate = true)` adds into `y`. The output and down
+  projections write into the residual stream, which removes the `proj` and `ffn_out`
+  buffers and the add loops. The MoE path adds each expert's weighted output straight
+  into the stream.
+- **RoPE** was already applied in place to q and k.
+
+`kernels_test` holds each fused kernel bit-identical to the unfused sequence (F32, F16,
+Q8_0, Q4_0; serial and pooled). `decoder_benchmark` measures one decode step of a
+random-weight Llama-shaped model (hidden 2048, 2 layers, FFN 5632, vocab 8192):
+
+| Linux x86_64 container, 4 cores, SSE2, median of 3 (2 runs each) | Unfused | Fused |
+|---|---|---|
+| Q8_0, context 128, 1 thread | 38.6 / 43.2 ms | 43.5 / 40.3 ms |
+| Q8_0, context 1024, 4 threads | 18.0 / 17.8 ms | 16.0 / 17.3 ms |
+| Q4_0, context 128, 4 threads | 15.2 / 15.8 ms | 15.1 / 15.7 ms |
+
+The difference falls within run-to-run noise here: at decode the weight reads dominate,
+and the activation buffers removed are a few KB. What the fusions do buy is fewer
+thread-pool dispatches per layer (4 instead of 7 in a dense block) and a smaller
+workspace. Dispatch overhead matters more at Apple Silicon's per-token speeds; the Mac
+comparison against llama.cpp will show how much.
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
 - **`smmla` GEMV.** Two weight rows against two activation rows per instruction for
   prefill (ARMv8.6 i8mm, M2 and later).
-- **Fusions.** RMSNorm + quantize, SwiGLU, in-place RoPE, residual add.

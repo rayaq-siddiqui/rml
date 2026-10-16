@@ -65,7 +65,7 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 - [ ] SMMLA (i8mm) path for prefill
 - [x] Fused tiled online-softmax attention, causal + sliding window, GQA — 2.8x the two-pass reference
 - [x] f16 KV cache (default for `NewCache`), widened per row inside the attention tile
-- [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add
+- [x] Fusions: shared-input q/k/v and gate/up (one quantize, one dispatch), SwiGLU in the GEMV, residual add as accumulate, in-place RoPE — bit-identical to unfused; no measurable change on x86 decode
 - [x] Zero allocations per decoded token, verified by `decoder_alloc_test` (counts every `operator new`; dense, MoE, q8_0, serial and pooled)
 - [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS
 

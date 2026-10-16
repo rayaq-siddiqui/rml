@@ -154,12 +154,10 @@ void DecoderLM::Reserve(std::int64_t n) {
   Grow(ws_.k, n * c.kv_size());
   Grow(ws_.v, n * c.kv_size());
   Grow(ws_.attn, n * c.q_size());
-  Grow(ws_.proj, n * c.hidden_size);
   // Experts run one token at a time.
   const std::int64_t ffn_rows = c.is_moe() ? 1 : n;
   Grow(ws_.gate, ffn_rows * c.intermediate_size);
-  Grow(ws_.up, ffn_rows * c.intermediate_size);
-  Grow(ws_.ffn_out, n * c.hidden_size);
+  Grow(ws_.expert_out, c.is_moe() ? c.hidden_size : 0);
   Grow(ws_.router, n * c.num_experts);
   Grow(ws_.cos, n * c.head_dim / 2);
   Grow(ws_.sin, n * c.head_dim / 2);
@@ -179,8 +177,9 @@ void DecoderLM::Reserve(std::int64_t n) {
   if (ws_.quantized_input.size() < quantized) ws_.quantized_input.resize(quantized);
 }
 
-void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y) {
-  MatMul(w, x, n, y, pool_, ws_.quantized_input);
+void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
+                    bool accumulate) {
+  MatMul(w, x, n, y, pool_, ws_.quantized_input, accumulate);
 }
 
 Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
@@ -223,7 +222,6 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
               ws_.normed.data() + i * hidden);
     }
     Attention(layer, l, n, start, cache);
-    for (std::int64_t i = 0; i < n * hidden; ++i) x[i] += ws_.proj[Size(i)];
 
     for (std::int64_t i = 0; i < n; ++i) {
       RmsNorm(x + i * hidden, layer.ffn_norm.data(), hidden, c.rms_norm_eps,
@@ -234,7 +232,6 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     } else {
       DenseFfn(layer, n);
     }
-    for (std::int64_t i = 0; i < n * hidden; ++i) x[i] += ws_.ffn_out[Size(i)];
   }
 
   const std::int64_t first = n - num_logits;
@@ -254,9 +251,9 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   float* q = ws_.q.data();
   float* k = ws_.k.data();
   float* v = ws_.v.data();
-  Mul(layer.q, ws_.normed.data(), n, q);
-  Mul(layer.k, ws_.normed.data(), n, k);
-  Mul(layer.v, ws_.normed.data(), n, v);
+  const WeightMatrix* qkv[] = {&layer.q, &layer.k, &layer.v};
+  float* qkv_out[] = {q, k, v};
+  MatMulMany(qkv, ws_.normed.data(), n, qkv_out, pool_, ws_.quantized_input);
   AddBias(q, n, layer.q_bias);
   AddBias(k, n, layer.k_bias);
   AddBias(v, n, layer.v_bias);
@@ -275,15 +272,13 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   const AttentionShape shape{c.num_heads, c.num_kv_heads, head_dim, c.sliding_window,
                              1.0f / std::sqrt(static_cast<float>(head_dim))};
   Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_);
-  Mul(layer.o, ws_.attn.data(), n, ws_.proj.data());
+  Mul(layer.o, ws_.attn.data(), n, ws_.x.data(), /*accumulate=*/true);
 }
 
 void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n) {
-  const std::int64_t inter = config_.intermediate_size;
-  Mul(layer.gate, ws_.normed.data(), n, ws_.gate.data());
-  Mul(layer.up, ws_.normed.data(), n, ws_.up.data());
-  SwiGlu(ws_.gate.data(), ws_.up.data(), n * inter, ws_.gate.data());
-  Mul(layer.down, ws_.gate.data(), n, ws_.ffn_out.data());
+  MatMulSwiGlu(layer.gate, layer.up, ws_.normed.data(), n, ws_.gate.data(), pool_,
+               ws_.quantized_input);
+  Mul(layer.down, ws_.gate.data(), n, ws_.x.data(), /*accumulate=*/true);
 }
 
 void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
@@ -292,12 +287,11 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
   const std::int64_t num_experts = c.num_experts;
   const std::int64_t top_k = c.num_experts_per_token;
   Mul(layer.router, ws_.normed.data(), n, ws_.router.data());
-  std::fill_n(ws_.ffn_out.data(), n * hidden, 0.0f);
   // Expert ids and weights for one token; the expert count is small.
   constexpr std::int64_t kMaxExperts = 256;
   RML_CHECK(num_experts <= kMaxExperts, "too many experts");
   std::int64_t chosen[kMaxExperts];
-  float* down_out = ws_.proj.data();
+  float* down_out = ws_.expert_out.data();
   for (std::int64_t i = 0; i < n; ++i) {
     float* probs = ws_.router.data() + i * num_experts;
     Softmax(probs, num_experts);
@@ -313,13 +307,12 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
       total += probs[best];
     }
     const float* xi = ws_.normed.data() + i * hidden;
-    float* out = ws_.ffn_out.data() + i * hidden;
+    float* out = ws_.x.data() + i * hidden;
     for (std::int64_t s = 0; s < top_k; ++s) {
       const std::size_t e = Size(chosen[s]);
       const float weight = c.normalize_expert_weights ? probs[e] / total : probs[e];
-      Mul(layer.expert_gate[e], xi, 1, ws_.gate.data());
-      Mul(layer.expert_up[e], xi, 1, ws_.up.data());
-      SwiGlu(ws_.gate.data(), ws_.up.data(), c.intermediate_size, ws_.gate.data());
+      MatMulSwiGlu(layer.expert_gate[e], layer.expert_up[e], xi, 1, ws_.gate.data(), pool_,
+                   ws_.quantized_input);
       Mul(layer.expert_down[e], ws_.gate.data(), 1, down_out);
       for (std::int64_t d = 0; d < hidden; ++d) out[d] += weight * down_out[d];
     }

@@ -83,8 +83,8 @@ class DecoderLM {
 
   // Scratch buffers, grown to the largest call so far.
   struct Workspace {
-    std::vector<float> x, normed, q, k, v, attn, proj;
-    std::vector<float> gate, up, ffn_out;
+    std::vector<float> x, normed, q, k, v, attn;
+    std::vector<float> gate, expert_out;
     std::vector<float> router;
     std::vector<float> cos, sin;
     std::vector<std::byte> quantized_input;  // Activations as int8 blocks.
@@ -99,7 +99,8 @@ class DecoderLM {
                  KvCache& cache);
   void DenseFfn(const Layer& layer, std::int64_t n);
   // MatMul with this model's pool and quantized-input scratch.
-  void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
+  void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
+           bool accumulate = false);
   void MoeFfn(const Layer& layer, std::int64_t n);
 
   ModelConfig config_;
