@@ -22,7 +22,7 @@ Current phase: **1 — Core**.
 - [x] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
 - [x] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
 - [x] Persistent thread pool with `ParallelFor` (no allocation per dispatch, nested calls run inline)
-- [ ] Naive reference GEMM (`linalg::matmul_ref`) + batched matmul
+- [x] Reference GEMM (`linalg::GemmRef`, double accumulation), blocked threaded `Gemm`, batched broadcasting `MatMul` / `MatMulRef`, `Dot`
 - [x] README with build instructions
 
 ## Phase 2 — Autograd + nn + optim + data
