@@ -35,6 +35,7 @@
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/io/mapped_file.h"
+#include "rml/quant/ggml_type.h"
 
 namespace rml::io {
 
@@ -54,36 +55,7 @@ enum class GgufType : std::uint32_t {
   kF64 = 12,
 };
 
-// Tensor element types, numbered as in ggml.
-enum class GgmlType : std::uint32_t {
-  kF32 = 0,
-  kF16 = 1,
-  kQ4_0 = 2,
-  kQ4_1 = 3,
-  kQ5_0 = 6,
-  kQ5_1 = 7,
-  kQ8_0 = 8,
-  kQ8_1 = 9,
-  kQ2_K = 10,
-  kQ3_K = 11,
-  kQ4_K = 12,
-  kQ5_K = 13,
-  kQ6_K = 14,
-  kQ8_K = 15,
-  kI8 = 24,
-  kI16 = 25,
-  kI32 = 26,
-  kI64 = 27,
-  kF64 = 28,
-  kBF16 = 30,
-};
-
-// False for type ids this reader does not know the block layout of.
-bool GgmlTypeIsKnown(std::uint32_t type);
-std::string_view GgmlTypeName(GgmlType type);
-// Elements per block (1, 32 or 256) and bytes per block.
-std::size_t GgmlBlockElems(GgmlType type);
-std::size_t GgmlBlockBytes(GgmlType type);
+using quant::GgmlType;
 
 // One metadata value. A scalar holds one element and an array any number;
 // integers and bools live in `ints`, floats in `floats`, strings in `strings`.

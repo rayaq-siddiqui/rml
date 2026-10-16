@@ -62,18 +62,6 @@ std::string HandBuiltFile(std::uint32_t offset = 0, std::uint32_t type = 0) {
   return out;
 }
 
-TEST(GgufTest, BlockLayouts) {
-  EXPECT_EQ(GgmlBlockElems(GgmlType::kQ4_K), 256u);
-  EXPECT_EQ(GgmlBlockBytes(GgmlType::kQ4_K), 144u);
-  EXPECT_EQ(GgmlBlockBytes(GgmlType::kQ6_K), 210u);
-  EXPECT_EQ(GgmlBlockBytes(GgmlType::kQ8_0), DTypeStorageBytes(DType::kQ8_0, 32));
-  EXPECT_EQ(GgmlBlockBytes(GgmlType::kQ4_0), DTypeStorageBytes(DType::kQ4_0, 32));
-  EXPECT_EQ(GgmlTypeName(GgmlType::kQ5_K), "Q5_K");
-  EXPECT_TRUE(GgmlTypeIsKnown(30));
-  EXPECT_FALSE(GgmlTypeIsKnown(4));
-  EXPECT_FALSE(GgmlTypeIsKnown(99));
-}
-
 TEST(GgufTest, ReadsHandBuiltFile) {
   const std::string path = TempPath("hand.gguf");
   WriteBytes(path, HandBuiltFile());

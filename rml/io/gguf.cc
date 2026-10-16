@@ -19,6 +19,7 @@
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/io/mapped_file.h"
+#include "rml/quant/ggml_type.h"
 
 namespace rml::io {
 namespace {
@@ -27,58 +28,6 @@ static_assert(std::endian::native == std::endian::little, "GGUF is read in place
 
 constexpr std::uint32_t kMagic = 0x46554747;  // "GGUF" read as a little-endian u32.
 constexpr std::uint32_t kMaxDims = 4;
-
-struct TypeLayout {
-  std::string_view name;
-  std::size_t block_elems;
-  std::size_t block_bytes;
-};
-
-std::optional<TypeLayout> Layout(std::uint32_t type) {
-  switch (static_cast<GgmlType>(type)) {
-    case GgmlType::kF32:
-      return TypeLayout{"F32", 1, 4};
-    case GgmlType::kF16:
-      return TypeLayout{"F16", 1, 2};
-    case GgmlType::kQ4_0:
-      return TypeLayout{"Q4_0", 32, 18};
-    case GgmlType::kQ4_1:
-      return TypeLayout{"Q4_1", 32, 20};
-    case GgmlType::kQ5_0:
-      return TypeLayout{"Q5_0", 32, 22};
-    case GgmlType::kQ5_1:
-      return TypeLayout{"Q5_1", 32, 24};
-    case GgmlType::kQ8_0:
-      return TypeLayout{"Q8_0", 32, 34};
-    case GgmlType::kQ8_1:
-      return TypeLayout{"Q8_1", 32, 36};
-    case GgmlType::kQ2_K:
-      return TypeLayout{"Q2_K", 256, 84};
-    case GgmlType::kQ3_K:
-      return TypeLayout{"Q3_K", 256, 110};
-    case GgmlType::kQ4_K:
-      return TypeLayout{"Q4_K", 256, 144};
-    case GgmlType::kQ5_K:
-      return TypeLayout{"Q5_K", 256, 176};
-    case GgmlType::kQ6_K:
-      return TypeLayout{"Q6_K", 256, 210};
-    case GgmlType::kQ8_K:
-      return TypeLayout{"Q8_K", 256, 292};
-    case GgmlType::kI8:
-      return TypeLayout{"I8", 1, 1};
-    case GgmlType::kI16:
-      return TypeLayout{"I16", 1, 2};
-    case GgmlType::kI32:
-      return TypeLayout{"I32", 1, 4};
-    case GgmlType::kI64:
-      return TypeLayout{"I64", 1, 8};
-    case GgmlType::kF64:
-      return TypeLayout{"F64", 1, 8};
-    case GgmlType::kBF16:
-      return TypeLayout{"BF16", 1, 2};
-  }
-  return std::nullopt;
-}
 
 std::optional<DType> DTypeOfGgml(GgmlType type) {
   switch (type) {
@@ -329,23 +278,6 @@ std::uint64_t AlignUp(std::uint64_t n, std::uint64_t alignment) {
 
 }  // namespace
 
-bool GgmlTypeIsKnown(std::uint32_t type) { return Layout(type).has_value(); }
-
-std::string_view GgmlTypeName(GgmlType type) {
-  const auto layout = Layout(static_cast<std::uint32_t>(type));
-  return layout ? layout->name : "unknown";
-}
-
-std::size_t GgmlBlockElems(GgmlType type) {
-  const auto layout = Layout(static_cast<std::uint32_t>(type));
-  return layout ? layout->block_elems : 0;
-}
-
-std::size_t GgmlBlockBytes(GgmlType type) {
-  const auto layout = Layout(static_cast<std::uint32_t>(type));
-  return layout ? layout->block_bytes : 0;
-}
-
 GgufValue GgufValue::Int(GgufType type, std::int64_t v) {
   GgufValue value;
   value.type = value.element_type = type;
@@ -425,14 +357,14 @@ Status WriteGguf(const std::string& path, const GgufMetadata& metadata,
   std::uint64_t offset = 0;
   std::vector<std::uint64_t> offsets;
   for (const GgufTensorData& tensor : tensors) {
-    const std::size_t block = GgmlBlockElems(tensor.type);
+    const std::size_t block = quant::GgmlBlockElems(tensor.type);
     if (block == 0 || tensor.shape.rank() == 0 ||
         static_cast<std::uint32_t>(tensor.shape.rank()) > kMaxDims ||
         tensor.shape.dims().back() % static_cast<std::int64_t>(block) != 0) {
       return InvalidArgumentError("cannot write GGUF tensor " + tensor.name);
     }
     const auto expected = static_cast<std::uint64_t>(tensor.shape.NumElements()) / block *
-                          GgmlBlockBytes(tensor.type);
+                          quant::GgmlBlockBytes(tensor.type);
     if (tensor.bytes.size() != expected) {
       return InvalidArgumentError("byte size does not match the shape of " + tensor.name);
     }
@@ -535,12 +467,12 @@ Expected<GgufReader> GgufReader::Open(const std::string& path) {
     }
     std::uint32_t type = 0;
     if (!cursor.Read(type) || !cursor.Read(info.offset)) return Truncated("the tensor table");
-    if (!GgmlTypeIsKnown(type)) {
+    if (!quant::GgmlTypeIsKnown(type)) {
       return UnsupportedError("tensor " + info.name + " has unknown ggml type " +
                               std::to_string(type));
     }
     info.type = static_cast<GgmlType>(type);
-    const std::size_t block = GgmlBlockElems(info.type);
+    const std::size_t block = quant::GgmlBlockElems(info.type);
     if (static_cast<std::uint64_t>(dims.back()) % block != 0) {
       return InvalidArgumentError("tensor " + info.name + " rows are not whole blocks");
     }
@@ -548,7 +480,7 @@ Expected<GgufReader> GgufReader::Open(const std::string& path) {
       return InvalidArgumentError("tensor " + info.name + " is misaligned");
     }
     info.shape = Shape(dims);
-    info.bytes = numel / block * GgmlBlockBytes(info.type);
+    info.bytes = numel / block * quant::GgmlBlockBytes(info.type);
     if (!reader.index_.emplace(info.name, reader.tensors_.size()).second) {
       return InvalidArgumentError("duplicate GGUF tensor " + info.name);
     }
@@ -638,7 +570,8 @@ Expected<Tensor> GgufReader::Get(const std::string& name) const {
   RML_ASSIGN_OR_RETURN(GgufTensorInfo info, Info(name));
   const std::optional<DType> dtype = DTypeOfGgml(info.type);
   if (!dtype) {
-    return UnsupportedError("no rml dtype for ggml type " + std::string(GgmlTypeName(info.type)));
+    return UnsupportedError("no rml dtype for ggml type " +
+                            std::string(quant::GgmlTypeName(info.type)));
   }
   RML_ASSIGN_OR_RETURN(std::span<const std::byte> bytes, Bytes(name));
   // The mapping is read-only; Tensor's data pointer is not, so callers must
