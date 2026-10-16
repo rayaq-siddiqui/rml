@@ -36,6 +36,13 @@ Train a small MLP on synthetic digits (about 99% test accuracy in a few seconds)
 bazel run --config=opt //examples/mlp
 ```
 
+Train a small CNN and an MLP baseline on glyphs at random positions (the CNN reaches
+about 94% with a quarter of the parameters; the MLP stays under 40%):
+
+```sh
+bazel run --config=opt //examples/cnn
+```
+
 Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
 
 ```sh

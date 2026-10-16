@@ -80,7 +80,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 ## Phase 7 — Breadth (CNN, RNN/LSTM, VAE, diffusion toy, RL toy)
 
 - [x] CNN layers: `Unfold` (im2col, col2im backward), `Conv2d` as unfold + GEMM with stride and zero padding, `MaxPool2d`, `Flatten`; checked against a direct-loop convolution and by numerical gradients
-- [ ] CNN training example
+- [x] CNN training example: `examples/cnn` trains a two-layer CNN and an MLP baseline on 12x12 glyphs at random positions; the CNN reaches 94.5% test accuracy with 2.1k parameters, the MLP 38% with 9.7k
 - [ ] RNN / LSTM
 - [ ] VAE
 - [ ] Diffusion toy
@@ -150,7 +150,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Phase 7: a small CNN training example, then RNN/LSTM, a VAE, a diffusion toy and an
+1. Phase 7: RNN/LSTM, a VAE, a diffusion toy and an
    RL toy, each with its concept page linked.
 2. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
