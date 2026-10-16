@@ -1,0 +1,51 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "common",
+    srcs = ["common.cc"],
+    hdrs = ["common.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_library(
+    name = "linear_regression",
+    srcs = ["linear_regression.cc"],
+    hdrs = ["linear_regression.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:cholesky",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "linear_regression_test",
+    deps = [
+        ":linear_regression",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matmul",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
