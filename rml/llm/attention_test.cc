@@ -70,7 +70,7 @@ class AttendTest : public testing::TestWithParam<Case> {};
 
 TEST_P(AttendTest, MatchesReference) {
   const Case& c = GetParam();
-  for (DType dtype : {DType::kF32, DType::kF16}) {
+  for (DType dtype : {DType::kF32, DType::kF16, DType::kI8}) {
     SCOPED_TRACE(DTypeName(dtype));
     random::Generator gen(5);
     const KvCache cache = FilledCache(c, gen, dtype);
@@ -83,7 +83,8 @@ TEST_P(AttendTest, MatchesReference) {
     Attend(shape, cache, 1, q.data(), c.n, c.start, threaded.data(), &pool);
     for (std::size_t i = 0; i < q.size(); ++i) {
       // Outputs are convex combinations of N(0, 1) values; only the summation
-      // order differs from the reference, which reads the same f16 entries.
+      // order differs from the reference, which reads the same f16 or int8
+      // entries.
       EXPECT_NEAR(serial[i], expected[i], 2e-5f) << i;
       EXPECT_EQ(threaded[i], serial[i]) << i;
     }

@@ -1,7 +1,11 @@
 #include "rml/llm/kv_cache.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -123,6 +127,79 @@ TEST(KvCacheTest, StoreCopiesF32) {
   cache->Store(0, 0, k.data(), v.data());
   EXPECT_EQ(cache->Key(0, 0)[7], 0.1f);
   EXPECT_EQ(cache->Value(0, 0)[15], -3.0f);
+}
+
+TEST(KvCacheTest, QuantGroupIsTheLargestPowerOfTwoDividingHeadDim) {
+  for (auto [head_dim, group] : {std::pair<std::int64_t, std::int64_t>{8, 8},
+                                 {12, 4},
+                                 {6, 2},
+                                 {64, 32},
+                                 {128, 32},
+                                 {80, 16},
+                                 {7, 1}}) {
+    ModelConfig config = Config();
+    config.head_dim = head_dim;
+    Expected<KvCache> cache = KvCache::Create(config, 4, 4, DType::kI8);
+    ASSERT_TRUE(cache.has_value());
+    EXPECT_EQ(cache->quant_group(), group) << head_dim;
+  }
+  Expected<KvCache> f16 = KvCache::Create(Config(), 4, 4, DType::kF16);
+  ASSERT_TRUE(f16.has_value());
+  EXPECT_EQ(f16->quant_group(), 1);
+}
+
+// Each entry is within half a quantization step of its group's scale, the
+// group's largest magnitude maps to +-127, and slots stay disjoint.
+TEST(KvCacheTest, StoreQuantizesToInt8PerGroup) {
+  ModelConfig config = Config();
+  config.head_dim = 12;  // Groups of 4; kv_size 24 is not a multiple of 32.
+  Expected<KvCache> cache = KvCache::Create(config, 8, 4, DType::kI8);
+  ASSERT_TRUE(cache.has_value());
+  ASSERT_TRUE(cache->Extend(8).ok());
+  const std::int64_t kv = cache->kv_size();
+  auto fill = [&](std::int64_t layer, std::int64_t pos, std::vector<float>& k,
+                  std::vector<float>& v) {
+    for (std::int64_t i = 0; i < kv; ++i) {
+      const auto f = static_cast<float>(i + 1 + 100 * layer + 7 * pos);
+      k[static_cast<std::size_t>(i)] = std::sin(f) * f;
+      v[static_cast<std::size_t>(i)] = i % 4 == 0 ? 0.0f : std::cos(f);
+    }
+  };
+  std::vector<float> k(static_cast<std::size_t>(kv)), v(k.size());
+  for (std::int64_t l = 0; l < 3; ++l) {
+    for (std::int64_t p = 0; p < 8; ++p) {
+      fill(l, p, k, v);
+      cache->Store(l, p, k.data(), v.data());
+    }
+  }
+  for (std::int64_t l = 0; l < 3; ++l) {
+    for (std::int64_t p = 0; p < 8; ++p) {
+      fill(l, p, k, v);
+      for (auto [row, x] :
+           {std::pair{cache->KeyI8(l, p), &k}, std::pair{cache->ValueI8(l, p), &v}}) {
+        for (std::int64_t g = 0; g < kv / 4; ++g) {
+          const float scale = row.scales[g];
+          int peak = 0;
+          for (std::int64_t i = g * 4; i < g * 4 + 4; ++i) {
+            const float actual = (*x)[static_cast<std::size_t>(i)];
+            EXPECT_NEAR(row.values[i] * scale, actual, 0.5f * scale + 1e-6f) << l << " " << p;
+            peak = std::max(peak, std::abs(int{row.values[i]}));
+          }
+          EXPECT_EQ(peak, 127);
+        }
+      }
+    }
+  }
+}
+
+TEST(KvCacheTest, Int8StoresAZeroRowAsZeros) {
+  Expected<KvCache> cache = KvCache::Create(Config(), 4, 4, DType::kI8);
+  ASSERT_TRUE(cache.has_value());
+  ASSERT_TRUE(cache->Extend(1).ok());
+  std::vector<float> zeros(16, 0.0f);
+  cache->Store(1, 0, zeros.data(), zeros.data());
+  for (std::int64_t i = 0; i < 16; ++i) EXPECT_EQ(cache->ValueI8(1, 0).values[i], 0);
+  EXPECT_EQ(cache->ValueI8(1, 0).scales[0], 0.0f);
 }
 
 }  // namespace

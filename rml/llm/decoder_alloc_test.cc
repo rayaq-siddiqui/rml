@@ -58,6 +58,7 @@ constexpr char kDir[] = "rml/llm/testdata/models/";
 struct Case {
   const char* file;
   int threads;  // 0 runs on the calling thread.
+  DType kv_dtype = DType::kF16;
 };
 
 class DecodeAllocationTest : public testing::TestWithParam<Case> {};
@@ -68,7 +69,7 @@ TEST_P(DecodeAllocationTest, DecodingAllocatesNothing) {
   ASSERT_TRUE(model.has_value()) << model.status().message();
   ThreadPool pool(GetParam().threads == 0 ? 1 : GetParam().threads);
   model->set_thread_pool(GetParam().threads == 0 ? nullptr : &pool);
-  Expected<KvCache> cache = model->NewCache(64);
+  Expected<KvCache> cache = model->NewCache(64, GetParam().kv_dtype);
   ASSERT_TRUE(cache.has_value());
   std::vector<float> logits(static_cast<std::size_t>(model->config().vocab_size));
 
@@ -90,13 +91,15 @@ TEST_P(DecodeAllocationTest, DecodingAllocatesNothing) {
 INSTANTIATE_TEST_SUITE_P(Models, DecodeAllocationTest,
                          testing::Values(Case{"llama.gguf", 0}, Case{"llama.gguf", 4},
                                          Case{"llama.q8_0.gguf", 4}, Case{"qwen3.gguf", 4},
-                                         Case{"mixtral.gguf", 4}, Case{"qwen3_moe.gguf", 4}),
+                                         Case{"mixtral.gguf", 4}, Case{"qwen3_moe.gguf", 4},
+                                         Case{"llama.gguf", 4, DType::kI8}),
                          [](const testing::TestParamInfo<Case>& param_info) {
                            std::string name = param_info.param.file;
                            for (char& c : name) {
                              if (c == '.') c = '_';
                            }
-                           return name + "_" + std::to_string(param_info.param.threads);
+                           return name + "_" + std::to_string(param_info.param.threads) + "_" +
+                                  std::string(DTypeName(param_info.param.kv_dtype));
                          });
 
 }  // namespace

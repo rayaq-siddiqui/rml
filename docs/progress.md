@@ -9,7 +9,7 @@ and every module has tests that pass in CI. Memory math: [`docs/models.md`](mode
 
 ## Status
 
-Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete.
+Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4 are complete except real-weight golden tests (Mac); Phase 5's remaining items need the Mac.
 
 ## Phase 1 — Core
 
@@ -70,6 +70,12 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 - [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
+
+- [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE), golden-tested on toy configs
+- [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models
+- [ ] Speculative decoding (draft model, rejection sampling that keeps the target distribution)
+- [ ] Metal backend (macOS only)
+- [ ] Second architecture family beyond Llama/Mistral/Qwen (e.g. Gemma or Phi)
 
 ## Phase 7 — Breadth (CNN, RNN/LSTM, VAE, diffusion toy, RL toy)
 

@@ -123,10 +123,12 @@ output is bit-identical to serial.
 Llama-3-8B layer shape (32 heads, 8 kv heads, 128 dims), one decode step on one x86
 core, `--config=opt`:
 
-| Context | `AttendRef` | `Attend` (f32 KV) | `Attend` (f16 KV) |
-|---|---|---|---|
-| 512 | 3.3 ms | 1.3 ms | 1.6 ms |
-| 4096 | 64 ms | 25 ms | 32 ms |
+| Context | `AttendRef` | `Attend` (f32 KV) | `Attend` (f16 KV) | `Attend` (int8 KV) |
+|---|---|---|---|---|
+| 512 | 3.3 ms | 1.3 ms | 1.6 ms | 1.3 ms |
+| 4096 | 64 ms | 25 ms | 32 ms | 19 ms |
+
+(int8 column measured in a later session: f32 1.8 / 23 ms, f16 1.7 / 25 ms in that run.)
 
 With an f16 cache (`KvCache` takes a dtype; `DecoderLM::NewCache` defaults to f16)
 each key and value row is widened into a `head_dim` stack buffer as it is read, by
@@ -135,6 +137,14 @@ multiply by 2^112, branch-free and bit-exact against `Float16::ToFloat` on all 6
 halves. On SSE2, with no F16C, the conversion costs more than the halved memory
 traffic saves; on Apple Silicon `fcvtl` makes it nearly free, and the cache is half
 the size either way.
+
+An int8 cache (`DType::kI8`) stores each group of up to 32 channels of a head as
+`round(x / s)` with one f32 scale `s = max|x| / 127`, so 1.125 bytes per entry at
+head_dim 128. A row is widened by one multiply per entry into the same stack buffer.
+That conversion is cheaper than f16's on SSE2, and the cache is under half the size of
+f16, so int8 is the fastest of the three at 4096 tokens here. `AttendRef` decodes the
+same entries per element, and the test holds the two within 2e-5. On the toy models,
+logits stay within 5% of an f32 cache's (`DecoderTest.Int8CacheStaysCloseToF32`).
 
 ## Decoder fusions — `rml/llm/kernels.h`
 

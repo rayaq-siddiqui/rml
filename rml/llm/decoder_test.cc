@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <span>
@@ -148,6 +149,35 @@ TEST(DecoderTest, F16CacheStaysCloseToF32) {
   }
   for (std::size_t i = 0; i < size; ++i) {
     EXPECT_NEAR(f16[i], f32[i], 1e-2f + 1e-2f * std::abs(f32[i])) << i;
+  }
+}
+
+// Every position's logits stay within a few percent of an f32 cache's, and
+// the int8 cache's top token is the f32 top token or ties with it within that
+// error (the toy models' random weights leave near-ties).
+TEST(DecoderTest, Int8CacheStaysCloseToF32) {
+  for (const char* name : {"llama", "qwen3", "mixtral"}) {
+    SCOPED_TRACE(name);
+    Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + name + ".gguf");
+    ASSERT_TRUE(model.has_value()) << model.status().message();
+    const std::vector<TokenId> tokens = ReadExpected(name, "f16").tokens;
+    const auto vocab = static_cast<std::ptrdiff_t>(model->config().vocab_size);
+    std::vector<float> f32(tokens.size() * static_cast<std::size_t>(vocab)), i8(f32.size());
+    for (auto [dtype, logits] : {std::pair{DType::kF32, &f32}, std::pair{DType::kI8, &i8}}) {
+      Expected<KvCache> cache = model->NewCache(64, dtype);
+      ASSERT_TRUE(cache.has_value());
+      ASSERT_TRUE(model->Forward(tokens, *cache, *logits, /*all_logits=*/true).ok());
+    }
+    for (std::size_t i = 0; i < f32.size(); ++i) {
+      EXPECT_NEAR(i8[i], f32[i], 5e-2f * (1.0f + std::abs(f32[i]))) << i;
+    }
+    for (std::ptrdiff_t t = 0; t < static_cast<std::ptrdiff_t>(tokens.size()); ++t) {
+      const auto f32_row = f32.begin() + t * vocab;
+      const auto i8_row = i8.begin() + t * vocab;
+      const float best = *std::max_element(f32_row, f32_row + vocab);
+      const float chosen = f32_row[std::max_element(i8_row, i8_row + vocab) - i8_row];
+      EXPECT_NEAR(chosen, best, 0.1f * (1.0f + std::abs(best))) << t;
+    }
   }
 }
 

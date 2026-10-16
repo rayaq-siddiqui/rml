@@ -1,6 +1,7 @@
 #include "rml/llm/kv_cache.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -24,8 +25,8 @@ Expected<KvCache> KvCache::Create(const ModelConfig& config, std::int64_t max_to
   if (max_tokens <= 0 || page_size <= 0) {
     return InvalidArgumentError("kv cache needs a positive size and page size");
   }
-  if (dtype != DType::kF32 && dtype != DType::kF16) {
-    return InvalidArgumentError("kv cache entries must be f32 or f16");
+  if (dtype != DType::kF32 && dtype != DType::kF16 && dtype != DType::kI8) {
+    return InvalidArgumentError("kv cache entries must be f32, f16 or i8");
   }
   KvCache cache;
   cache.num_layers_ = config.num_layers;
@@ -33,14 +34,23 @@ Expected<KvCache> KvCache::Create(const ModelConfig& config, std::int64_t max_to
   cache.page_size_ = page_size;
   cache.dtype_ = dtype;
   cache.num_pages_ = (max_tokens + page_size - 1) / page_size;
-  const auto entries = static_cast<std::size_t>(cache.num_pages_ * cache.num_layers_ * 2 *
-                                                page_size * cache.kv_size_);
-  const std::size_t entry_bytes = DTypeStorageBytes(dtype, 1);
+  if (dtype == DType::kI8) {
+    while (cache.quant_group_ < 32 && config.head_dim % (cache.quant_group_ * 2) == 0) {
+      cache.quant_group_ *= 2;
+    }
+    const std::int64_t value_bytes = (cache.kv_size_ + 3) / 4 * 4;
+    cache.row_bytes_ = cache.num_groups() * static_cast<std::int64_t>(sizeof(float)) + value_bytes;
+  } else {
+    cache.row_bytes_ = static_cast<std::int64_t>(
+        DTypeStorageBytes(dtype, static_cast<std::size_t>(cache.kv_size_)));
+  }
+  const auto rows = static_cast<std::size_t>(cache.num_pages_ * cache.num_layers_ * 2 * page_size);
+  const auto row_bytes = static_cast<std::size_t>(cache.row_bytes_);
   // calloc rather than new[]: large zeroed allocations come straight from
   // mmap, so pages the cache never reaches cost no memory.
-  cache.arena_.reset(static_cast<std::byte*>(std::calloc(entries, entry_bytes)));
+  cache.arena_.reset(static_cast<std::byte*>(std::calloc(rows, row_bytes)));
   if (cache.arena_ == nullptr) {
-    return OutOfRangeError("cannot reserve a kv cache of " + std::to_string(entries * entry_bytes) +
+    return OutOfRangeError("cannot reserve a kv cache of " + std::to_string(rows * row_bytes) +
                            " bytes");
   }
   cache.page_table_.reserve(static_cast<std::size_t>(cache.num_pages_));
@@ -58,11 +68,32 @@ void KvCache::Store(std::int64_t layer, std::int64_t position, const float* key,
     std::copy_n(value, kv_size_, Value(layer, position));
     return;
   }
+  if (dtype_ == DType::kI8) {
+    QuantizeRow(key, Row(layer, position, 0));
+    QuantizeRow(value, Row(layer, position, 1));
+    return;
+  }
   Float16* k = Slot<Float16>(layer, position, 0);
   Float16* v = Slot<Float16>(layer, position, 1);
   for (std::int64_t i = 0; i < kv_size_; ++i) {
     k[i] = Float16::FromFloat(key[i]);
     v[i] = Float16::FromFloat(value[i]);
+  }
+}
+
+void KvCache::QuantizeRow(const float* x, std::byte* row) const {
+  auto* scales = reinterpret_cast<float*>(row);
+  auto* values = reinterpret_cast<std::int8_t*>(row + num_groups() * sizeof(float));
+  for (std::int64_t g = 0; g < num_groups(); ++g) {
+    const float* xg = x + g * quant_group_;
+    float amax = 0.0f;
+    for (std::int64_t i = 0; i < quant_group_; ++i) amax = std::max(amax, std::fabs(xg[i]));
+    const float scale = amax / 127.0f;
+    const float inv = scale != 0.0f ? 1.0f / scale : 0.0f;
+    scales[g] = scale;
+    for (std::int64_t i = 0; i < quant_group_; ++i) {
+      values[g * quant_group_ + i] = static_cast<std::int8_t>(std::lround(xg[i] * inv));
+    }
   }
 }
 

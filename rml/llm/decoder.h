@@ -58,7 +58,7 @@ class DecoderLM {
   void set_thread_pool(ThreadPool* pool) { pool_ = pool; }
 
   // f16 entries by default: half the memory, and logits within about 1e-2
-  // of an f32 cache's.
+  // of an f32 cache's. kI8 takes about half again, at a few percent.
   Expected<KvCache> NewCache(std::int64_t max_tokens, DType dtype = DType::kF16) const;
 
   // Runs `tokens` at positions cache.size() onward, appending their keys and

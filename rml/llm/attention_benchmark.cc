@@ -49,13 +49,13 @@ void BM_DecodeAttention(benchmark::State& state) {
     }
     benchmark::DoNotOptimize(out.data());
   }
-  state.SetBytesProcessed(state.iterations() * context * 2 * cache->kv_size() *
-                          static_cast<std::int64_t>(DTypeStorageBytes(kDType, 1)));
+  state.SetBytesProcessed(state.iterations() * context * 2 * cache->row_bytes());
 }
 
 BENCHMARK(BM_DecodeAttention<true, DType::kF32>)->Name("AttendRef/f32")->Arg(512)->Arg(4096);
 BENCHMARK(BM_DecodeAttention<false, DType::kF32>)->Name("Attend/f32")->Arg(512)->Arg(4096);
 BENCHMARK(BM_DecodeAttention<false, DType::kF16>)->Name("Attend/f16")->Arg(512)->Arg(4096);
+BENCHMARK(BM_DecodeAttention<false, DType::kI8>)->Name("Attend/i8")->Arg(512)->Arg(4096);
 
 }  // namespace
 }  // namespace rml::llm

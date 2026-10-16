@@ -11,9 +11,12 @@
 // front: nothing is allocated while decoding, and the arena's untouched pages
 // are never made resident by the OS.
 //
-// Entries are f32 or f16. f16 halves the cache — the difference between a
-// 32k-token Llama-3-8B context costing 4 GiB or 2 GiB — and costs about three
-// decimal digits of each key and value, which attention averages over.
+// Entries are f32, f16 or int8. f16 halves the cache — the difference between
+// a 32k-token Llama-3-8B context costing 4 GiB or 2 GiB — and costs about
+// three decimal digits of each key and value, which attention averages over.
+// int8 stores each group of quant_group() channels as round(x / s) with one
+// f32 scale s = max|x| / 127 per group, 1.125 bytes per entry for 32-channel
+// groups: 1.1 GiB for that context. Groups never straddle two heads.
 
 #include <cstddef>
 #include <cstdint>
@@ -29,8 +32,14 @@ namespace rml::llm {
 
 class KvCache {
  public:
+  // An int8 row: kv_size values and kv_size / quant_group() scales.
+  struct QuantizedRow {
+    const float* scales;
+    const std::int8_t* values;
+  };
+
   // Room for `max_tokens` positions (rounded up to whole pages) of `dtype`
-  // entries, kF32 or kF16.
+  // entries, kF32, kF16 or kI8.
   static Expected<KvCache> Create(const ModelConfig& config, std::int64_t max_tokens,
                                   std::int64_t page_size = 16, DType dtype = DType::kF32);
 
@@ -40,6 +49,11 @@ class KvCache {
   std::int64_t num_layers() const { return num_layers_; }
   std::int64_t kv_size() const { return kv_size_; }
   DType dtype() const { return dtype_; }
+  // Channels sharing one scale in an int8 cache: the largest power of two
+  // dividing head_dim, at most 32. 1 for other dtypes.
+  std::int64_t quant_group() const { return quant_group_; }
+  // Bytes holding one position's keys (or values) for one layer.
+  std::int64_t row_bytes() const { return row_bytes_; }
   // Pages currently mapped into the page table.
   std::int64_t pages_in_use() const { return static_cast<std::int64_t>(page_table_.size()); }
 
@@ -55,7 +69,7 @@ class KvCache {
   void Store(std::int64_t layer, std::int64_t position, const float* key, const float* value);
 
   // One position's kv_size entries in the cache's own dtype: Key and Value
-  // for kF32, KeyF16 and ValueF16 for kF16.
+  // for kF32, KeyF16 and ValueF16 for kF16, KeyI8 and ValueI8 for kI8.
   float* Key(std::int64_t layer, std::int64_t position) { return Slot<float>(layer, position, 0); }
   float* Value(std::int64_t layer, std::int64_t position) {
     return Slot<float>(layer, position, 1);
@@ -72,6 +86,12 @@ class KvCache {
   const Float16* ValueF16(std::int64_t layer, std::int64_t position) const {
     return const_cast<KvCache*>(this)->Slot<Float16>(layer, position, 1);
   }
+  QuantizedRow KeyI8(std::int64_t layer, std::int64_t position) const {
+    return const_cast<KvCache*>(this)->Quantized(layer, position, 0);
+  }
+  QuantizedRow ValueI8(std::int64_t layer, std::int64_t position) const {
+    return const_cast<KvCache*>(this)->Quantized(layer, position, 1);
+  }
 
  private:
   struct FreeDeleter {
@@ -79,21 +99,35 @@ class KvCache {
   };
 
   KvCache() = default;
-  template <class T>
-  T* Slot(std::int64_t layer, std::int64_t position, std::int64_t which) {
-    RML_DCHECK(DTypeOf<T>::value == dtype_, "kv cache accessed as the wrong dtype");
+  std::byte* Row(std::int64_t layer, std::int64_t position, std::int64_t which) {
     RML_DCHECK(position >= 0 && position < size_, "position not in the cache");
     RML_DCHECK(layer >= 0 && layer < num_layers_, "layer out of range");
     const std::int64_t page = page_table_[static_cast<std::size_t>(position / page_size_)];
-    const std::int64_t offset =
+    const std::int64_t row =
         ((page * num_layers_ + layer) * 2 + which) * page_size_ + position % page_size_;
-    return reinterpret_cast<T*>(arena_.get()) + offset * kv_size_;
+    return arena_.get() + row * row_bytes_;
   }
+  template <class T>
+  T* Slot(std::int64_t layer, std::int64_t position, std::int64_t which) {
+    RML_DCHECK(DTypeOf<T>::value == dtype_, "kv cache accessed as the wrong dtype");
+    return reinterpret_cast<T*>(Row(layer, position, which));
+  }
+  // Scales first, so they stay 4-byte aligned: row_bytes_ is a multiple of 4.
+  QuantizedRow Quantized(std::int64_t layer, std::int64_t position, std::int64_t which) {
+    RML_DCHECK(dtype_ == DType::kI8, "kv cache accessed as the wrong dtype");
+    const std::byte* row = Row(layer, position, which);
+    return {reinterpret_cast<const float*>(row),
+            reinterpret_cast<const std::int8_t*>(row + num_groups() * sizeof(float))};
+  }
+  std::int64_t num_groups() const { return kv_size_ / quant_group_; }
+  void QuantizeRow(const float* x, std::byte* row) const;
 
   std::int64_t num_layers_ = 0;
   std::int64_t kv_size_ = 0;
   std::int64_t page_size_ = 0;
   std::int64_t num_pages_ = 0;
+  std::int64_t row_bytes_ = 0;
+  std::int64_t quant_group_ = 1;
   std::int64_t size_ = 0;
   DType dtype_ = DType::kF32;
   std::unique_ptr<std::byte, FreeDeleter> arena_;
