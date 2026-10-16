@@ -307,3 +307,19 @@ rml_cc_test(
         "//rml/core:status",
     ],
 )
+
+rml_cc_library(
+    name = "chat_template",
+    srcs = ["chat_template.cc"],
+    hdrs = ["chat_template.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:status"],
+)
+
+rml_cc_test(
+    name = "chat_template_test",
+    deps = [
+        ":chat_template",
+        "//rml/core:status",
+    ],
+)
