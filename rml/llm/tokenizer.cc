@@ -150,18 +150,10 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
     t.merges_.emplace(PairKey(*a, *b), Merge{static_cast<float>(i), *merged});
   }
 
+  // A byte-level vocabulary may leave out byte symbols its training data never
+  // used (SmolLM2 has no control bytes); like Hugging Face, those bytes encode
+  // to the unknown token if there is one and are dropped otherwise.
   t.byte_tokens_.assign(256, -1);
-  if (s.kind == TokenizerKind::kByteLevelBpe) {
-    for (int b = 0; b < 256; ++b) {
-      const std::optional<TokenId> id =
-          t.FindToken(EncodeUtf8(ByteToUnicode(static_cast<std::uint8_t>(b))));
-      if (!id) {
-        return InvalidArgumentError("byte-level vocabulary has no token for byte " +
-                                    std::to_string(b));
-      }
-      t.byte_tokens_[static_cast<std::size_t>(b)] = *id;
-    }
-  }
 
   t.token_bytes_.resize(n);
   for (std::size_t i = 0; i < n; ++i) {
@@ -414,7 +406,7 @@ void Tokenizer::EncodeWord(std::string_view spelled, std::span<const std::uint32
 }
 
 void Tokenizer::AppendPiece(std::string_view piece, std::vector<TokenId>& out) const {
-  if (spec_.byte_fallback) {
+  if (spec_.kind == TokenizerKind::kSentencePieceBpe && spec_.byte_fallback) {
     for (char c : piece) {
       const TokenId id = byte_tokens_[static_cast<std::uint8_t>(c)];
       if (id >= 0) {

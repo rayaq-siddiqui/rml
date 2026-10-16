@@ -110,12 +110,21 @@ TEST(TokenizerTest, ByteLevelMergesAndSpecials) {
   EXPECT_EQ(tokenizer->Decode(with_end, /*skip_special=*/true), "ab");
 }
 
+TEST(TokenizerTest, ByteLevelDropsBytesOutsideTheVocabulary) {
+  TokenizerSpec spec = TinyByteLevelSpec();
+  spec.tokens[0] = "unused";
+  Expected<Tokenizer> dropping = Tokenizer::Create(spec);
+  ASSERT_TRUE(dropping.has_value()) << dropping.status().message();
+  EXPECT_EQ(dropping->Encode(std::string("a\0b", 3)), (std::vector<TokenId>{'a', 'b'}));
+
+  spec.unk_id = 1;
+  Expected<Tokenizer> unknown = Tokenizer::Create(spec);
+  ASSERT_TRUE(unknown.has_value()) << unknown.status().message();
+  EXPECT_EQ(unknown->Encode(std::string("a\0b", 3)), (std::vector<TokenId>{'a', 1, 'b'}));
+}
+
 TEST(TokenizerTest, RejectsBadSpecs) {
   EXPECT_EQ(Tokenizer::Create(TokenizerSpec{}).status().code(), StatusCode::kInvalidArgument);
-
-  TokenizerSpec missing_byte = TinyByteLevelSpec();
-  missing_byte.tokens[0] = "unused";
-  EXPECT_EQ(Tokenizer::Create(missing_byte).status().code(), StatusCode::kInvalidArgument);
 
   TokenizerSpec bad_merge = TinyByteLevelSpec();
   bad_merge.merges.push_back({"x", "y"});
