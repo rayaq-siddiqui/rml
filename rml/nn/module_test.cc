@@ -65,6 +65,31 @@ TEST(ModuleTest, ParametersShareStateWithTheModule) {
   EXPECT_EQ(mlp.NamedParameters()[0].second.value().data<float>()[0], 7);
 }
 
+TEST(CopyParametersTest, CopiesValuesNotStorage) {
+  random::Generator gen_a(1);
+  random::Generator gen_b(2);
+  Mlp a(gen_a);
+  Mlp b(gen_b);
+  a.NamedBuffers()[0].second.data<float>()[0] = 3;
+  const Variable x(Tensor::Full(Shape{5, 3}, 0.5f));
+  CopyParameters(a, b);
+  const Tensor ya = a(x).value();
+  const Tensor yb = b(x).value();
+  for (std::int64_t i = 0; i < ya.numel(); ++i) {
+    EXPECT_EQ(ya.data<float>()[i], yb.data<float>()[i]);
+  }
+  EXPECT_EQ(b.NamedBuffers()[0].second.data<float>()[0], 3);
+  b.Parameters()[0].value().data<float>()[0] = 9;
+  EXPECT_EQ(a.Parameters()[0].value().data<float>()[0], 1);
+}
+
+TEST(CopyParametersDeathTest, MismatchedModules) {
+  random::Generator gen(0);
+  Mlp mlp(gen);
+  Linear linear(3, 4, gen);
+  EXPECT_DEATH(CopyParameters(mlp, linear), "parameter counts differ");
+}
+
 TEST(ModuleTest, TrainAndEvalPropagateToChildren) {
   random::Generator gen(0);
   Sequential seq;

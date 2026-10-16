@@ -71,6 +71,10 @@ class Module {
   bool training_ = true;
 };
 
+// Copies every parameter and buffer of `from` into `to`, which must have the
+// same names and shapes: how a pretrained model's weights seed a new copy.
+void CopyParameters(const Module& from, Module& to);
+
 // A module mapping one input to one output, the shape Sequential composes.
 class UnaryModule : public Module {
  public:

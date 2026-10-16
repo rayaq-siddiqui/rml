@@ -1,5 +1,6 @@
 #include "rml/nn/module.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -69,6 +70,25 @@ void Module::CollectBuffers(const std::string& prefix,
                             std::vector<std::pair<std::string, Tensor>>& out) const {
   for (const auto& [name, buffer] : buffers_) out.emplace_back(prefix + name, buffer);
   for (const auto& [name, child] : children_) child->CollectBuffers(prefix + name + ".", out);
+}
+
+void CopyParameters(const Module& from, Module& to) {
+  const auto source = from.NamedParameters();
+  const auto destination = to.NamedParameters();
+  RML_CHECK(source.size() == destination.size(), "CopyParameters: parameter counts differ");
+  for (std::size_t i = 0; i < source.size(); ++i) {
+    RML_CHECK(source[i].first == destination[i].first, "CopyParameters: parameter names differ");
+    destination[i].second.value().CopyFrom(source[i].second.value());
+  }
+  const auto source_buffers = from.NamedBuffers();
+  const auto destination_buffers = to.NamedBuffers();
+  RML_CHECK(source_buffers.size() == destination_buffers.size(),
+            "CopyParameters: buffer counts differ");
+  for (std::size_t i = 0; i < source_buffers.size(); ++i) {
+    RML_CHECK(source_buffers[i].first == destination_buffers[i].first,
+              "CopyParameters: buffer names differ");
+    destination_buffers[i].second.CopyFrom(source_buffers[i].second);
+  }
 }
 
 Sequential::Sequential(std::vector<std::shared_ptr<UnaryModule>> layers) {
