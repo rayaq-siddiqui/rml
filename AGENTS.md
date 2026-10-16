@@ -19,15 +19,21 @@ is next. Read it at the start of every session and update it before you finish.
 
 ## Architecture
 
+Abseil-style layout: one directory per module under `rml/`, with each header, its
+source, its test and its benchmark side by side.
+
 ```
-include/rml/<module>/   Public headers
-src/<module>/           Implementations
-tests/<module>/         GoogleTest unit tests, one file per header
-bench/                  Google Benchmark programs
-examples/               Small runnable programs (training demos, rml-chat)
-tools/                  Offline Python only: fixture generation, model download
-docs/                   architecture.md, models.md (memory math), kernels.md
-models/                 Downloaded weights — gitignored, never committed
+rml/<module>/foo.h            Public header
+rml/<module>/foo.cc           Implementation
+rml/<module>/foo_test.cc      GoogleTest unit test
+rml/<module>/foo_benchmark.cc Google Benchmark program
+rml/<module>/testdata/        Small committed fixtures
+rml/<module>/BUILD.bazel      One cc_library per header/source pair
+rml/copts/                    Shared warning flags and the rml_cc_* build macros
+examples/                     Small runnable programs (training demos, rml-chat)
+tools/                        Offline Python only: fixture generation, model download
+docs/                         architecture.md, models.md (memory math), kernels.md
+models/                       Downloaded weights — gitignored, never committed
 ```
 
 Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`,
@@ -36,32 +42,79 @@ Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`
 
 Hard rules:
 
-- C++20, CMake >= 3.24, Ninja. Apple Clang is the target; the code must also build with
-  Clang/GCC on Linux x86_64 (NEON and Accelerate code sits behind feature checks).
+- C++20, built with Bazel (bzlmod; version pinned in `.bazelversion`, run through
+  bazelisk). Do not add CMake. Apple Clang is the target; the code must also build with
+  Clang and GCC on Linux x86_64 (NEON and Accelerate code sits behind feature checks).
 - No ML dependencies: no libtorch, ggml, ONNX Runtime, Eigen, or BLAS in the core.
   Allowed: the standard library, Accelerate (optional benchmark-only GEMM backend),
-  Metal (Phase 6), GoogleTest, Google Benchmark, nlohmann/json — all fetched by CMake.
+  Metal (Phase 6), GoogleTest, Google Benchmark, nlohmann/json, all from the Bazel
+  Central Registry as `bazel_dep`s in `MODULE.bazel`. Test-only deps are
+  `dev_dependency = True`.
+- Every dependency must have a permissive license compatible with Apache-2.0 (Apache,
+  MIT, BSD). No GPL/LGPL/AGPL or unlicensed code. Record each new dependency and its
+  license in the README's dependency table in the same commit.
 - Python lives only in `tools/`. The library and its tests never need Python.
 - Every optimized kernel has a scalar reference and a test comparing the two (exact for
   integer ops, stated tolerance for floating point).
 - No exceptions on hot paths and no allocation in the per-token decode loop. Errors
-  cross API boundaries as `rml::Status` / `rml::Expected<T>`.
+  cross API boundaries as `rml::Status` / `rml::Expected<T>`; programmer errors use
+  `RML_CHECK` / `RML_DCHECK`.
 - Weights load by `mmap`, never by reading whole files into the heap.
 
 ## Local development
 
 ```sh
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-
-cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRML_SANITIZE=ON  # add -DCMAKE_CXX_COMPILER=g++ in the cloud container: its clang has no sanitizer runtime
-cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
+bazel test //...                  # fastbuild, all tests
+bazel test --config=opt //...     # optimized
+bazel test --config=asan //...    # also: ubsan, tsan
+bazel test //rml/core:dtype_test  # one test
+clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 
-Cloud sessions run on Linux x86_64 with no network access to Hugging Face, so the NEON,
-Accelerate and Metal paths and the large-model tests are verified in CI (`macos-14`) or
-locally on the Mac. Say so in `PROGRESS.md` when a change could not be run here.
+Cloud sessions run on Linux x86_64 and cannot reach Hugging Face, `bcr.bazel.build` or
+`releases.bazel.build`. `.bazeliskrc` downloads Bazel from GitHub releases, and a
+gitignored `user.bazelrc` containing `common --config=cloud` switches to a GitHub mirror
+of the registry (`MODULE.bazel.lock` is gitignored because the mirror changes it). The
+container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
+does. NEON, Accelerate and Metal paths and the large-model tests are verified in CI
+(`macos-14`) or locally on the Mac. Say so in `PROGRESS.md` when a change could not be
+run here.
+
+## Code style
+
+Follow the Google C++ Style Guide (as Abseil does); `.clang-format` and `.clang-tidy`
+encode it.
+
+- Files are `.h` and `.cc` — never `.hpp` or `.cpp`. Tests are `foo_test.cc`,
+  benchmarks `foo_benchmark.cc`, next to `foo.cc`.
+- Header guards, not `#pragma once`: `#ifndef RML_CORE_DTYPE_H_` from the full path.
+- Include by full path from the repo root (`"rml/core/dtype.h"`) in this order, blank
+  line between groups: the related header, C system, C++ standard library, third-party
+  (`"gtest/gtest.h"`), then rml headers.
+- Names: `PascalCase` types and functions, `snake_case` variables and parameters,
+  trailing `_` on private members, `kPascalCase` constants and enumerators, `RML_`
+  prefixed macros. STL-like accessors (`size()`, `data()`, `ok()`) stay lower case.
+- Namespaces: core types live directly in `rml::`; domain modules get one level
+  (`rml::nn`, `rml::optim`, `rml::llm`). Implementation details go in `internal`.
+- Bazel: `BUILD.bazel` (not `BUILD`), `package(default_visibility =
+  ["//visibility:private"])` with explicit `visibility` on public targets, the
+  `layering_check` and `parse_headers` features on, and every target declared through
+  the `rml_cc_library` / `rml_cc_binary` / `rml_cc_test` macros from
+  `//rml/copts:rml.bzl` so the warning flags (`-Werror`) apply.
+
+## Testing
+
+- GoogleTest (with gMock when a fake is needed) is the unit-test framework; Google
+  Benchmark is the benchmark framework. Both are Google projects that share Abseil's
+  conventions and work natively with Bazel. Do not add Catch2 or doctest.
+- `rml_cc_test(name = "foo_test", deps = [...])` links `gtest_main`; tests live in
+  `namespace rml { namespace { ... } }`.
+- Prefer `EXPECT_*` so one run reports every failure; use `ASSERT_*` only when the rest
+  of the test cannot run. Use `EXPECT_FLOAT_EQ` / `EXPECT_NEAR` with a stated tolerance
+  for floating point, death tests (`EXPECT_DEATH`) for `RML_CHECK`, and `TEST_P` for
+  sweeps over shapes and dtypes.
+- Exhaustive or randomized tests use a fixed seed so failures reproduce.
+- Run `--config=asan` and `--config=ubsan` before pushing anything that touches memory.
 
 ## Conventions
 
@@ -73,8 +126,10 @@ locally on the Mac. Say so in `PROGRESS.md` when a change could not be run here.
   unit-testable in isolation.
 - New behaviour ships with a test in the same commit. Every differentiable op gets a
   numerical gradient check.
-- Golden fixtures (`tests/fixtures/`) are generated by `tools/` scripts and committed
-  only when small; large fixtures are generated locally.
+- Golden fixtures (`rml/<module>/testdata/`) are generated by `tools/` scripts and
+  committed only when small; large fixtures are generated locally.
+- The project is Apache-2.0 (`LICENSE`). Do not copy code from projects with
+  incompatible licenses; reimplement from papers and specs.
 - Keep this file current: when a change adds a directory, command, or convention, update
   the relevant section above in the same commit.
 

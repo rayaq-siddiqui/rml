@@ -13,10 +13,11 @@ Current phase: **1 — Core**.
 
 ## Phase 1 — Core
 
-- [ ] CMake skeleton (C++20, Ninja, GoogleTest via FetchContent, sanitizer option, warnings as errors)
-- [ ] CI: GitHub Actions `macos-14`, Release + Debug ASan/UBSan, plus `ubuntu-latest` for portability
-- [ ] `Status` / `Expected<T>` error types
-- [ ] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
+- [x] Bazel skeleton (bzlmod, C++20, GoogleTest, `rml_cc_*` macros with `-Werror`, opt/asan/ubsan/tsan configs)
+- [x] CI: GitHub Actions `macos-14` opt/asan/ubsan, `ubuntu-24.04` gcc/clang opt + gcc asan, clang-format check
+- [x] `Status` / `Expected<T>` error types, `RML_CHECK`
+- [x] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
+- [x] Apache-2.0 LICENSE; dependency licenses audited
 - [ ] 64-byte aligned allocator, bump arena with reset/markers, allocation counter (debug)
 - [ ] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
 - [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
@@ -112,8 +113,14 @@ marked "—" are prose-only on the site or belong to a later phase.
 - Development sessions run in a Linux x86_64 container with no Hugging Face access. NEON,
   Accelerate and Metal code and every model-weight test are verified in CI on `macos-14`
   or locally on the Mac, not in the session that writes them.
+- Build system is Bazel, not CMake (owner's request): clearer, hermetic, standard for
+  Google-style C++. Layout follows Abseil (`rml/<module>/` with tests beside sources)
+  instead of `include/` + `src/` + `tests/`, and files use `.h` / `.cc`.
+- `MODULE.bazel.lock` is not committed: cloud sessions resolve modules through a GitHub
+  mirror of the Bazel Central Registry, which would rewrite the lockfile.
 
 ## Next steps
 
-1. CMake skeleton and CI.
-2. Core types, then tensors, ops, thread pool, reference GEMM.
+1. Confirm the Bazel CI matrix is green on `macos-14`.
+2. Aligned allocator, arena and allocation counter; then Shape/Strides/Tensor, ops,
+   thread pool, reference GEMM.
