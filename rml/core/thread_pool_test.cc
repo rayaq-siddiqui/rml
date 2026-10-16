@@ -30,6 +30,11 @@
 std::atomic<std::int64_t> g_heap_allocations{0};
 
 #if RML_COUNT_ALLOCATIONS
+// GCC flags free() on memory from operator new once inlined, not knowing that
+// operator new is the malloc wrapper just above.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
 void* operator new(std::size_t size) {
   g_heap_allocations.fetch_add(1, std::memory_order_relaxed);
   if (void* p = std::malloc(size == 0 ? 1 : size)) return p;

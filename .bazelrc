@@ -8,6 +8,7 @@ test --test_output=errors
 
 # Optimized build for benchmarks and inference.
 build:opt -c opt
+build:opt --copt=-O3
 
 # Sanitizers. Use gcc or a clang that ships its sanitizer runtimes.
 build:asan -c dbg
