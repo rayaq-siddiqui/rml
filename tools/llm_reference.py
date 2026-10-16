@@ -15,6 +15,16 @@ def is_gemma(cfg):
     return cfg["model_type"] == "gemma3_text"
 
 
+def layer_type(cfg, layer, gemma):
+    # Older Gemma 3 configs give a period instead of a list: every
+    # sliding_window_pattern-th layer is global.
+    if "layer_types" in cfg:
+        return cfg["layer_types"][layer]
+    if gemma and (layer + 1) % cfg.get("sliding_window_pattern", 6) == 0:
+        return "full_attention"
+    return "sliding_attention"
+
+
 def inv_freq_and_scale(cfg, head_dim, local=False):
     base = cfg["rope_local_base_freq"] if local else cfg["rope_theta"]
     inv_freq = 1.0 / base ** (np.arange(0, head_dim, 2, dtype=np.float64) / head_dim)
@@ -102,7 +112,7 @@ def forward(cfg, w, tokens, dtype=np.float64):
         x = x * math.sqrt(cfg["hidden_size"])
     for layer in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{layer}."
-        sliding = cfg.get("layer_types", ["sliding_attention"] * (layer + 1))[layer] == "sliding_attention"
+        sliding = layer_type(cfg, layer, gemma) == "sliding_attention"
         mask = sliding_mask if sliding else causal
         cos, sin = rope_tables(local=gemma and sliding)
         h = rms_norm(x, w[p + "input_layernorm.weight"], eps)
@@ -170,5 +180,6 @@ def forward(cfg, w, tokens, dtype=np.float64):
             x = x + out
 
     x = rms_norm(x, w["model.norm.weight"], eps)
-    head = w["model.embed_tokens.weight" if cfg["tie_word_embeddings"] else "lm_head.weight"]
+    tied = cfg.get("tie_word_embeddings", gemma)
+    head = w["model.embed_tokens.weight" if tied else "lm_head.weight"]
     return x @ head.T
