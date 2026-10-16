@@ -12,7 +12,7 @@ A machine learning library written from scratch in C++20, with two goals:
 There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
 model runtime are all here.
 
-> **Status:** early. Phases 1–2 (core, autograd, nn, optim, data) are done; see [docs/progress.md](docs/progress.md).
+> **Status:** early. Phases 1–3 (core, autograd, nn, optim, data, linalg, metrics, classical ML) are done; see [docs/progress.md](docs/progress.md).
 
 ## Build
 

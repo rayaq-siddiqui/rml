@@ -9,7 +9,7 @@ and every module has tests that pass in CI. Memory math: [`docs/models.md`](mode
 
 ## Status
 
-Current phase: **3 — Classical ML + metrics + linalg**. Phases 1–2 are complete.
+Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete.
 
 ## Phase 1 — Core
 
@@ -42,8 +42,8 @@ Current phase: **3 — Classical ML + metrics + linalg**. Phases 1–2 are compl
 
 - [x] `linalg/`: LU, QR (Householder), Cholesky, symmetric eigensolver, SVD, norms, condition number, rank, pseudo-inverse
 - [x] `metrics/`: confusion matrix, precision/recall/F1, MCC, ROC-AUC, PR-AUC / average precision, log loss, Brier, R², ECE + reliability diagram
-- [ ] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes
-- [ ] `tools/make_sklearn_fixtures.py` + fixture tests
+- [x] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes
+- [x] `tools/make_sklearn_fixtures.py` + fixture tests
 
 ## Phase 4 — LLM inference, correct first
 
@@ -126,5 +126,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Phase 3: classical models (linear/ridge, logistic, k-NN, k-means++, PCA, CART, random forest, GBDT, naive Bayes).
-2. sklearn fixtures.
+1. Phase 4: GGUF reader (mmap, metadata, tensor table) and sharded safetensors.
+2. Byte-level BPE and SentencePiece tokenizers with golden id tests.
+3. `DecoderLM` from a config, checked against a toy-config fixture.
