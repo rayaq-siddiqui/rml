@@ -43,6 +43,13 @@ about 94% with a quarter of the parameters; the MLP stays under 40%):
 bazel run --config=opt //examples/cnn
 ```
 
+Train a vanilla RNN and an LSTM on the 50-step adding problem (the LSTM learns it; the RNN
+stays at the error of predicting the mean):
+
+```sh
+bazel run --config=opt //examples/rnn
+```
+
 Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
 
 ```sh
