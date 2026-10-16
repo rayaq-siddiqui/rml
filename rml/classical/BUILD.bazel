@@ -49,3 +49,31 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "logistic_regression",
+    srcs = ["logistic_regression.cc"],
+    hdrs = ["logistic_regression.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:cholesky",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "logistic_regression_test",
+    deps = [
+        ":logistic_regression",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
