@@ -56,7 +56,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] `rml-chat` CLI
 - [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe, gemma3, olmoe; safetensors and GGUF, Q8_0)
 - [x] Golden tests on real weights: `real_model_test` checks a downloaded checkpoint against `rml/llm/testdata/goldens/<model>.json` (from `tools/make_real_model_goldens.py`): tokenizer ids against HF `tokenizers` on assorted texts, the chat prompt, the top-8 logits at every prompt position against the numpy reference (worst error 1.4e-4 on SmolLM2-135M-Instruct) and an 8-token greedy continuation. It skips when `RML_MODELS_DIR` has no copy of the model
-- [ ] Real-weight goldens for Llama 3.1 8B (Q8_0 / Q4) and OLMoE (done: TinyLlama-1.1B-Chat 1.1e-4, Qwen3-0.6B 1.1e-4 and Gemma 3 1B 1.7e-4 worst logit error in f32, run in the container — CI downloads only SmolLM2)
+- [ ] Real-weight goldens for Llama 3.1 8B (Q8_0 / Q4) (done: TinyLlama-1.1B-Chat 1.1e-4, Qwen3-0.6B 1.1e-4, Gemma 3 1B 1.7e-4 and OLMoE-1B-7B-Instruct 1.3e-4 worst logit error in f32, run in the container — CI downloads only SmolLM2)
 
 ## Phase 5 — Fast on CPU
 
@@ -169,6 +169,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 1. On the Mac: NEON kernels and benchmarks against llama.cpp, the Metal backend, Llama 3.1
    8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
-2. OLMoE-1B-7B and Qwen1.5-MoE real-weight goldens (MoE routing on real checkpoints).
+2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
 3. Concept pages still marked "Phase 7 examples" in the coverage table: diffusion-unet,
    and the remaining retrieval and specialized pages, each as a small tested example.
