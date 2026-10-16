@@ -56,3 +56,16 @@ rml_cc_test(
     name = "allocator_test",
     deps = [":allocator"],
 )
+
+rml_cc_library(
+    name = "shape",
+    srcs = ["shape.cc"],
+    hdrs = ["shape.h"],
+    visibility = ["//visibility:public"],
+    deps = [":check"],
+)
+
+rml_cc_test(
+    name = "shape_test",
+    deps = [":shape"],
+)
