@@ -1,5 +1,7 @@
 #include "rml/llm/config.h"
 
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -11,14 +13,18 @@
 #include "rml/core/status.h"
 #include "rml/io/gguf.h"
 #include "rml/io/mapped_file.h"
+#include "rml/llm/kernels.h"
 
 namespace rml::llm {
 namespace {
 
 using Json = nlohmann::json;
 
-constexpr std::string_view kSupported[] = {"llama", "mistral", "mixtral",
-                                           "qwen2", "qwen3",   "qwen3_moe"};
+constexpr std::string_view kSupported[] = {"llama", "mistral",   "mixtral",    "qwen2",
+                                           "qwen3", "qwen3_moe", "gemma3_text"};
+
+constexpr std::int64_t kGemmaSlidingPattern = 6;
+constexpr float kGemmaLocalRopeTheta = 10000.0f;
 
 bool IsSupported(std::string_view architecture) {
   for (std::string_view name : kSupported) {
@@ -106,6 +112,55 @@ Status ParseRope(const Json& rope, ModelConfig& config) {
   return OkStatus();
 }
 
+// Gemma 3: sandwich norms, scaled embeddings and an attention scale of its
+// own, with every `sliding_window_pattern`-th layer global and the rest
+// sliding with a separate RoPE base.
+Status ParseGemma(const Json& root, ModelConfig& config) {
+  if (Has(root, "final_logit_softcapping") || Has(root, "attn_logit_softcapping")) {
+    return UnsupportedError("config.json: unsupported logit soft-capping");
+  }
+  config.sandwich_norms = true;
+  config.embedding_scale = std::sqrt(static_cast<float>(config.hidden_size));
+  RML_ASSIGN_OR_RETURN(const float query_scalar,
+                       FloatOr(root, "query_pre_attn_scalar", static_cast<float>(config.head_dim)));
+  if (!(query_scalar > 0.0f)) {
+    return Malformed("query_pre_attn_scalar must be positive");
+  }
+  config.attention_scale = 1.0f / std::sqrt(query_scalar);
+  RML_ASSIGN_OR_RETURN(config.rope_local_theta,
+                       FloatOr(root, "rope_local_base_freq", kGemmaLocalRopeTheta));
+  if (Has(root, "rope_parameters") && Has(root["rope_parameters"], "sliding_attention")) {
+    RML_ASSIGN_OR_RETURN(config.rope_local_theta,
+                         FloatOr(root["rope_parameters"]["sliding_attention"], "rope_theta",
+                                 *config.rope_local_theta));
+  }
+
+  config.sliding_layers.resize(static_cast<std::size_t>(config.num_layers));
+  if (Has(root, "layer_types")) {
+    const Json& types = root["layer_types"];
+    if (!types.is_array() || static_cast<std::int64_t>(types.size()) != config.num_layers) {
+      return Malformed("layer_types needs one entry per layer");
+    }
+    for (std::size_t l = 0; l < types.size(); ++l) {
+      const std::string type = types[l].is_string() ? types[l].get<std::string>() : "";
+      if (type != "sliding_attention" && type != "full_attention") {
+        return Malformed("unknown layer type \"" + type + "\"");
+      }
+      config.sliding_layers[l] = type == "sliding_attention";
+    }
+  } else {
+    RML_ASSIGN_OR_RETURN(const std::int64_t pattern,
+                         IntOr(root, "sliding_window_pattern", kGemmaSlidingPattern));
+    if (pattern <= 0) {
+      return Malformed("sliding_window_pattern must be positive");
+    }
+    for (std::int64_t l = 0; l < config.num_layers; ++l) {
+      config.sliding_layers[static_cast<std::size_t>(l)] = (l + 1) % pattern != 0;
+    }
+  }
+  return OkStatus();
+}
+
 Status ParseEos(const Json& root, ModelConfig& config) {
   if (!Has(root, "eos_token_id")) {
     return OkStatus();
@@ -146,6 +201,53 @@ Status ParseMoe(const Json& root, ModelConfig& config) {
   return OkStatus();
 }
 
+// llama.cpp's Gemma 3 keys. Older files carry neither an attention scale
+// nor a sliding pattern, so the defaults follow llama.cpp: the 27B model
+// (62 blocks) scales by its hidden width per head, the rest by head_dim.
+Status ReadGgufGemma(const io::GgufReader& gguf, ModelConfig& config) {
+  config.activation = GluActivation::kGeluTanh;
+  config.sandwich_norms = true;
+  config.embedding_scale = std::sqrt(static_cast<float>(config.hidden_size));
+  if (gguf.Contains("gemma3.attention.scale")) {
+    RML_ASSIGN_OR_RETURN(const double scale, gguf.GetFloat("gemma3.attention.scale"));
+    config.attention_scale = static_cast<float>(scale);
+  } else {
+    const std::int64_t width =
+        config.num_layers == 62 ? config.hidden_size / config.num_heads : config.head_dim;
+    config.attention_scale = 1.0f / std::sqrt(static_cast<float>(width));
+  }
+  config.rope_local_theta = kGemmaLocalRopeTheta;
+  if (gguf.Contains("gemma3.rope.freq_base_swa")) {
+    RML_ASSIGN_OR_RETURN(const double theta, gguf.GetFloat("gemma3.rope.freq_base_swa"));
+    config.rope_local_theta = static_cast<float>(theta);
+  }
+
+  const auto layers = static_cast<std::size_t>(config.num_layers);
+  config.sliding_layers.assign(layers, false);
+  const std::string pattern_key = "gemma3.attention.sliding_window_pattern";
+  std::int64_t pattern = kGemmaSlidingPattern;
+  if (gguf.Contains(pattern_key)) {
+    // Either a period or, in newer files, one flag per layer.
+    if (Expected<std::vector<std::int64_t>> flags = gguf.GetInts(pattern_key); flags.has_value()) {
+      if (flags->size() != layers) {
+        return InvalidArgumentError("gguf: " + pattern_key + " needs one flag per layer");
+      }
+      for (std::size_t l = 0; l < layers; ++l) {
+        config.sliding_layers[l] = (*flags)[l] != 0;
+      }
+      return OkStatus();
+    }
+    RML_ASSIGN_OR_RETURN(pattern, gguf.GetInt(pattern_key));
+    if (pattern <= 0) {
+      return InvalidArgumentError("gguf: " + pattern_key + " must be positive");
+    }
+  }
+  for (std::size_t l = 0; l < layers; ++l) {
+    config.sliding_layers[l] = (static_cast<std::int64_t>(l) + 1) % pattern != 0;
+  }
+  return OkStatus();
+}
+
 }  // namespace
 
 Status ValidateConfig(const ModelConfig& c) {
@@ -167,6 +269,15 @@ Status ValidateConfig(const ModelConfig& c) {
   if (c.sliding_window && *c.sliding_window <= 0) {
     return InvalidArgumentError("model config: sliding_window must be positive");
   }
+  if (!c.sliding_layers.empty() &&
+      static_cast<std::int64_t>(c.sliding_layers.size()) != c.num_layers) {
+    return InvalidArgumentError("model config: sliding_layers needs one flag per layer");
+  }
+  if (!(c.embedding_scale > 0.0f) || (c.attention_scale && !(*c.attention_scale > 0.0f)) ||
+      (c.rope_local_theta && !(*c.rope_local_theta > 0.0f))) {
+    return InvalidArgumentError(
+        "model config: embedding_scale, attention_scale and rope_local_theta must be > 0");
+  }
   if (c.num_experts < 0 || (c.num_experts > 0 && (c.num_experts_per_token <= 0 ||
                                                   c.num_experts_per_token > c.num_experts))) {
     return InvalidArgumentError("model config: experts per token must be in [1, num_experts]");
@@ -184,8 +295,13 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
   if (!IsSupported(config.architecture)) {
     return UnsupportedError("config.json: unsupported model_type \"" + config.architecture + "\"");
   }
-  const std::string activation = StringOr(root, "hidden_act", "silu");
-  if (activation != "silu") {
+  const std::string activation =
+      StringOr(root, "hidden_activation", StringOr(root, "hidden_act", "silu"));
+  if (activation == "silu") {
+    config.activation = GluActivation::kSilu;
+  } else if (activation == "gelu_pytorch_tanh") {
+    config.activation = GluActivation::kGeluTanh;
+  } else {
     return UnsupportedError("config.json: unsupported hidden_act " + activation);
   }
   if (BoolOr(root, "mlp_bias", false)) {
@@ -206,13 +322,17 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
   RML_ASSIGN_OR_RETURN(config.rms_norm_eps, FloatOr(root, "rms_norm_eps", 1e-6f));
   RML_ASSIGN_OR_RETURN(config.rope_theta, FloatOr(root, "rope_theta", 10000.0f));
   if (Has(root, "rope_parameters")) {
-    RML_RETURN_IF_ERROR(ParseRope(root["rope_parameters"], config));
+    const Json& rope = root["rope_parameters"];
+    // Per-layer-type parameters: the global layers' set is the main one.
+    RML_RETURN_IF_ERROR(
+        ParseRope(Has(rope, "full_attention") ? rope["full_attention"] : rope, config));
   } else if (Has(root, "rope_scaling")) {
     RML_RETURN_IF_ERROR(ParseRope(root["rope_scaling"], config));
   }
-  config.tie_word_embeddings = BoolOr(root, "tie_word_embeddings", false);
+  const bool gemma = config.architecture == "gemma3_text";
+  config.tie_word_embeddings = BoolOr(root, "tie_word_embeddings", gemma);
   config.attention_bias = config.architecture == "qwen2" || BoolOr(root, "attention_bias", false);
-  config.qk_norm = config.architecture == "qwen3" || config.architecture == "qwen3_moe";
+  config.qk_norm = config.architecture == "qwen3" || config.architecture == "qwen3_moe" || gemma;
 
   const bool qwen = config.architecture.starts_with("qwen");
   if (qwen && BoolOr(root, "use_sliding_window", false)) {
@@ -222,6 +342,9 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
     RML_ASSIGN_OR_RETURN(config.sliding_window, RequiredInt(root, "sliding_window"));
   }
   RML_RETURN_IF_ERROR(ParseMoe(root, config));
+  if (gemma) {
+    RML_RETURN_IF_ERROR(ParseGemma(root, config));
+  }
   if (Has(root, "bos_token_id")) {
     RML_ASSIGN_OR_RETURN(config.bos_token_id, RequiredInt(root, "bos_token_id"));
   }
@@ -259,6 +382,8 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
     config.architecture = arch;
   } else if (arch == "qwen3moe") {
     config.architecture = "qwen3_moe";
+  } else if (arch == "gemma3") {
+    config.architecture = "gemma3_text";
   } else {
     return UnsupportedError("gguf: unsupported architecture \"" + arch + "\"");
   }
@@ -314,6 +439,9 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
   if (gguf.Contains(key("attention.sliding_window"))) {
     RML_ASSIGN_OR_RETURN(config.sliding_window, gguf.GetInt(key("attention.sliding_window")));
   }
+  if (arch == "gemma3") {
+    RML_RETURN_IF_ERROR(ReadGgufGemma(gguf, config));
+  }
   config.tie_word_embeddings = !has_tensor("output.weight");
   config.attention_bias = has_tensor("blk.0.attn_q.bias");
   config.qk_norm = has_tensor("blk.0.attn_q_norm.weight");
@@ -345,7 +473,7 @@ std::int64_t ParameterCount(const ModelConfig& c) {
   const std::int64_t expert = 3 * c.hidden_size * c.intermediate_size;
   const std::int64_t ffn =
       c.is_moe() ? c.num_experts * expert + c.hidden_size * c.num_experts : expert;
-  const std::int64_t layer = attention + ffn + 2 * c.hidden_size;
+  const std::int64_t layer = attention + ffn + (c.sandwich_norms ? 4 : 2) * c.hidden_size;
   const std::int64_t embedding = c.vocab_size * c.hidden_size;
   return c.num_layers * layer + c.hidden_size + embedding * (c.tie_word_embeddings ? 1 : 2);
 }

@@ -137,6 +137,7 @@ rml_cc_library(
     hdrs = ["config.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":kernels",
         "//rml/core:status",
         "//rml/io:gguf",
         "//rml/io:mapped_file",
@@ -149,6 +150,7 @@ rml_cc_test(
     data = glob(["testdata/*.config.json"]),
     deps = [
         ":config",
+        ":kernels",
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/io:gguf",

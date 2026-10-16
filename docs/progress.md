@@ -54,7 +54,7 @@ Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4
 - [x] Config parser → one `DecoderLM` (norm, attention variant, RoPE + scaling, FFN/MoE, tied head, QK-norm, sliding window)
 - [x] KV cache (paged), sampling (greedy, temperature, top-k, top-p, min-p, repetition penalty), chat templates
 - [x] `rml-chat` CLI
-- [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe; safetensors and GGUF, Q8_0)
+- [x] `tools/make_llm_fixtures.py` + golden tests on toy configs (llama, mistral, mixtral, qwen2, qwen3, qwen3_moe, gemma3; safetensors and GGUF, Q8_0)
 - [ ] Golden tests on real weights: SmolLM2-135M → TinyLlama → Llama 3.1 8B (Q8_0 / Q4) — need Hugging Face access, so they run on the Mac
 
 ## Phase 5 — Fast on CPU
@@ -75,7 +75,7 @@ Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4
 - [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models; `rml-chat --kv i8` selects it
 - [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). The toy draft and target are the same size, so a real speedup is unmeasured here and needs real weights on the Mac
 - [ ] Metal backend (macOS only)
-- [ ] Second architecture family beyond Llama/Mistral/Qwen (e.g. Gemma or Phi)
+- [x] Second architecture family: Gemma 3 text models (GeGLU with tanh GELU, (1 + w) RMSNorm, sandwich norms, sqrt(hidden) embedding scale, query_pre_attn_scalar, interleaved sliding/global layers with a separate local RoPE base) from config.json or GGUF, golden-tested on a toy config; logit soft-capping (Gemma 2) is rejected as Unsupported. Real Gemma 3 weights, its tokenizer and its chat template are untested here (no Hugging Face access)
 
 ## Phase 7 — Breadth (CNN, RNN/LSTM, VAE, diffusion toy, RL toy)
 

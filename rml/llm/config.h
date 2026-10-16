@@ -15,7 +15,11 @@
 //   qwen2            biases on the q/k/v projections
 //   qwen3            RMSNorm on each head's queries and keys
 //   qwen3_moe        qwen3 with routed experts
+//   gemma3_text      a GELU-tanh gated FFN, (1 + w) RMSNorm with a second
+//                    norm after attention and the FFN, scaled embeddings,
+//                    and sliding-window layers with their own RoPE base
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,6 +28,7 @@
 
 #include "rml/core/status.h"
 #include "rml/io/gguf.h"
+#include "rml/llm/kernels.h"
 
 namespace rml::llm {
 
@@ -70,9 +75,22 @@ struct ModelConfig {
   bool tie_word_embeddings = false;
   bool attention_bias = false;  // Biases on q, k and v.
   bool qk_norm = false;
+  GluActivation activation = GluActivation::kSilu;
+  // Token embeddings are multiplied by this before the first layer.
+  float embedding_scale = 1.0f;
+  // A second RMSNorm on the attention and FFN outputs, before each residual
+  // add.
+  bool sandwich_norms = false;
+  // Query-key logits are multiplied by this; 1/sqrt(head_dim) when unset.
+  std::optional<float> attention_scale;
   // Each token attends to at most this many previous positions, itself
   // included.
   std::optional<std::int64_t> sliding_window;
+  // Which layers use sliding_window, one flag per layer; empty means all.
+  std::vector<bool> sliding_layers;
+  // The RoPE base of sliding layers, which then use no scaling; unset means
+  // every layer shares rope_theta and rope_scaling.
+  std::optional<float> rope_local_theta;
   // Mixture of experts: zero experts means a dense FFN.
   std::int64_t num_experts = 0;
   std::int64_t num_experts_per_token = 0;
@@ -82,6 +100,10 @@ struct ModelConfig {
   std::vector<std::int64_t> eos_token_ids;
 
   bool is_moe() const { return num_experts > 0; }
+  bool IsSlidingLayer(std::int64_t layer) const {
+    return sliding_window.has_value() &&
+           (sliding_layers.empty() || sliding_layers[static_cast<std::size_t>(layer)]);
+  }
   std::int64_t q_size() const { return num_heads * head_dim; }
   std::int64_t kv_size() const { return num_kv_heads * head_dim; }
 };
@@ -91,8 +113,9 @@ struct ModelConfig {
 Status ValidateConfig(const ModelConfig& config);
 
 // Parses a Hugging Face config.json. Architectures outside the list above,
-// activations other than SiLU and per-layer variations (Qwen's
-// use_sliding_window, sparse MoE steps) return kUnsupported.
+// activations other than SiLU and GELU-tanh, logit soft-capping and per-layer
+// variations other than Gemma's sliding layers (Qwen's use_sliding_window,
+// sparse MoE steps) return kUnsupported.
 Expected<ModelConfig> ParseHfConfig(std::string_view json);
 Expected<ModelConfig> LoadHfConfig(const std::string& path);
 

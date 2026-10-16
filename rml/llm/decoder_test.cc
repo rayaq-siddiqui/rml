@@ -105,7 +105,8 @@ INSTANTIATE_TEST_SUITE_P(
                     Case{"qwen3", "qwen3.gguf", "f16"}, Case{"mistral", "mistral", "f16"},
                     Case{"mistral", "mistral.gguf", "f16"}, Case{"mixtral", "mixtral", "f16"},
                     Case{"mixtral", "mixtral.gguf", "f16"}, Case{"qwen3_moe", "qwen3_moe", "f16"},
-                    Case{"qwen3_moe", "qwen3_moe.gguf", "f16"}),
+                    Case{"qwen3_moe", "qwen3_moe.gguf", "f16"}, Case{"gemma3", "gemma3", "f16"},
+                    Case{"gemma3", "gemma3.gguf", "f16"}),
     [](const testing::TestParamInfo<Case>& param_info) {
       std::string name = param_info.param.file;
       std::replace(name.begin(), name.end(), '.', '_');

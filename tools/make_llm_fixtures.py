@@ -5,7 +5,7 @@ Each variant is a two-layer model a few thousand parameters in size, saved
 twice: as a Hugging Face directory (config.json, bf16 model.safetensors) and
 as a GGUF file laid out the way llama.cpp's converter lays it out (f16
 matrices, f32 vectors, q/k rows permuted for Llama-family models, experts
-stacked). The weights are exactly representable in both bf16 and f16, so
+stacked, Gemma's norms stored as 1 + w). The weights are exactly representable in both bf16 and f16, so
 both files hold the same model. logits.json holds every prompt position's
 logits from a float64 numpy forward pass that follows the Hugging Face
 modeling code. The "llama" variant also gets a Q8_0 GGUF, whose reference
@@ -70,6 +70,23 @@ VARIANTS = {
         moe_intermediate_size=32,
         norm_topk_prob=True,
     ),
+    # Layer 0 slides over four positions with its own RoPE base; layer 1 is
+    # global with linear RoPE scaling.
+    "gemma3": dict(
+        model_type="gemma3_text",
+        hidden_act="gelu_pytorch_tanh",
+        hidden_activation="gelu_pytorch_tanh",
+        head_dim=16,
+        query_pre_attn_scalar=24,
+        sliding_window=4,
+        layer_types=["sliding_attention", "full_attention"],
+        rope_theta=1000000.0,
+        rope_local_base_freq=10000.0,
+        rope_scaling=dict(rope_type="linear", factor=2.0),
+        tie_word_embeddings=True,
+        final_logit_softcapping=None,
+        attn_logit_softcapping=None,
+    ),
 }
 
 PROMPT_LENGTH = 10
@@ -88,6 +105,10 @@ def exact(values):
 # --- Weights, named as in the Hugging Face checkpoint ----------------------
 
 
+def is_gemma(cfg):
+    return cfg["model_type"] == "gemma3_text"
+
+
 def make_weights(cfg, rng):
     hidden = cfg["hidden_size"]
     head_dim = cfg.get("head_dim", hidden // cfg["num_attention_heads"])
@@ -98,14 +119,20 @@ def make_weights(cfg, rng):
     def mat(rows, cols):
         return exact(rng.normal(0.0, 1.0 / math.sqrt(cols), (rows, cols)))
 
+    # Gemma's RMSNorm scales by 1 + w.
+    norm_offset = 0.0 if is_gemma(cfg) else 1.0
+
     def norm(size):
-        return exact(1.0 + rng.normal(0.0, 0.1, size))
+        return exact(norm_offset + rng.normal(0.0, 0.1, size))
 
     w = {"model.embed_tokens.weight": mat(cfg["vocab_size"], hidden)}
     for layer in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{layer}."
         w[p + "input_layernorm.weight"] = norm(hidden)
         w[p + "post_attention_layernorm.weight"] = norm(hidden)
+        if is_gemma(cfg):
+            w[p + "pre_feedforward_layernorm.weight"] = norm(hidden)
+            w[p + "post_feedforward_layernorm.weight"] = norm(hidden)
         w[p + "self_attn.q_proj.weight"] = mat(q_size, hidden)
         w[p + "self_attn.k_proj.weight"] = mat(kv_size, hidden)
         w[p + "self_attn.v_proj.weight"] = mat(kv_size, hidden)
@@ -113,7 +140,7 @@ def make_weights(cfg, rng):
         if arch == "qwen2":
             for name, size in (("q", q_size), ("k", kv_size), ("v", kv_size)):
                 w[p + f"self_attn.{name}_proj.bias"] = exact(rng.normal(0.0, 0.1, size))
-        if arch in ("qwen3", "qwen3_moe"):
+        if arch in ("qwen3", "qwen3_moe", "gemma3_text"):
             w[p + "self_attn.q_norm.weight"] = norm(head_dim)
             w[p + "self_attn.k_norm.weight"] = norm(head_dim)
         if arch == "mixtral":
@@ -146,13 +173,15 @@ def make_weights(cfg, rng):
 # --- Reference forward pass (transformers' modeling code, in float64) ------
 
 
-def inv_freq_and_scale(cfg, head_dim):
-    base = cfg["rope_theta"]
+def inv_freq_and_scale(cfg, head_dim, local=False):
+    base = cfg["rope_local_base_freq"] if local else cfg["rope_theta"]
     inv_freq = 1.0 / base ** (np.arange(0, head_dim, 2, dtype=np.float64) / head_dim)
-    scaling = cfg.get("rope_scaling")
+    scaling = None if local else cfg.get("rope_scaling")
     if scaling is None:
         return inv_freq, 1.0
     factor = scaling["factor"]
+    if scaling["rope_type"] == "linear":
+        return inv_freq / factor, 1.0
     old = scaling["original_max_position_embeddings"]
     if scaling["rope_type"] == "llama3":
         low_wavelen = old / scaling["low_freq_factor"]
@@ -189,6 +218,10 @@ def silu(x):
     return x / (1 + np.exp(-x))
 
 
+def gelu_tanh(x):
+    return 0.5 * x * (1 + np.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * x**3)))
+
+
 def softmax(x):
     e = np.exp(x - x.max(axis=-1, keepdims=True))
     return e / e.sum(axis=-1, keepdims=True)
@@ -206,18 +239,30 @@ def forward(cfg, w, tokens):
     heads, kv_heads = cfg["num_attention_heads"], cfg["num_key_value_heads"]
     head_dim = cfg.get("head_dim", cfg["hidden_size"] // heads)
     n = len(tokens)
-    inv_freq, attention_factor = inv_freq_and_scale(cfg, head_dim)
-    angles = np.outer(np.arange(n), inv_freq)
-    angles = np.concatenate([angles, angles], axis=-1)
-    cos, sin = np.cos(angles) * attention_factor, np.sin(angles) * attention_factor
-    mask = np.tril(np.ones((n, n), dtype=bool))
-    if cfg.get("sliding_window"):
-        i, j = np.indices((n, n))
-        mask &= j > i - cfg["sliding_window"]
+    gemma = is_gemma(cfg)
+    if gemma:
+        w = {k: v + 1.0 if k.endswith("norm.weight") else v for k, v in w.items()}
+    act = gelu_tanh if gemma else silu
+
+    def rope_tables(local):
+        inv_freq, attention_factor = inv_freq_and_scale(cfg, head_dim, local)
+        angles = np.outer(np.arange(n), inv_freq)
+        angles = np.concatenate([angles, angles], axis=-1)
+        return np.cos(angles) * attention_factor, np.sin(angles) * attention_factor
+
+    causal = np.tril(np.ones((n, n), dtype=bool))
+    i, j = np.indices((n, n))
+    sliding_mask = causal & (j > i - cfg["sliding_window"]) if cfg.get("sliding_window") else causal
+    scale = cfg.get("query_pre_attn_scalar", head_dim) ** -0.5
 
     x = w["model.embed_tokens.weight"][tokens]
+    if gemma:
+        x = x * math.sqrt(cfg["hidden_size"])
     for layer in range(cfg["num_hidden_layers"]):
         p = f"model.layers.{layer}."
+        sliding = cfg.get("layer_types", ["sliding_attention"] * (layer + 1))[layer] == "sliding_attention"
+        mask = sliding_mask if sliding else causal
+        cos, sin = rope_tables(local=gemma and sliding)
         h = rms_norm(x, w[p + "input_layernorm.weight"], eps)
 
         def proj(name, h=h, p=p):
@@ -234,12 +279,16 @@ def forward(cfg, w, tokens):
         k = k * cos + rotate_half(k) * sin
         k = np.repeat(k, heads // kv_heads, axis=0)
         v = np.repeat(v, heads // kv_heads, axis=0)
-        scores = q @ k.transpose(0, 2, 1) / math.sqrt(head_dim)
+        scores = q @ k.transpose(0, 2, 1) * scale
         scores = np.where(mask, scores, -np.inf)
         attn = (softmax(scores) @ v).transpose(1, 0, 2).reshape(n, heads * head_dim)
-        x = x + attn @ w[p + "self_attn.o_proj.weight"].T
-
-        h = rms_norm(x, w[p + "post_attention_layernorm.weight"], eps)
+        attn = attn @ w[p + "self_attn.o_proj.weight"].T
+        if gemma:
+            x = x + rms_norm(attn, w[p + "post_attention_layernorm.weight"], eps)
+            h = rms_norm(x, w[p + "pre_feedforward_layernorm.weight"], eps)
+        else:
+            x = x + attn
+            h = rms_norm(x, w[p + "post_attention_layernorm.weight"], eps)
         if arch in ("mixtral", "qwen3_moe"):
             if arch == "mixtral":
                 router = w[p + "block_sparse_moe.gate.weight"]
@@ -273,7 +322,10 @@ def forward(cfg, w, tokens):
         else:
             gate = h @ w[p + "mlp.gate_proj.weight"].T
             up = h @ w[p + "mlp.up_proj.weight"].T
-            x = x + (silu(gate) * up) @ w[p + "mlp.down_proj.weight"].T
+            out = (act(gate) * up) @ w[p + "mlp.down_proj.weight"].T
+            if gemma:
+                out = rms_norm(out, w[p + "post_feedforward_layernorm.weight"], eps)
+            x = x + out
 
     x = rms_norm(x, w["model.norm.weight"], eps)
     head = w["model.embed_tokens.weight" if cfg["tie_word_embeddings"] else "lm_head.weight"]
@@ -297,7 +349,7 @@ def write_safetensors(path, weights):
 
 
 GGUF_ARCH = {"llama": "llama", "mistral": "llama", "mixtral": "llama",
-             "qwen2": "qwen2", "qwen3": "qwen3", "qwen3_moe": "qwen3moe"}
+             "qwen2": "qwen2", "qwen3": "qwen3", "qwen3_moe": "qwen3moe", "gemma3_text": "gemma3"}
 
 GGUF_BLOCK_NAMES = {
     "input_layernorm.weight": "attn_norm.weight",
@@ -316,6 +368,13 @@ GGUF_BLOCK_NAMES = {
     "mlp.down_proj.weight": "ffn_down.weight",
     "mlp.gate.weight": "ffn_gate_inp.weight",
     "block_sparse_moe.gate.weight": "ffn_gate_inp.weight",
+}
+
+GEMMA_BLOCK_NAMES = {
+    **GGUF_BLOCK_NAMES,
+    "post_attention_layernorm.weight": "post_attention_norm.weight",
+    "pre_feedforward_layernorm.weight": "ffn_norm.weight",
+    "post_feedforward_layernorm.weight": "post_ffw_norm.weight",
 }
 
 
@@ -354,7 +413,7 @@ def gguf_tensors(cfg, weights):
         out["output.weight"] = weights["lm_head.weight"]
     for layer in range(cfg["num_hidden_layers"]):
         p, g = f"model.layers.{layer}.", f"blk.{layer}."
-        for hf, name in GGUF_BLOCK_NAMES.items():
+        for hf, name in (GEMMA_BLOCK_NAMES if is_gemma(cfg) else GGUF_BLOCK_NAMES).items():
             if p + hf not in weights:
                 continue
             value = weights[p + hf]
@@ -373,6 +432,8 @@ def gguf_tensors(cfg, weights):
             for part, pattern in parts.items():
                 out[g + f"ffn_{part}_exps.weight"] = np.stack(
                     [weights[p + pattern.format(e) + ".weight"] for e in range(num_experts)])
+    if is_gemma(cfg):
+        out = {k: v + 1.0 if k.endswith("norm.weight") else v for k, v in out.items()}
     return out
 
 
@@ -404,6 +465,14 @@ def write_gguf(path, cfg, tensors, quant):
     if cfg.get("sliding_window"):
         writer.add_sliding_window(cfg["sliding_window"])
     scaling = cfg.get("rope_scaling")
+    if is_gemma(cfg):
+        writer.add_array(f"{arch}.attention.sliding_window_pattern",
+                         [t == "sliding_attention" for t in cfg["layer_types"]])
+        writer.add_float32(f"{arch}.attention.scale", cfg["query_pre_attn_scalar"] ** -0.5)
+        writer.add_float32(f"{arch}.rope.freq_base_swa", cfg["rope_local_base_freq"])
+    if scaling and scaling["rope_type"] == "linear":
+        writer.add_rope_scaling_type(gguf.RopeScalingType.LINEAR)
+        writer.add_rope_scaling_factor(scaling["factor"])
     if scaling and scaling["rope_type"] == "yarn":
         writer.add_rope_scaling_type(gguf.RopeScalingType.YARN)
         writer.add_rope_scaling_factor(scaling["factor"])

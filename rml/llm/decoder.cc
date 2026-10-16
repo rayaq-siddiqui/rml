@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -84,7 +85,14 @@ Expected<DecoderLM> DecoderLM::Create(ModelConfig config, WeightSource weights, 
     RML_ASSIGN_OR_RETURN(freq_factors, weights.Vector("rope_freqs.weight", config.head_dim / 2));
   }
   RML_ASSIGN_OR_RETURN(Rope rope, Rope::Create(config, style, freq_factors));
-  DecoderLM model(std::move(config), std::move(weights), std::move(rope));
+  std::optional<Rope> local_rope;
+  if (config.rope_local_theta) {
+    ModelConfig local = config;
+    local.rope_theta = *config.rope_local_theta;
+    local.rope_scaling = {};
+    RML_ASSIGN_OR_RETURN(local_rope, Rope::Create(local, style, {}));
+  }
+  DecoderLM model(std::move(config), std::move(weights), std::move(rope), std::move(local_rope));
   RML_RETURN_IF_ERROR(model.LoadLayers());
   return model;
 }
@@ -105,6 +113,12 @@ Status DecoderLM::LoadLayers() {
     const std::string p = "blk." + std::to_string(l) + ".";
     RML_ASSIGN_OR_RETURN(layer.attn_norm, w.Vector(p + "attn_norm.weight", c.hidden_size));
     RML_ASSIGN_OR_RETURN(layer.ffn_norm, w.Vector(p + "ffn_norm.weight", c.hidden_size));
+    if (c.sandwich_norms) {
+      RML_ASSIGN_OR_RETURN(layer.post_attn_norm,
+                           w.Vector(p + "post_attention_norm.weight", c.hidden_size));
+      RML_ASSIGN_OR_RETURN(layer.post_ffn_norm,
+                           w.Vector(p + "post_ffw_norm.weight", c.hidden_size));
+    }
     RML_ASSIGN_OR_RETURN(layer.q, w.Matrix(p + "attn_q.weight", c.q_size(), c.hidden_size));
     RML_ASSIGN_OR_RETURN(layer.k, w.Matrix(p + "attn_k.weight", c.kv_size(), c.hidden_size));
     RML_ASSIGN_OR_RETURN(layer.v, w.Matrix(p + "attn_v.weight", c.kv_size(), c.hidden_size));
@@ -154,6 +168,7 @@ void DecoderLM::Reserve(std::int64_t n) {
   Grow(ws_.k, n * c.kv_size());
   Grow(ws_.v, n * c.kv_size());
   Grow(ws_.attn, n * c.q_size());
+  Grow(ws_.branch, c.sandwich_norms ? n * c.hidden_size : 0);
   // Experts run one token at a time.
   const std::int64_t ffn_rows = c.is_moe() ? 1 : n;
   Grow(ws_.gate, ffn_rows * c.intermediate_size);
@@ -161,6 +176,8 @@ void DecoderLM::Reserve(std::int64_t n) {
   Grow(ws_.router, n * c.num_experts);
   Grow(ws_.cos, n * c.head_dim / 2);
   Grow(ws_.sin, n * c.head_dim / 2);
+  Grow(ws_.local_cos, local_rope_ ? n * c.head_dim / 2 : 0);
+  Grow(ws_.local_sin, local_rope_ ? n * c.head_dim / 2 : 0);
   std::size_t quantized = QuantizedInputBytes(output_, n);
   const auto need = [&](const WeightMatrix& w) {
     quantized = std::max(quantized, QuantizedInputBytes(w, n));
@@ -209,10 +226,17 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
   for (std::int64_t i = 0; i < n; ++i) {
     DequantizeRow(embedding_, tokens[Size(i)], {x + i * hidden, Size(hidden)});
   }
+  if (c.embedding_scale != 1.0f) {
+    for (std::int64_t j = 0; j < n * hidden; ++j) x[j] *= c.embedding_scale;
+  }
   const std::int64_t half = c.head_dim / 2;
   for (std::int64_t i = 0; i < n; ++i) {
     rope_.Angles(start + i, {ws_.cos.data() + i * half, Size(half)},
                  {ws_.sin.data() + i * half, Size(half)});
+    if (local_rope_) {
+      local_rope_->Angles(start + i, {ws_.local_cos.data() + i * half, Size(half)},
+                          {ws_.local_sin.data() + i * half, Size(half)});
+    }
   }
 
   for (std::int64_t l = 0; l < c.num_layers; ++l) {
@@ -221,17 +245,20 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
       RmsNorm(x + i * hidden, layer.attn_norm.data(), hidden, c.rms_norm_eps,
               ws_.normed.data() + i * hidden);
     }
-    Attention(layer, l, n, start, cache);
+    Residual(n, layer.post_attn_norm,
+             [&](float* out) { Attention(layer, l, n, start, cache, out); });
 
     for (std::int64_t i = 0; i < n; ++i) {
       RmsNorm(x + i * hidden, layer.ffn_norm.data(), hidden, c.rms_norm_eps,
               ws_.normed.data() + i * hidden);
     }
-    if (c.is_moe()) {
-      MoeFfn(layer, n);
-    } else {
-      DenseFfn(layer, n);
-    }
+    Residual(n, layer.post_ffn_norm, [&](float* out) {
+      if (c.is_moe()) {
+        MoeFfn(layer, n, out);
+      } else {
+        DenseFfn(layer, n, out);
+      }
+    });
   }
 
   const std::int64_t first = n - num_logits;
@@ -243,8 +270,22 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
   return OkStatus();
 }
 
+template <typename Block>
+void DecoderLM::Residual(std::int64_t n, const std::vector<float>& post_norm, Block block) {
+  const std::int64_t size = n * config_.hidden_size;
+  if (!config_.sandwich_norms) {
+    block(ws_.x.data());
+    return;
+  }
+  float* branch = ws_.branch.data();
+  std::fill(branch, branch + size, 0.0f);
+  block(branch);
+  NormEach(branch, n, post_norm, config_.rms_norm_eps);
+  for (std::int64_t j = 0; j < size; ++j) ws_.x[Size(j)] += branch[j];
+}
+
 void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
-                          KvCache& cache) {
+                          KvCache& cache, float* out) {
   const ModelConfig& c = config_;
   const std::int64_t head_dim = c.head_dim;
   const std::int64_t half = head_dim / 2;
@@ -261,27 +302,33 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
     NormEach(q, n * c.num_heads, layer.q_norm, c.rms_norm_eps);
     NormEach(k, n * c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
   }
+  const bool sliding = c.IsSlidingLayer(l);
+  const bool local = sliding && local_rope_.has_value();
+  const Rope& rope = local ? *local_rope_ : rope_;
+  const float* all_cos = local ? ws_.local_cos.data() : ws_.cos.data();
+  const float* all_sin = local ? ws_.local_sin.data() : ws_.sin.data();
   for (std::int64_t i = 0; i < n; ++i) {
-    const std::span<const float> cos(ws_.cos.data() + i * half, Size(half));
-    const std::span<const float> sin(ws_.sin.data() + i * half, Size(half));
-    rope_.Apply(q + i * c.q_size(), c.num_heads, cos, sin);
-    rope_.Apply(k + i * c.kv_size(), c.num_kv_heads, cos, sin);
+    const std::span<const float> cos(all_cos + i * half, Size(half));
+    const std::span<const float> sin(all_sin + i * half, Size(half));
+    rope.Apply(q + i * c.q_size(), c.num_heads, cos, sin);
+    rope.Apply(k + i * c.kv_size(), c.num_kv_heads, cos, sin);
     cache.Store(l, start + i, k + i * c.kv_size(), v + i * c.kv_size());
   }
 
-  const AttentionShape shape{c.num_heads, c.num_kv_heads, head_dim, c.sliding_window,
-                             1.0f / std::sqrt(static_cast<float>(head_dim))};
+  const AttentionShape shape{
+      c.num_heads, c.num_kv_heads, head_dim, sliding ? c.sliding_window : std::nullopt,
+      c.attention_scale.value_or(1.0f / std::sqrt(static_cast<float>(head_dim)))};
   Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_);
-  Mul(layer.o, ws_.attn.data(), n, ws_.x.data(), /*accumulate=*/true);
+  Mul(layer.o, ws_.attn.data(), n, out, /*accumulate=*/true);
 }
 
-void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n) {
-  MatMulGlu(layer.gate, layer.up, GluActivation::kSilu, ws_.normed.data(), n, ws_.gate.data(),
-            pool_, ws_.quantized_input);
-  Mul(layer.down, ws_.gate.data(), n, ws_.x.data(), /*accumulate=*/true);
+void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n, float* out) {
+  MatMulGlu(layer.gate, layer.up, config_.activation, ws_.normed.data(), n, ws_.gate.data(), pool_,
+            ws_.quantized_input);
+  Mul(layer.down, ws_.gate.data(), n, out, /*accumulate=*/true);
 }
 
-void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
+void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n, float* out_rows) {
   const ModelConfig& c = config_;
   const std::int64_t hidden = c.hidden_size;
   const std::int64_t num_experts = c.num_experts;
@@ -307,12 +354,12 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
       total += probs[best];
     }
     const float* xi = ws_.normed.data() + i * hidden;
-    float* out = ws_.x.data() + i * hidden;
+    float* out = out_rows + i * hidden;
     for (std::int64_t s = 0; s < top_k; ++s) {
       const std::size_t e = Size(chosen[s]);
       const float weight = c.normalize_expert_weights ? probs[e] / total : probs[e];
-      MatMulGlu(layer.expert_gate[e], layer.expert_up[e], GluActivation::kSilu, xi, 1,
-                ws_.gate.data(), pool_, ws_.quantized_input);
+      MatMulGlu(layer.expert_gate[e], layer.expert_up[e], c.activation, xi, 1, ws_.gate.data(),
+                pool_, ws_.quantized_input);
       Mul(layer.expert_down[e], ws_.gate.data(), 1, down_out);
       for (std::int64_t d = 0; d < hidden; ++d) out[d] += weight * down_out[d];
     }

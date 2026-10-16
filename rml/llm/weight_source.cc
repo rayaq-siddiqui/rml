@@ -48,11 +48,20 @@ constexpr NamePair kBlockNames[] = {
     {"ffn_down.weight", "mlp.down_proj.weight"},
 };
 
+// Gemma's sandwich norms; the rest of its names match the table above.
+constexpr NamePair kGemmaBlockNames[] = {
+    {"post_attention_norm.weight", "post_attention_layernorm.weight"},
+    {"ffn_norm.weight", "pre_feedforward_layernorm.weight"},
+    {"post_ffw_norm.weight", "post_feedforward_layernorm.weight"},
+};
+
 constexpr NamePair kGlobalNames[] = {
     {"token_embd.weight", "model.embed_tokens.weight"},
     {"output_norm.weight", "model.norm.weight"},
     {"output.weight", "lm_head.weight"},
 };
+
+bool IsGemma(std::string_view architecture) { return architecture == "gemma3_text"; }
 
 std::string HfName(const std::string& name, const std::string& architecture) {
   for (const NamePair& pair : kGlobalNames) {
@@ -66,6 +75,11 @@ std::string HfName(const std::string& name, const std::string& architecture) {
   if (rest == "ffn_gate_inp.weight") {
     return prefix +
            (architecture == "mixtral" ? "block_sparse_moe.gate.weight" : "mlp.gate.weight");
+  }
+  if (IsGemma(architecture)) {
+    for (const NamePair& pair : kGemmaBlockNames) {
+      if (rest == pair.gguf) return prefix + std::string(pair.hf);
+    }
   }
   for (const NamePair& pair : kBlockNames) {
     if (rest == pair.gguf) return prefix + std::string(pair.hf);
@@ -192,6 +206,13 @@ Expected<std::vector<float>> WeightSource::Vector(const std::string& name,
   }
   std::vector<float> values(static_cast<std::size_t>(size));
   RML_RETURN_IF_ERROR(quant::DequantizeRow(raw.type, raw.bytes, values));
+  // Gemma's RMSNorm scales by (1 + w); GGUF converters store 1 + w, so the
+  // Hugging Face weights get the same offset here.
+  if (!is_gguf() && IsGemma(architecture_) && name.ends_with("norm.weight")) {
+    for (float& v : values) {
+      v += 1.0f;
+    }
+  }
   return values;
 }
 

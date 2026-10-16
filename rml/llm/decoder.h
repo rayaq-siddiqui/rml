@@ -15,8 +15,10 @@
 // where attention is causal, grouped-query (num_heads / num_kv_heads query
 // heads share each key/value head), optionally limited to a sliding window,
 // and reads every earlier position's keys and values from the KV cache. The
-// FFN is SwiGLU, either one dense network or a router picking the top-k of
-// several expert networks per token and mixing their outputs.
+// FFN is a gated network (SwiGLU or GeGLU), either one dense network or a
+// router picking the top-k of several expert networks per token and mixing
+// their outputs. Gemma adds "sandwich" norms, normalizing each branch's
+// output too before the residual add: x += norm(o_proj(...)).
 //
 // The forward pass allocates only when a call needs more scratch space than
 // any call before it, so token-by-token decoding after a prefill does not
@@ -24,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -73,6 +76,7 @@ class DecoderLM {
   struct Layer {
     std::vector<float> attn_norm;
     std::vector<float> ffn_norm;
+    std::vector<float> post_attn_norm, post_ffn_norm;  // Sandwich norms.
     WeightMatrix q, k, v, o;
     std::vector<float> q_bias, k_bias, v_bias;
     std::vector<float> q_norm, k_norm;
@@ -84,28 +88,39 @@ class DecoderLM {
   // Scratch buffers, grown to the largest call so far.
   struct Workspace {
     std::vector<float> x, normed, q, k, v, attn;
+    std::vector<float> branch;  // A block's output before its sandwich norm.
     std::vector<float> gate, expert_out;
     std::vector<float> router;
     std::vector<float> cos, sin;
+    std::vector<float> local_cos, local_sin;
     std::vector<std::byte> quantized_input;  // Activations as int8 blocks.
   };
 
-  DecoderLM(ModelConfig config, WeightSource weights, Rope rope)
-      : config_(std::move(config)), weights_(std::move(weights)), rope_(std::move(rope)) {}
+  DecoderLM(ModelConfig config, WeightSource weights, Rope rope, std::optional<Rope> local_rope)
+      : config_(std::move(config)),
+        weights_(std::move(weights)),
+        rope_(std::move(rope)),
+        local_rope_(std::move(local_rope)) {}
 
   Status LoadLayers();
   void Reserve(std::int64_t n);
+  // Each block adds its output into `out`.
   void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
-                 KvCache& cache);
-  void DenseFfn(const Layer& layer, std::int64_t n);
+                 KvCache& cache, float* out);
+  void DenseFfn(const Layer& layer, std::int64_t n, float* out);
   // MatMul with this model's pool and quantized-input scratch.
   void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
            bool accumulate = false);
-  void MoeFfn(const Layer& layer, std::int64_t n);
+  void MoeFfn(const Layer& layer, std::int64_t n, float* out);
+  // Runs `block` and adds its output to the residual stream, through
+  // `post_norm` when the model has sandwich norms.
+  template <typename Block>
+  void Residual(std::int64_t n, const std::vector<float>& post_norm, Block block);
 
   ModelConfig config_;
   WeightSource weights_;
   Rope rope_;
+  std::optional<Rope> local_rope_;  // For sliding layers, when they differ.
   WeightMatrix embedding_;
   WeightMatrix output_;
   std::vector<float> output_norm_;

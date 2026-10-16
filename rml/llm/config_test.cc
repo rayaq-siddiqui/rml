@@ -1,6 +1,7 @@
 #include "rml/llm/config.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -13,6 +14,7 @@
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/io/gguf.h"
+#include "rml/llm/kernels.h"
 #include "rml/quant/ggml_type.h"
 
 namespace rml::llm {
@@ -128,6 +130,57 @@ TEST(ConfigTest, Qwen3MoeUsesExpertWidth) {
   EXPECT_EQ(config->num_experts, 128);
   EXPECT_TRUE(config->qk_norm);
   EXPECT_TRUE(config->normalize_expert_weights);
+}
+
+TEST(ConfigTest, Gemma3) {
+  Expected<ModelConfig> config = ParseHfConfig(R"({
+    "model_type": "gemma3_text", "vocab_size": 262144, "hidden_size": 1152, "head_dim": 256,
+    "intermediate_size": 6912, "num_hidden_layers": 26, "num_attention_heads": 4,
+    "num_key_value_heads": 1, "max_position_embeddings": 32768, "rope_theta": 1000000.0,
+    "rope_local_base_freq": 10000.0, "query_pre_attn_scalar": 256, "sliding_window": 512,
+    "sliding_window_pattern": 6, "hidden_activation": "gelu_pytorch_tanh",
+    "final_logit_softcapping": null, "attn_logit_softcapping": null})");
+  ASSERT_TRUE(config.has_value()) << config.status().message();
+  EXPECT_EQ(config->activation, GluActivation::kGeluTanh);
+  EXPECT_TRUE(config->sandwich_norms);
+  EXPECT_TRUE(config->qk_norm);
+  EXPECT_TRUE(config->tie_word_embeddings);
+  EXPECT_FLOAT_EQ(config->embedding_scale, std::sqrt(1152.0f));
+  EXPECT_FLOAT_EQ(config->attention_scale.value_or(0.0f), 1.0f / 16.0f);
+  EXPECT_FLOAT_EQ(config->rope_local_theta.value_or(0.0f), 10000.0f);
+  ASSERT_EQ(config->sliding_layers.size(), 26u);
+  for (std::int64_t l = 0; l < 26; ++l) {
+    EXPECT_EQ(config->IsSlidingLayer(l), (l + 1) % 6 != 0) << l;
+  }
+  // The 1B checkpoint has about one billion parameters, a quarter of them in
+  // the embedding.
+  EXPECT_EQ(ParameterCount(*config), 999'885'952);
+}
+
+TEST(ConfigTest, Gemma3LayerTypesAndRopeParameters) {
+  const std::string base = R"("model_type": "gemma3_text", "vocab_size": 10,
+      "hidden_size": 8, "intermediate_size": 16, "num_hidden_layers": 3,
+      "num_attention_heads": 2, "max_position_embeddings": 64, "sliding_window": 4)";
+  Expected<ModelConfig> config = ParseHfConfig("{" + base + R"(,
+      "layer_types": ["full_attention", "sliding_attention", "full_attention"],
+      "rope_parameters": {"full_attention": {"rope_type": "linear", "factor": 8.0,
+                                             "rope_theta": 1e6},
+                          "sliding_attention": {"rope_type": "default", "rope_theta": 5e3}}})");
+  ASSERT_TRUE(config.has_value()) << config.status().message();
+  EXPECT_EQ(config->sliding_layers, (std::vector<bool>{false, true, false}));
+  EXPECT_FLOAT_EQ(config->rope_theta, 1e6f);
+  EXPECT_EQ(config->rope_scaling.type, RopeScalingType::kLinear);
+  EXPECT_FLOAT_EQ(config->rope_local_theta.value_or(0.0f), 5e3f);
+  EXPECT_FLOAT_EQ(config->attention_scale.value_or(0.0f), 0.5f);
+
+  const auto code = [&base](const std::string& extra) {
+    return ParseHfConfig("{" + base + "," + extra + "}").status().code();
+  };
+  EXPECT_EQ(code(R"("final_logit_softcapping": 30.0)"), StatusCode::kUnsupported);
+  EXPECT_EQ(code(R"("layer_types": ["full_attention"])"), StatusCode::kInvalidArgument);
+  EXPECT_EQ(code(R"("layer_types": ["a", "b", "c"])"), StatusCode::kInvalidArgument);
+  EXPECT_EQ(code(R"("sliding_window_pattern": 0)"), StatusCode::kInvalidArgument);
+  EXPECT_EQ(code(R"("query_pre_attn_scalar": 0)"), StatusCode::kInvalidArgument);
 }
 
 TEST(ConfigTest, RopeParametersAndOtherScalings) {
@@ -297,6 +350,45 @@ TEST_F(GgufConfigTest, LlamaWithExpertsIsMixtral) {
   ASSERT_TRUE(config.has_value()) << config.status().message();
   EXPECT_EQ(config->architecture, "mixtral");
   EXPECT_EQ(config->intermediate_size, 16);
+}
+
+TEST_F(GgufConfigTest, ReadsGemma3) {
+  const io::GgufReader gguf = Write("gemma3",
+                                    {{"gemma3.attention.sliding_window", GgufValue::U32(4)},
+                                     {"gemma3.attention.sliding_window_pattern", GgufValue::U32(2)},
+                                     {"gemma3.attention.key_length", GgufValue::U32(16)}},
+                                    {"blk.0.attn_q_norm.weight"});
+  Expected<ModelConfig> config = ModelConfigFromGguf(gguf);
+  ASSERT_TRUE(config.has_value()) << config.status().message();
+  EXPECT_EQ(config->architecture, "gemma3_text");
+  EXPECT_EQ(config->activation, GluActivation::kGeluTanh);
+  EXPECT_TRUE(config->sandwich_norms);
+  EXPECT_TRUE(config->qk_norm);
+  EXPECT_FLOAT_EQ(config->embedding_scale, std::sqrt(8.0f));
+  EXPECT_FLOAT_EQ(config->attention_scale.value_or(0.0f), 0.25f);
+  EXPECT_FLOAT_EQ(config->rope_local_theta.value_or(0.0f), 10000.0f);
+  EXPECT_EQ(config->sliding_layers, (std::vector<bool>{true, false}));
+
+  const io::GgufReader flags = Write("gemma3",
+                                     {{"gemma3.attention.sliding_window", GgufValue::U32(4)},
+                                      {"gemma3.attention.sliding_window_pattern",
+                                       GgufValue::IntArray(io::GgufType::kBool, {0, 1})},
+                                      {"gemma3.attention.scale", GgufValue::F32(0.125f)},
+                                      {"gemma3.rope.freq_base_swa", GgufValue::F32(5000.0f)}},
+                                     {});
+  Expected<ModelConfig> flagged = ModelConfigFromGguf(flags);
+  ASSERT_TRUE(flagged.has_value()) << flagged.status().message();
+  EXPECT_EQ(flagged->sliding_layers, (std::vector<bool>{false, true}));
+  EXPECT_FLOAT_EQ(flagged->attention_scale.value_or(0.0f), 0.125f);
+  EXPECT_FLOAT_EQ(flagged->rope_local_theta.value_or(0.0f), 5000.0f);
+
+  EXPECT_EQ(ModelConfigFromGguf(Write("gemma3",
+                                      {{"gemma3.attention.sliding_window_pattern",
+                                        GgufValue::IntArray(io::GgufType::kBool, {1})}},
+                                      {}))
+                .status()
+                .code(),
+            StatusCode::kInvalidArgument);
 }
 
 TEST_F(GgufConfigTest, RejectsUnsupported) {
