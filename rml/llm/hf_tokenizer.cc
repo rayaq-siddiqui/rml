@@ -71,6 +71,7 @@ std::optional<std::string> PatternString(const Json& component, const char* kind
 struct Style {
   bool byte_level = false;
   bool sentencepiece = false;
+  bool spaces_replaced = false;  // The normalizer turns every " " into "▁".
 };
 
 Status ParseNormalizer(const Json& normalizer, TokenizerSpec& spec, Style& style) {
@@ -82,6 +83,7 @@ Status ParseNormalizer(const Json& normalizer, TokenizerSpec& spec, Style& style
     } else if (type == "Replace" && PatternString(*n, "String") == " " &&
                StringOr(*n, "content") == kSpaceMarker) {
       style.sentencepiece = true;
+      style.spaces_replaced = true;
     } else if (type == "NFC") {
       continue;
     } else {
@@ -102,6 +104,10 @@ Status ParsePreTokenizer(const Json& pre_tokenizer, TokenizerSpec& spec, Style& 
       if (BoolOr(*p, "use_regex", true)) {
         spec.pre_splits.push_back(PreSplit::kGpt2);
       }
+    } else if (type == "Split" && style.spaces_replaced && PatternString(*p, "String") == " ") {
+      // Gemma splits on spaces the normalizer has already replaced, so the
+      // split never applies.
+      continue;
     } else if (type == "Split") {
       const std::optional<std::string> regex = PatternString(*p, "Regex");
       const std::optional<PreSplit> split = regex ? PreSplitFromPattern(*regex) : std::nullopt;

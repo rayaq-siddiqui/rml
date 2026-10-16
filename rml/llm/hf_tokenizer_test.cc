@@ -80,6 +80,18 @@ TEST(ParseHfTokenizerTest, ReadsSpecialTokens) {
   EXPECT_TRUE(spec->add_bos);
 }
 
+TEST(ParseHfTokenizerTest, IgnoresASpaceSplitAfterSpacesAreReplaced) {
+  Expected<TokenizerSpec> spec = ParseHfTokenizer(R"({
+    "normalizer": {"type": "Replace", "pattern": {"String": " "}, "content": "\u2581"},
+    "pre_tokenizer": {"type": "Split", "pattern": {"String": " "},
+                      "behavior": "MergedWithPrevious", "invert": false},
+    "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}
+  })");
+  ASSERT_TRUE(spec.has_value()) << spec.status().message();
+  EXPECT_EQ(spec->kind, TokenizerKind::kSentencePieceBpe);
+  EXPECT_TRUE(spec->pre_splits.empty());
+}
+
 TEST(ParseHfTokenizerTest, RejectsWhatItCannotRun) {
   const char* unsupported[] = {
       R"({"model": {"type": "WordPiece", "vocab": {}}})",
@@ -87,6 +99,9 @@ TEST(ParseHfTokenizerTest, RejectsWhatItCannotRun) {
           "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}})",
       R"({"pre_tokenizer": {"type": "Split", "pattern": {"Regex": "\\w+"},
                             "behavior": "Isolated"},
+          "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}})",
+      R"({"pre_tokenizer": {"type": "Split", "pattern": {"String": " "},
+                            "behavior": "MergedWithPrevious"},
           "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}})",
       R"({"pre_tokenizer": null, "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}})",
   };

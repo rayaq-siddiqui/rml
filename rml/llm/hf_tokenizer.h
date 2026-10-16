@@ -6,7 +6,7 @@
 //
 // Supported: a BPE model with byte-level pre-tokenization (GPT-2, Llama 3,
 // Qwen2, SmolLM) or with SentencePiece-style "▁" spaces and byte fallback
-// (Llama 2, TinyLlama, Mistral). Other models, normalizers and
+// (Llama 2, TinyLlama, Mistral, Gemma). Other models, normalizers and
 // pre-tokenizers return kUnsupported. A Qwen-style NFC normalizer is accepted
 // and skipped: it changes only text that is not already NFC.
 
