@@ -9,7 +9,7 @@ and every module has tests that pass in CI. Memory math: [`docs/models.md`](mode
 
 ## Status
 
-Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4 are complete except real-weight golden tests (Mac); Phase 5's remaining items need the Mac.
+Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight golden tests (Mac); Phase 5's remaining items and Phase 6's Metal backend need the Mac.
 
 ## Phase 1 — Core
 
@@ -79,6 +79,13 @@ Current phase: **6 — Metal, MoE, speculative decoding, int8 KV**. Phases 1–4
 
 ## Phase 7 — Breadth (CNN, RNN/LSTM, VAE, diffusion toy, RL toy)
 
+- [x] CNN layers: `Unfold` (im2col, col2im backward), `Conv2d` as unfold + GEMM with stride and zero padding, `MaxPool2d`, `Flatten`; checked against a direct-loop convolution and by numerical gradients
+- [ ] CNN training example
+- [ ] RNN / LSTM
+- [ ] VAE
+- [ ] Diffusion toy
+- [ ] RL toy
+
 ## Concept coverage
 
 Each page on https://rayaq.ca/ml-models maps to the module that implements it. Pages
@@ -143,8 +150,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Real-weight golden tests (SmolLM2-135M first), gated on the model being present in
-   `models/`.
-2. Phase 5: a portable register-tiled f32 GEMM and quantized (Q8_0 / Q4_0 / K-quant) dot
-   products with an int8 activation path, each checked against its scalar reference.
-3. Fused online-softmax attention and a zero-allocation decode loop.
+1. Phase 7: a small CNN training example, then RNN/LSTM, a VAE, a diffusion toy and an
+   RL toy, each with its concept page linked.
+2. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
+   against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
+3. Gemma 3's tokenizer and chat template once real weights are available.
