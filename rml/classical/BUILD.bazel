@@ -242,3 +242,32 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "gradient_boosting",
+    srcs = ["gradient_boosting.cc"],
+    hdrs = ["gradient_boosting.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "gradient_boosting_test",
+    deps = [
+        ":gradient_boosting",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
