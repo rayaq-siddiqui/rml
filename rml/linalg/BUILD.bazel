@@ -59,3 +59,25 @@ rml_cc_benchmark(
         "//rml/core:thread_pool",
     ],
 )
+
+rml_cc_library(
+    name = "matrix",
+    srcs = ["matrix.cc"],
+    hdrs = ["matrix.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "matrix_test",
+    deps = [
+        ":matrix",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
