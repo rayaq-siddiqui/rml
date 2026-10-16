@@ -12,7 +12,7 @@ A machine learning library written from scratch in C++20, with two goals:
 There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
 model runtime are all here.
 
-> **Status:** early. Phase 1 (core types) is in progress; see [PROGRESS.md](PROGRESS.md).
+> **Status:** early. Phase 1 (core types) is in progress; see [docs/progress.md](docs/progress.md).
 
 ## Build
 
@@ -59,7 +59,7 @@ in Phase 5.
 rml/<module>/   Headers, sources, tests and benchmarks side by side
 examples/       Runnable programs
 tools/          Python scripts for fixtures and model downloads (not needed to build)
-docs/           Architecture, models and kernel notes
+docs/           Progress, architecture, models and kernel notes
 ```
 
 ## Dependencies

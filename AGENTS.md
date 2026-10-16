@@ -14,7 +14,7 @@ both count:
    `mmap` and decode within ~1.5x of llama.cpp's CPU speed on a 16 GB Apple Silicon Mac,
    under ~11 GB peak RSS.
 
-`PROGRESS.md` is the phase checklist and the source of truth for what is done and what
+`docs/progress.md` is the phase checklist and the source of truth for what is done and what
 is next. Read it at the start of every session and update it before you finish.
 
 ## Architecture
@@ -32,7 +32,7 @@ rml/<module>/BUILD.bazel      One cc_library per header/source pair
 rml/copts/                    Shared warning flags and the rml_cc_* build macros
 examples/                     Small runnable programs (training demos, rml-chat)
 tools/                        Offline Python only: fixture generation, model download
-docs/                         architecture.md, models.md (memory math), kernels.md
+docs/                         progress.md, architecture.md, models.md (memory math), kernels.md
 models/                       Downloaded weights — gitignored, never committed
 ```
 
@@ -68,16 +68,18 @@ bazel test //...                  # fastbuild, all tests
 bazel test --config=opt //...     # optimized
 bazel test --config=asan //...    # also: ubsan, tsan
 bazel test //rml/core:dtype_test  # one test
+ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 
 Cloud sessions run on Linux x86_64 and cannot reach Hugging Face, `bcr.bazel.build` or
-`releases.bazel.build`. `.bazeliskrc` downloads Bazel from GitHub releases, and a
-gitignored `user.bazelrc` containing `common --config=cloud` switches to a GitHub mirror
+`releases.bazel.build`. A `~/.bazeliskrc` containing
+`BAZELISK_BASE_URL=https://github.com/bazelbuild/bazel/releases/download` makes bazelisk
+download Bazel from GitHub releases, and a gitignored `user.bazelrc` containing `common --config=cloud` switches to a GitHub mirror
 of the registry (`MODULE.bazel.lock` is gitignored because the mirror changes it). The
 container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
 does. NEON, Accelerate and Metal paths and the large-model tests are verified in CI
-(`macos-14`) or locally on the Mac. Say so in `PROGRESS.md` when a change could not be
+(`macos-14`) or locally on the Mac. Say so in `docs/progress.md` when a change could not be
 run here.
 
 ## Code style
@@ -130,6 +132,9 @@ encode it.
   committed only when small; large fixtures are generated locally.
 - The project is Apache-2.0 (`LICENSE`). Do not copy code from projects with
   incompatible licenses; reimplement from papers and specs.
+- Keep the repository root minimal: only build entry points (`MODULE.bazel`,
+  `.bazelrc`, `.bazelversion`), tool configs, `README.md`, `LICENSE`, `AGENTS.md` and
+  `CLAUDE.md`. Other documents go in `docs/`.
 - Keep this file current: when a change adds a directory, command, or convention, update
   the relevant section above in the same commit.
 

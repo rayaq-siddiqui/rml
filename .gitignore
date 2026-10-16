@@ -1,14 +1,22 @@
-/build*/
-/models/
-/.cache/
-compile_commands.json
-__pycache__/
-*.pyc
-.venv/
-.DS_Store
-*.gguf
-*.safetensors
-*.bin
+# Bazel
+/.bazel/
 /bazel-*
 user.bazelrc
 MODULE.bazel.lock
+
+# Editors and tools
+compile_commands.json
+/.cache/
+.DS_Store
+/.claude/*.lock
+
+# Python (tools/)
+__pycache__/
+*.pyc
+.venv/
+
+# Model weights are never committed
+/models/
+*.gguf
+*.safetensors
+*.bin

@@ -1,6 +1,9 @@
 common --enable_bzlmod
 build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
 build --strip=never
+
+# Keep the bazel-bin/out/testlogs convenience symlinks out of the repo root.
+common --symlink_prefix=.bazel/
 test --test_output=errors
 
 # Optimized build for benchmarks and inference.
@@ -20,5 +23,6 @@ build:tsan --copt=-fsanitize=thread --linkopt=-fsanitize=thread
 
 # Mirror of the Bazel Central Registry for sandboxes that cannot reach bcr.bazel.build.
 common:cloud --registry=https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/main/
+common:cloud --lockfile_mode=off
 
 try-import %workspace%/user.bazelrc
