@@ -15,6 +15,7 @@ rml_cc_library(
         "corpus.cc",
     ],
     hdrs = ["char_gpt.h"],
+    visibility = ["//examples:__subpackages__"],
     deps = [
         "//rml/autograd:ops",
         "//rml/autograd:variable",

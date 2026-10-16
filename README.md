@@ -81,6 +81,14 @@ to training from scratch and a linear probe on the frozen encoder
 bazel run --config=opt //examples/finetune
 ```
 
+Align a small language model to a hidden preference (the larger digit sum) with direct
+preference optimization at two values of beta, and measure how far each drifts from the
+reference model (`[seed] [pairs] [epochs] [lr]`):
+
+```sh
+bazel run --config=opt //examples/dpo
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

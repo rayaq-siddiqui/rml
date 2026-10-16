@@ -1,0 +1,52 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "dpo_lib",
+    srcs = ["dpo.cc"],
+    hdrs = ["dpo.h"],
+    deps = [
+        "//examples/char_gpt:char_gpt_lib",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:classification",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "dpo",
+    srcs = ["main.cc"],
+    deps = [":dpo_lib"],
+)
+
+rml_cc_test(
+    name = "dpo_test",
+    size = "large",
+    srcs = ["dpo_test.cc"],
+    deps = [
+        ":dpo_lib",
+        "//examples/char_gpt:char_gpt_lib",
+        "//rml/autograd:grad_check",
+        "//rml/autograd:variable",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
