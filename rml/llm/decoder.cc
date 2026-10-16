@@ -163,6 +163,24 @@ void DecoderLM::Reserve(std::int64_t n, std::int64_t capacity) {
   Grow(ws_.cos, n * c.head_dim / 2);
   Grow(ws_.sin, n * c.head_dim / 2);
   Grow(ws_.scores, c.num_heads * capacity);
+  std::size_t quantized = QuantizedInputBytes(output_, n);
+  const auto need = [&](const WeightMatrix& w) {
+    quantized = std::max(quantized, QuantizedInputBytes(w, n));
+  };
+  for (const Layer& layer : layers_) {
+    for (const WeightMatrix* w : {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up,
+                                  &layer.down, &layer.router}) {
+      need(*w);
+    }
+    for (const auto* experts : {&layer.expert_gate, &layer.expert_up, &layer.expert_down}) {
+      for (const WeightMatrix& w : *experts) need(w);
+    }
+  }
+  if (ws_.quantized_input.size() < quantized) ws_.quantized_input.resize(quantized);
+}
+
+void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y) {
+  MatMul(w, x, n, y, pool_, ws_.quantized_input);
 }
 
 Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
@@ -224,7 +242,7 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     RmsNorm(x + i * hidden, output_norm_.data(), hidden, c.rms_norm_eps,
             ws_.normed.data() + (i - first) * hidden);
   }
-  MatMul(output_, ws_.normed.data(), num_logits, logits.data(), pool_);
+  Mul(output_, ws_.normed.data(), num_logits, logits.data());
   return OkStatus();
 }
 
@@ -236,9 +254,9 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   float* q = ws_.q.data();
   float* k = ws_.k.data();
   float* v = ws_.v.data();
-  MatMul(layer.q, ws_.normed.data(), n, q, pool_);
-  MatMul(layer.k, ws_.normed.data(), n, k, pool_);
-  MatMul(layer.v, ws_.normed.data(), n, v, pool_);
+  Mul(layer.q, ws_.normed.data(), n, q);
+  Mul(layer.k, ws_.normed.data(), n, k);
+  Mul(layer.v, ws_.normed.data(), n, v);
   AddBias(q, n, layer.q_bias);
   AddBias(k, n, layer.k_bias);
   AddBias(v, n, layer.v_bias);
@@ -290,15 +308,15 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   } else {
     heads(0, c.num_heads);
   }
-  MatMul(layer.o, ws_.attn.data(), n, ws_.proj.data(), pool_);
+  Mul(layer.o, ws_.attn.data(), n, ws_.proj.data());
 }
 
 void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n) {
   const std::int64_t inter = config_.intermediate_size;
-  MatMul(layer.gate, ws_.normed.data(), n, ws_.gate.data(), pool_);
-  MatMul(layer.up, ws_.normed.data(), n, ws_.up.data(), pool_);
+  Mul(layer.gate, ws_.normed.data(), n, ws_.gate.data());
+  Mul(layer.up, ws_.normed.data(), n, ws_.up.data());
   SwiGlu(ws_.gate.data(), ws_.up.data(), n * inter, ws_.gate.data());
-  MatMul(layer.down, ws_.gate.data(), n, ws_.ffn_out.data(), pool_);
+  Mul(layer.down, ws_.gate.data(), n, ws_.ffn_out.data());
 }
 
 void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
@@ -306,7 +324,7 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
   const std::int64_t hidden = c.hidden_size;
   const std::int64_t num_experts = c.num_experts;
   const std::int64_t top_k = c.num_experts_per_token;
-  MatMul(layer.router, ws_.normed.data(), n, ws_.router.data(), pool_);
+  Mul(layer.router, ws_.normed.data(), n, ws_.router.data());
   std::fill_n(ws_.ffn_out.data(), n * hidden, 0.0f);
   // Expert ids and weights for one token; the expert count is small.
   constexpr std::int64_t kMaxExperts = 256;
@@ -332,10 +350,10 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n) {
     for (std::int64_t s = 0; s < top_k; ++s) {
       const std::size_t e = Size(chosen[s]);
       const float weight = c.normalize_expert_weights ? probs[e] / total : probs[e];
-      MatMul(layer.expert_gate[e], xi, 1, ws_.gate.data(), pool_);
-      MatMul(layer.expert_up[e], xi, 1, ws_.up.data(), pool_);
+      Mul(layer.expert_gate[e], xi, 1, ws_.gate.data());
+      Mul(layer.expert_up[e], xi, 1, ws_.up.data());
       SwiGlu(ws_.gate.data(), ws_.up.data(), c.intermediate_size, ws_.gate.data());
-      MatMul(layer.expert_down[e], ws_.gate.data(), 1, down_out, pool_);
+      Mul(layer.expert_down[e], ws_.gate.data(), 1, down_out);
       for (std::int64_t d = 0; d < hidden; ++d) out[d] += weight * down_out[d];
     }
   }

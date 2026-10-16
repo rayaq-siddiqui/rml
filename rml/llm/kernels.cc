@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/quant/dequantize.h"
+#include "rml/quant/dot.h"
 #include "rml/quant/ggml_type.h"
 
 namespace rml::llm {
@@ -67,7 +69,48 @@ void DequantizeRow(const WeightMatrix& w, std::int64_t r, std::span<float> out) 
   RML_CHECK(s.ok(), s.message());
 }
 
-void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool) {
+std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
+  const std::optional<quant::GgmlType> act = quant::DotActivationType(w.type);
+  if (!act) return 0;
+  return static_cast<std::size_t>(n * w.cols) / quant::GgmlBlockElems(*act) *
+         quant::GgmlBlockBytes(*act);
+}
+
+namespace {
+
+void QuantizedMatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
+                     ThreadPool* pool, std::span<std::byte> scratch) {
+  const quant::GgmlType act = *quant::DotActivationType(w.type);
+  const std::size_t x_row_bytes = QuantizedInputBytes(w, 1);
+  const Status s = quant::QuantizeActivations(
+      act, std::span<const float>(x, static_cast<std::size_t>(n * w.cols)),
+      scratch.first(x_row_bytes * static_cast<std::size_t>(n)));
+  RML_DCHECK(s.ok(), s.message());
+  const auto rows = [&](std::int64_t lo, std::int64_t hi) {
+    for (std::int64_t r = lo; r < hi; ++r) {
+      const std::byte* row = w.Row(r).data();
+      for (std::int64_t t = 0; t < n; ++t) {
+        y[t * w.rows + r] = quant::VecDot(
+            w.type, row, scratch.data() + static_cast<std::size_t>(t) * x_row_bytes, w.cols);
+      }
+    }
+  };
+  if (pool == nullptr) {
+    rows(0, w.rows);
+  } else {
+    pool->ParallelFor(0, w.rows, 16, rows);
+  }
+}
+
+}  // namespace
+
+void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
+            std::span<std::byte> scratch) {
+  const std::size_t quantized_bytes = QuantizedInputBytes(w, n);
+  if (quantized_bytes > 0 && scratch.size() >= quantized_bytes) {
+    QuantizedMatMul(w, x, n, y, pool, scratch);
+    return;
+  }
   const std::int64_t block = static_cast<std::int64_t>(quant::GgmlBlockElems(w.type));
   const std::size_t block_bytes = quant::GgmlBlockBytes(w.type);
   const auto rows = [&](std::int64_t lo, std::int64_t hi) {

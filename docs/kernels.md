@@ -99,11 +99,19 @@ quantized to int8 on the fly, the inner loop of a decode-time matrix-vector prod
 SSE2 has no int8 multiply, so on x86 every product goes through int16. These numbers
 are a floor; the target is the `sdot` path.
 
+`llm::MatMul` uses these whenever the weight type has a quantized dot and the caller
+passes scratch for the quantized input (`QuantizedInputBytes`): each input row is
+quantized once, then output rows are split across the thread pool in grains of 16,
+each one `VecDot`. Without scratch, or for float weights, it falls back to
+dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stays
+allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
+against the float reference, which is what llama.cpp does too.
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
-- **Quantized GEMV.** `VecDot` wired into `llm::MatMul`; `smmla` for two rows at a
-  time.
+- **`smmla` GEMV.** Two weight rows against two activation rows per instruction for
+  prefill (ARMv8.6 i8mm, M2 and later).
 - **Attention.** Tiled online softmax over the KV cache (causal and sliding window,
   GQA by sharing a KV head across its query group, f16 KV).
 - **Fusions.** RMSNorm + quantize, SwiGLU, in-place RoPE, residual add.

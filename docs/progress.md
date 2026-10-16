@@ -61,7 +61,8 @@ Current phase: **4 — LLM inference, correct first**. Phases 1–3 are complete
 
 - [x] f32 GEMM: packed panels, register-tiled micro-kernel (6 x 8 SSE, 8 x 12 NEON), threaded — 2.5x the axpy baseline on x86
 - [ ] GEMM benchmark against `cblas_sgemm` (macOS only)
-- [ ] Quantized GEMV with SDOT / SMMLA, on-the-fly int8 activation quantization
+- [x] Quantized GEMV with SDOT, on-the-fly int8 activation quantization (Q8_0, Q4_0, Q4_K, Q5_K, Q6_K) — the `sdot` path is verified only on macOS CI
+- [ ] SMMLA (i8mm) path for prefill
 - [ ] Fused tiled online-softmax attention, causal + sliding window, GQA, f16 KV
 - [ ] Fusions: RMSNorm+quantize, SwiGLU, in-place RoPE, residual add
 - [ ] Zero allocations per decoded token, verified by the debug allocation counter

@@ -32,22 +32,26 @@ Reference ReadExpected(const std::string& variant, const std::string& weights) {
           json["logits"].get<std::vector<std::vector<float>>>()};
 }
 
-// Logits from a float32 forward pass track the float64 reference to a few
-// ulps of the logit range.
-void ExpectClose(std::span<const float> actual, const std::vector<float>& expected,
-                 const std::string& where) {
-  ASSERT_EQ(actual.size(), expected.size());
-  for (std::size_t i = 0; i < expected.size(); ++i) {
-    EXPECT_NEAR(actual[i], expected[i], 2e-4f + 2e-4f * std::abs(expected[i]))
-        << where << " logit " << i;
-  }
-}
-
 struct Case {
   const char* variant;
   const char* file;     // Under kDir: a .gguf, or a Hugging Face directory.
   const char* weights;  // The logits.json entry.
+  // Logits from a float32 forward pass track the float64 reference to a few
+  // ulps of the logit range. Quantized weights are dotted against activations
+  // rounded to int8 (as llama.cpp does), which the float reference does not
+  // model, so those cases get a looser bound.
+  float tolerance = 2e-4f;
 };
+
+void ExpectClose(std::span<const float> actual, const std::vector<float>& expected,
+                 const std::string& where) {
+  ASSERT_EQ(actual.size(), expected.size());
+  const float tol = testing::TestWithParam<Case>::GetParam().tolerance;
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_NEAR(actual[i], expected[i], tol + tol * std::abs(expected[i]))
+        << where << " logit " << i;
+  }
+}
 
 class DecoderGoldenTest : public testing::TestWithParam<Case> {};
 
@@ -93,7 +97,7 @@ TEST_P(DecoderGoldenTest, DecodingTokenByTokenMatchesReference) {
 INSTANTIATE_TEST_SUITE_P(
     Models, DecoderGoldenTest,
     testing::Values(Case{"llama", "llama", "f16"}, Case{"llama", "llama.gguf", "f16"},
-                    Case{"llama", "llama.q8_0.gguf", "q8_0"}, Case{"qwen2", "qwen2", "f16"},
+                    Case{"llama", "llama.q8_0.gguf", "q8_0", 3e-2f}, Case{"qwen2", "qwen2", "f16"},
                     Case{"qwen2", "qwen2.gguf", "f16"}, Case{"qwen3", "qwen3", "f16"},
                     Case{"qwen3", "qwen3.gguf", "f16"}, Case{"mistral", "mistral", "f16"},
                     Case{"mistral", "mistral.gguf", "f16"}, Case{"mixtral", "mixtral", "f16"},

@@ -166,6 +166,7 @@ rml_cc_library(
         "//rml/core:status",
         "//rml/core:thread_pool",
         "//rml/quant:dequantize",
+        "//rml/quant:dot",
         "//rml/quant:ggml_type",
     ],
 )
@@ -178,6 +179,7 @@ rml_cc_test(
         "//rml/core:status",
         "//rml/core:thread_pool",
         "//rml/quant:dequantize",
+        "//rml/quant:dot",
         "//rml/quant:ggml_type",
         "//rml/random:philox",
     ],

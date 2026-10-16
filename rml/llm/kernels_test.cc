@@ -1,5 +1,6 @@
 #include "rml/llm/kernels.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/quant/dequantize.h"
+#include "rml/quant/dot.h"
 #include "rml/quant/ggml_type.h"
 #include "rml/random/philox.h"
 
@@ -95,6 +97,78 @@ INSTANTIATE_TEST_SUITE_P(Types, MatMulTest,
                                          MatMulCase{GgmlType::kF16, 40, 320, 3},
                                          MatMulCase{GgmlType::kBF16, 33, 96, 2},
                                          MatMulCase{GgmlType::kQ8_0, 50, 544, 1},
+                                         MatMulCase{GgmlType::kQ8_0, 19, 64, 5},
+                                         MatMulCase{GgmlType::kQ4_0, 64, 288, 4}));
+
+class QuantizedMatMulTest : public testing::TestWithParam<MatMulCase> {};
+
+TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
+  const auto [type, rows, cols, n] = GetParam();
+  const std::vector<std::byte> bytes = Encode(type, RandomValues(rows * cols, 3));
+  Expected<WeightMatrix> w = MakeWeightMatrix(type, rows, cols, bytes);
+  ASSERT_TRUE(w.has_value()) << w.status().message();
+  const std::vector<float> x = RandomValues(n * cols, 4);
+  std::vector<std::byte> scratch(QuantizedInputBytes(*w, n));
+  ASSERT_GT(scratch.size(), 0u);
+
+  const quant::GgmlType act = *quant::DotActivationType(type);
+  std::vector<std::byte> xq(scratch.size());
+  ASSERT_TRUE(quant::QuantizeActivations(act, x, xq).ok());
+  const std::size_t x_row_bytes = xq.size() / static_cast<std::size_t>(n);
+  std::vector<float> expected(static_cast<std::size_t>(n * rows));
+  for (std::int64_t t = 0; t < n; ++t) {
+    for (std::int64_t r = 0; r < rows; ++r) {
+      expected[static_cast<std::size_t>(t * rows + r)] = quant::VecDot(
+          type, w->Row(r).data(), xq.data() + static_cast<std::size_t>(t) * x_row_bytes, cols);
+    }
+  }
+  ThreadPool pool(4);
+  std::vector<float> y(expected.size(), NAN);
+  MatMul(*w, x.data(), n, y.data(), &pool, scratch);
+  EXPECT_EQ(y, expected);
+
+  // Quantizing an activation moves it by at most half a step, max|x| / 254
+  // (both activation formats are symmetric with q in [-127, 127]).
+  std::vector<float> exact(expected.size());
+  MatMulRef(*w, x.data(), n, exact.data());
+  std::vector<float> row(static_cast<std::size_t>(cols));
+  for (std::int64_t r = 0; r < rows; ++r) {
+    DequantizeRow(*w, r, row);
+    for (std::int64_t t = 0; t < n; ++t) {
+      float max_x = 0.0f;
+      float sum_w = 0.0f;
+      for (std::int64_t i = 0; i < cols; ++i) {
+        max_x = std::max(max_x, std::fabs(x[static_cast<std::size_t>(t * cols + i)]));
+        sum_w += std::fabs(row[static_cast<std::size_t>(i)]);
+      }
+      const std::size_t i = static_cast<std::size_t>(t * rows + r);
+      EXPECT_NEAR(y[i], exact[i], max_x / 254.0f * sum_w * 1.01f + 1e-3f) << r << ", " << t;
+    }
+  }
+}
+
+TEST(QuantizedMatMulTest, FallsBackWithoutEnoughScratch) {
+  const std::vector<std::byte> bytes = Encode(GgmlType::kQ8_0, RandomValues(4 * 64, 5));
+  Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kQ8_0, 4, 64, bytes);
+  ASSERT_TRUE(w.has_value());
+  const std::vector<float> x = RandomValues(64, 6);
+  std::vector<float> expected(4);
+  MatMulRef(*w, x.data(), 1, expected.data());
+  std::vector<std::byte> scratch(QuantizedInputBytes(*w, 1) - 1);
+  std::vector<float> y(4);
+  MatMul(*w, x.data(), 1, y.data(), nullptr, scratch);
+  EXPECT_EQ(y, expected);
+}
+
+TEST(QuantizedMatMulTest, FloatWeightsNeedNoScratch) {
+  const std::vector<std::byte> bytes = Encode(GgmlType::kF16, RandomValues(64, 7));
+  Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kF16, 1, 64, bytes);
+  ASSERT_TRUE(w.has_value());
+  EXPECT_EQ(QuantizedInputBytes(*w, 8), 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Types, QuantizedMatMulTest,
+                         testing::Values(MatMulCase{GgmlType::kQ8_0, 50, 544, 1},
                                          MatMulCase{GgmlType::kQ8_0, 19, 64, 5},
                                          MatMulCase{GgmlType::kQ4_0, 64, 288, 4}));
 

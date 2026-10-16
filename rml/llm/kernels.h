@@ -39,11 +39,18 @@ Expected<WeightMatrix> MakeWeightMatrix(quant::GgmlType type, std::int64_t rows,
 // Row `r` of `w` as f32 (a token embedding lookup).
 void DequantizeRow(const WeightMatrix& w, std::int64_t r, std::span<float> out);
 
-// y[n, w.rows] = x[n, w.cols] · wᵀ, parallel over the rows of `w`. Each
-// weight row is expanded once, 256 elements at a time on the stack, and
-// reused for all `n` inputs, so prefill does not re-read the weights per
-// token and the call never allocates.
-void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool);
+// Scratch bytes MatMul needs to quantize `n` inputs for `w`'s int8 dot
+// product (rml/quant/dot.h), or 0 if `w`'s type has none.
+std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n);
+
+// y[n, w.rows] = x[n, w.cols] · wᵀ, parallel over the rows of `w`; the call
+// never allocates. When `scratch` holds QuantizedInputBytes(w, n) > 0 bytes,
+// `x` is quantized into it to int8 and each output is an integer dot product
+// against the weights in their stored format. Otherwise each weight row is
+// expanded to f32, 256 elements at a time on the stack, and reused for all
+// `n` inputs, so prefill does not re-read the weights per token.
+void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
+            std::span<std::byte> scratch = {});
 // The definition: expand a whole row, then take the dot products.
 void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
 

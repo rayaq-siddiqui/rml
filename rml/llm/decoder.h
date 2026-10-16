@@ -22,6 +22,7 @@
 // any call before it, so token-by-token decoding after a prefill does not
 // allocate.
 
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -84,6 +85,7 @@ class DecoderLM {
     std::vector<float> router;
     std::vector<float> cos, sin;
     std::vector<float> scores;
+    std::vector<std::byte> quantized_input;  // Activations as int8 blocks.
   };
 
   DecoderLM(ModelConfig config, WeightSource weights, Rope rope)
@@ -94,6 +96,8 @@ class DecoderLM {
   void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
                  KvCache& cache);
   void DenseFfn(const Layer& layer, std::int64_t n);
+  // MatMul with this model's pool and quantized-input scratch.
+  void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
   void MoeFfn(const Layer& layer, std::int64_t n);
 
   ModelConfig config_;
