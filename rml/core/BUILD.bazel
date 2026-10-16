@@ -101,3 +101,27 @@ rml_cc_test(
         ":tensor",
     ],
 )
+
+rml_cc_library(
+    name = "ops",
+    srcs = ["ops.cc"],
+    hdrs = ["ops.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":check",
+        ":dtype",
+        ":shape",
+        ":strided",
+        ":tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "ops_test",
+    deps = [
+        ":dtype",
+        ":ops",
+        ":shape",
+        ":tensor",
+    ],
+)

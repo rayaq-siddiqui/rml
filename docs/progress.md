@@ -20,7 +20,7 @@ Current phase: **1 — Core**.
 - [x] Apache-2.0 LICENSE; dependency licenses audited
 - [x] 64-byte aligned allocator, bump arena with reset/markers, allocation counter
 - [x] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
-- [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
+- [x] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
 - [ ] Persistent thread pool with `parallel_for`
 - [ ] Naive reference GEMM (`linalg::matmul_ref`) + batched matmul
 - [x] README with build instructions
@@ -121,5 +121,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Broadcasting elementwise ops and reductions over `Tensor`.
-2. Persistent thread pool with `ParallelFor`, then the reference GEMM in `rml/linalg`.
+1. Persistent thread pool with `ParallelFor`.
+2. Reference GEMM and batched matmul in `rml/linalg`; then docs/architecture.md and
+   docs/kernels.md to close Phase 1.

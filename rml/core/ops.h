@@ -1,0 +1,75 @@
+#ifndef RML_CORE_OPS_H_
+#define RML_CORE_OPS_H_
+
+// Elementwise ops and reductions over f32 tensors.
+// https://rayaq.ca/ml-models/tensors-and-shapes
+//
+// Binary ops broadcast their operands with NumPy rules: shapes are aligned on
+// the right, and a dimension of size 1 (or a missing one) stretches to match
+// the other. Every op returns a new contiguous tensor and accepts any strided
+// input, including views. These are the readable reference versions; the
+// decode loop uses the fused kernels in rml/backend instead.
+
+#include <cstdint>
+
+#include "rml/core/tensor.h"
+
+namespace rml {
+
+// --- Unary ---
+Tensor Neg(const Tensor& x);
+Tensor Abs(const Tensor& x);
+Tensor Exp(const Tensor& x);
+Tensor Log(const Tensor& x);
+Tensor Sqrt(const Tensor& x);
+Tensor Rsqrt(const Tensor& x);
+Tensor Square(const Tensor& x);
+Tensor Tanh(const Tensor& x);
+Tensor Sigmoid(const Tensor& x);
+Tensor Relu(const Tensor& x);
+// x * sigmoid(x), also called Swish.
+Tensor Silu(const Tensor& x);
+// The tanh approximation used by GPT-2 and most LLMs.
+Tensor Gelu(const Tensor& x);
+Tensor Pow(const Tensor& x, float exponent);
+Tensor Clamp(const Tensor& x, float lo, float hi);
+
+// --- Binary, broadcasting ---
+Tensor Add(const Tensor& a, const Tensor& b);
+Tensor Sub(const Tensor& a, const Tensor& b);
+Tensor Mul(const Tensor& a, const Tensor& b);
+Tensor Div(const Tensor& a, const Tensor& b);
+Tensor Maximum(const Tensor& a, const Tensor& b);
+Tensor Minimum(const Tensor& a, const Tensor& b);
+
+Tensor Add(const Tensor& a, float b);
+Tensor Mul(const Tensor& a, float b);
+
+// --- Reductions ---
+// Each reduces over `axis` (negative counts from the end) and drops it unless
+// `keep_dim`, in which case it stays with size 1 so the result broadcasts
+// against the input.
+Tensor Sum(const Tensor& x, int axis, bool keep_dim = false);
+Tensor Mean(const Tensor& x, int axis, bool keep_dim = false);
+Tensor Max(const Tensor& x, int axis, bool keep_dim = false);
+Tensor Min(const Tensor& x, int axis, bool keep_dim = false);
+// Index of the first maximum along `axis`, as i32.
+Tensor ArgMax(const Tensor& x, int axis, bool keep_dim = false);
+
+// Reductions over every element, as floats.
+float SumAll(const Tensor& x);
+float MeanAll(const Tensor& x);
+float MaxAll(const Tensor& x);
+
+// --- Normalizations along an axis ---
+// exp(x - max) / sum(exp(x - max)): subtracting the max keeps exp from
+// overflowing without changing the result.
+Tensor Softmax(const Tensor& x, int axis);
+Tensor LogSoftmax(const Tensor& x, int axis);
+
+// True when every element of `a` is within atol + rtol * |b| of `b`.
+bool AllClose(const Tensor& a, const Tensor& b, float rtol = 1e-5f, float atol = 1e-8f);
+
+}  // namespace rml
+
+#endif  // RML_CORE_OPS_H_
