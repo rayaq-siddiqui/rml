@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
@@ -317,6 +318,79 @@ Tensor Softmax(const Tensor& x, int axis) {
 Tensor LogSoftmax(const Tensor& x, int axis) {
   const Tensor shifted = Sub(x, Max(x, axis, /*keep_dim=*/true));
   return Sub(shifted, Log(Sum(Exp(shifted), axis, /*keep_dim=*/true)));
+}
+
+namespace {
+
+struct IndexLayout {
+  std::int64_t outer;
+  std::int64_t axis_dim;
+  std::int64_t inner;
+  Shape gathered;
+};
+
+IndexLayout CheckIndex(const Tensor& x, int& axis, const Tensor& index, const char* name) {
+  CheckF32(x, name);
+  RML_CHECK(index.dtype() == DType::kI32, std::string(name) + " needs an i32 index, got " +
+                                              std::string(DTypeName(index.dtype())));
+  axis = NormalizeAxis(axis, x.rank());
+  IndexLayout layout{1, x.dim(axis), 1, Shape{}};
+  for (int i = 0; i < axis; ++i) layout.outer *= x.dim(i);
+  for (int i = axis + 1; i < x.rank(); ++i) layout.inner *= x.dim(i);
+  std::vector<std::int64_t> dims(x.shape().dims().begin(), x.shape().dims().begin() + axis);
+  dims.insert(dims.end(), index.shape().dims().begin(), index.shape().dims().end());
+  dims.insert(dims.end(), x.shape().dims().begin() + axis + 1, x.shape().dims().end());
+  layout.gathered = Shape(std::span<const std::int64_t>(dims));
+  return layout;
+}
+
+std::int64_t CheckedIndex(std::int32_t i, std::int64_t n, const char* name) {
+  RML_CHECK(i >= 0 && i < n, std::string(name) + ": index " + std::to_string(i) +
+                                 " out of range for dimension " + std::to_string(n));
+  return i;
+}
+
+}  // namespace
+
+Tensor IndexSelect(const Tensor& x, int axis, const Tensor& index) {
+  const IndexLayout l = CheckIndex(x, axis, index, "IndexSelect");
+  const Tensor xc = x.Contiguous();
+  const Tensor ic = index.Contiguous();
+  const float* src = xc.data<float>();
+  const std::int32_t* idx = ic.data<std::int32_t>();
+  const std::int64_t k = ic.numel();
+  Tensor out = Tensor::Empty(l.gathered);
+  float* dst = out.data<float>();
+  for (std::int64_t o = 0; o < l.outer; ++o) {
+    for (std::int64_t j = 0; j < k; ++j) {
+      const std::int64_t row = CheckedIndex(idx[j], l.axis_dim, "IndexSelect");
+      std::copy_n(src + (o * l.axis_dim + row) * l.inner, l.inner, dst + (o * k + j) * l.inner);
+    }
+  }
+  return out;
+}
+
+Tensor IndexAdd(const Tensor& x, int axis, const Tensor& index, const Tensor& source) {
+  const IndexLayout l = CheckIndex(x, axis, index, "IndexAdd");
+  CheckF32(source, "IndexAdd");
+  RML_CHECK(source.shape() == l.gathered, "IndexAdd: source shape " + source.shape().ToString() +
+                                              " should be " + l.gathered.ToString());
+  Tensor out = x.Clone();
+  const Tensor sc = source.Contiguous();
+  const Tensor ic = index.Contiguous();
+  const float* src = sc.data<float>();
+  const std::int32_t* idx = ic.data<std::int32_t>();
+  const std::int64_t k = ic.numel();
+  float* dst = out.data<float>();
+  for (std::int64_t o = 0; o < l.outer; ++o) {
+    for (std::int64_t j = 0; j < k; ++j) {
+      const std::int64_t row = CheckedIndex(idx[j], l.axis_dim, "IndexAdd");
+      float* d = dst + (o * l.axis_dim + row) * l.inner;
+      const float* s = src + (o * k + j) * l.inner;
+      for (std::int64_t i = 0; i < l.inner; ++i) d[i] += s[i];
+    }
+  }
+  return out;
 }
 
 bool AllClose(const Tensor& a, const Tensor& b, float rtol, float atol) {

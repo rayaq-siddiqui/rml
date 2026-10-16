@@ -81,6 +81,15 @@ float MaxAll(const Tensor& x);
 Tensor Softmax(const Tensor& x, int axis);
 Tensor LogSoftmax(const Tensor& x, int axis);
 
+// --- Gather / scatter along an axis ---
+// Numpy `take`: picks entries of `x` along `axis` by the i32 `index` (any shape).
+// The result has shape x.shape[:axis] + index.shape + x.shape[axis+1:].
+Tensor IndexSelect(const Tensor& x, int axis, const Tensor& index);
+// A copy of `x` with `source` added at the picked positions; repeated indices
+// accumulate. `source` has the shape IndexSelect(x, axis, index) would return.
+// This is the adjoint of IndexSelect, used for its gradient.
+Tensor IndexAdd(const Tensor& x, int axis, const Tensor& index, const Tensor& source);
+
 // True when every element of `a` is within atol + rtol * |b| of `b`.
 bool AllClose(const Tensor& a, const Tensor& b, float rtol = 1e-5f, float atol = 1e-8f);
 

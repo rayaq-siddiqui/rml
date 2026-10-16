@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "rml/core/dtype.h"
@@ -177,6 +178,56 @@ TEST(OpsTest, AllCloseTolerancesAndNaN) {
   const float inf = std::numeric_limits<float>::infinity();
   Tensor i = Tensor::FromValues(Shape{1}, {inf});
   EXPECT_TRUE(AllClose(i, i));
+}
+
+TEST(OpsTest, IndexSelectGathersRows) {
+  Tensor table = Tensor::FromValues(Shape{3, 2}, {0, 1, 10, 11, 20, 21});
+  std::vector<std::int32_t> ids = {2, 0, 2, 1};
+  Tensor index = Tensor::FromValues<std::int32_t>(Shape{2, 2}, ids);
+  Tensor out = IndexSelect(table, 0, index);
+  EXPECT_EQ(out.shape(), (Shape{2, 2, 2}));
+  EXPECT_TRUE(AllClose(out, Tensor::FromValues(Shape{2, 2, 2}, {20, 21, 0, 1, 20, 21, 10, 11})));
+}
+
+TEST(OpsTest, IndexSelectMiddleAxisOfStridedInput) {
+  Tensor x = Tensor::Arange(24).Reshape(Shape{2, 3, 4}).Transpose(1, 2);  // [2, 4, 3]
+  std::vector<std::int32_t> ids = {3, 1};
+  Tensor out = IndexSelect(x, 1, Tensor::FromValues<std::int32_t>(Shape{2}, ids));
+  ASSERT_EQ(out.shape(), (Shape{2, 2, 3}));
+  for (std::int64_t a = 0; a < 2; ++a) {
+    for (std::int64_t j = 0; j < 2; ++j) {
+      for (std::int64_t c = 0; c < 3; ++c) {
+        EXPECT_EQ(out.At<float>({a, j, c}), x.At<float>({a, ids[j], c}));
+      }
+    }
+  }
+}
+
+TEST(OpsTest, IndexAddAccumulatesRepeatedIndices) {
+  Tensor x = Tensor::Zeros(Shape{3, 2});
+  std::vector<std::int32_t> ids = {1, 1, 0};
+  Tensor src = Tensor::FromValues(Shape{3, 2}, {1, 2, 3, 4, 5, 6});
+  Tensor out = IndexAdd(x, 0, Tensor::FromValues<std::int32_t>(Shape{3}, ids), src);
+  EXPECT_TRUE(AllClose(out, Tensor::FromValues(Shape{3, 2}, {5, 6, 4, 6, 0, 0})));
+  EXPECT_EQ(SumAll(x), 0.0f);
+}
+
+TEST(OpsTest, IndexAddIsAdjointOfIndexSelect) {
+  // <IndexSelect(x), y> == <x, IndexAdd(0, y)> for any x, y.
+  Tensor x = Tensor::Arange(12).Reshape(Shape{3, 4});
+  std::vector<std::int32_t> ids = {3, 0, 3};
+  Tensor index = Tensor::FromValues<std::int32_t>(Shape{3}, ids);
+  Tensor y = Tensor::Arange(9).Reshape(Shape{3, 3});
+  const float lhs = SumAll(Mul(IndexSelect(x, 1, index), y));
+  const float rhs = SumAll(Mul(x, IndexAdd(Tensor::Zeros(x.shape()), 1, index, y)));
+  EXPECT_FLOAT_EQ(lhs, rhs);
+}
+
+TEST(OpsDeathTest, IndexOutOfRange) {
+  Tensor x = Tensor::Zeros(Shape{2, 2});
+  std::vector<std::int32_t> ids = {2};
+  EXPECT_DEATH(IndexSelect(x, 0, Tensor::FromValues<std::int32_t>(Shape{1}, ids)), "out of range");
+  EXPECT_DEATH(IndexSelect(x, 0, Tensor::Zeros(Shape{1})), "i32 index");
 }
 
 }  // namespace
