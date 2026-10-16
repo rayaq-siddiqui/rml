@@ -125,3 +125,28 @@ rml_cc_test(
         "@nlohmann_json//:json",
     ],
 )
+
+rml_cc_library(
+    name = "config",
+    srcs = ["config.cc"],
+    hdrs = ["config.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:status",
+        "//rml/io:gguf",
+        "//rml/io:mapped_file",
+        "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_test(
+    name = "config_test",
+    data = glob(["testdata/*.config.json"]),
+    deps = [
+        ":config",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/io:gguf",
+        "//rml/quant:ggml_type",
+    ],
+)
