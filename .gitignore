@@ -9,3 +9,6 @@ __pycache__/
 *.gguf
 *.safetensors
 *.bin
+/bazel-*
+user.bazelrc
+MODULE.bazel.lock

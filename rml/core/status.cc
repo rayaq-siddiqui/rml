@@ -1,11 +1,11 @@
-#include "rml/core/status.hpp"
+#include "rml/core/status.h"
 
-#include <cstdio>
-#include <cstdlib>
+#include <string>
+#include <string_view>
 
 namespace rml {
 
-std::string_view status_code_name(StatusCode code) {
+std::string_view StatusCodeToString(StatusCode code) {
   switch (code) {
     case StatusCode::kOk:
       return "OK";
@@ -27,8 +27,8 @@ std::string_view status_code_name(StatusCode code) {
   return "UNKNOWN";
 }
 
-std::string Status::to_string() const {
-  std::string out{status_code_name(code_)};
+std::string Status::ToString() const {
+  std::string out{StatusCodeToString(code_)};
   if (!message_.empty()) {
     out += ": ";
     out += message_;
@@ -36,13 +36,4 @@ std::string Status::to_string() const {
   return out;
 }
 
-namespace detail {
-
-void check_failed(const char* expr, std::string_view message, const char* file, int line) {
-  std::fprintf(stderr, "%s:%d: RML_CHECK(%s) failed: %.*s\n", file, line, expr,
-               static_cast<int>(message.size()), message.data());
-  std::abort();
-}
-
-}  // namespace detail
 }  // namespace rml

@@ -1,0 +1,45 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "check",
+    srcs = ["check.cc"],
+    hdrs = ["check.h"],
+    visibility = ["//visibility:public"],
+)
+
+rml_cc_library(
+    name = "status",
+    srcs = ["status.cc"],
+    hdrs = ["status.h"],
+    visibility = ["//visibility:public"],
+    deps = [":check"],
+)
+
+rml_cc_library(
+    name = "dtype",
+    srcs = ["dtype.cc"],
+    hdrs = ["dtype.h"],
+    visibility = ["//visibility:public"],
+    deps = [":check"],
+)
+
+rml_cc_test(
+    name = "status_test",
+    deps = [":status"],
+)
+
+rml_cc_test(
+    name = "dtype_test",
+    deps = [
+        ":check",
+        ":dtype",
+    ],
+)

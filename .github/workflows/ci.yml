@@ -10,32 +10,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-test:
-    name: ${{ matrix.os }} ${{ matrix.config }}
+  test:
+    name: ${{ matrix.os }} ${{ matrix.cc }} ${{ matrix.config }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, config: Release, sanitize: OFF }
-          - { os: macos-14, config: Debug, sanitize: ON }
-          - { os: ubuntu-24.04, config: Release, sanitize: OFF }
-          - { os: ubuntu-24.04, config: Debug, sanitize: ON }
+          - { os: macos-14, cc: clang, config: opt }
+          - { os: macos-14, cc: clang, config: asan }
+          - { os: macos-14, cc: clang, config: ubsan }
+          - { os: ubuntu-24.04, cc: gcc, config: opt }
+          - { os: ubuntu-24.04, cc: clang, config: opt }
+          - { os: ubuntu-24.04, cc: gcc, config: asan }
+    env:
+      CC: ${{ matrix.cc }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Ninja (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-      - name: Install Ninja (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ninja
-      - name: Configure
-        run: >
-          cmake -B build -G Ninja
-          -DCMAKE_BUILD_TYPE=${{ matrix.config }}
-          -DCMAKE_CXX_COMPILER=clang++
-          -DRML_SANITIZE=${{ matrix.sanitize }}
-      - name: Build
-        run: cmake --build build
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.config }}-${{ hashFiles('MODULE.bazel', '.bazelversion') }}
+          restore-keys: bazel-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.config }}-
+      # bazel on GitHub runners is bazelisk, which reads .bazelversion.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: bazel test --config=${{ matrix.config }} //...
+
+  format:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: clang-format
+        run: git ls-files '*.h' '*.cc' | xargs clang-format --dry-run --Werror
