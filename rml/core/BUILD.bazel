@@ -125,3 +125,16 @@ rml_cc_test(
         ":tensor",
     ],
 )
+
+rml_cc_library(
+    name = "thread_pool",
+    srcs = ["thread_pool.cc"],
+    hdrs = ["thread_pool.h"],
+    visibility = ["//visibility:public"],
+    deps = [":check"],
+)
+
+rml_cc_test(
+    name = "thread_pool_test",
+    deps = [":thread_pool"],
+)

@@ -1,0 +1,98 @@
+#ifndef RML_CORE_THREAD_POOL_H_
+#define RML_CORE_THREAD_POOL_H_
+
+// A persistent pool of worker threads for data-parallel loops.
+// https://rayaq.ca/ml-models/gpu-execution
+//
+// ParallelFor splits [begin, end) into chunks and runs them on the workers and
+// the calling thread, returning once every chunk has finished. Chunk
+// boundaries depend only on the range, the grain and the thread count, never
+// on timing, so a reduction that writes one partial result per chunk is
+// deterministic. Dispatching a loop does not allocate.
+//
+// A ParallelFor issued from inside a running chunk runs serially on the
+// calling thread instead of deadlocking. Concurrent ParallelFor calls from
+// different threads are serialized.
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+namespace rml {
+
+class ThreadPool {
+ public:
+  // `num_threads` counts the calling thread, so 1 means no workers.
+  explicit ThreadPool(int num_threads);
+  ~ThreadPool();
+  ThreadPool(const ThreadPool&) = delete;
+  ThreadPool& operator=(const ThreadPool&) = delete;
+
+  // The process-wide pool, sized by the RML_NUM_THREADS environment variable
+  // or else std::thread::hardware_concurrency().
+  static ThreadPool& Default();
+
+  int num_threads() const { return static_cast<int>(workers_.size()) + 1; }
+
+  // Calls fn(chunk_begin, chunk_end) over disjoint chunks covering
+  // [begin, end), each at least `grain` long (except possibly the last).
+  template <class Fn>
+  void ParallelFor(std::int64_t begin, std::int64_t end, std::int64_t grain, Fn&& fn) {
+    if (end <= begin) return;
+    const std::int64_t n = end - begin;
+    const std::int64_t num_chunks = NumChunks(n, grain);
+    if (num_chunks == 1) {
+      fn(begin, end);
+      return;
+    }
+    const std::int64_t chunk_size = (n + num_chunks - 1) / num_chunks;
+    struct Context {
+      std::remove_reference_t<Fn>* fn;
+      std::int64_t begin, end, chunk_size;
+    } ctx{&fn, begin, end, chunk_size};
+    Run({[](const void* p, std::int64_t chunk) {
+           const auto& c = *static_cast<const Context*>(p);
+           const std::int64_t lo = c.begin + chunk * c.chunk_size;
+           const std::int64_t hi = lo + c.chunk_size < c.end ? lo + c.chunk_size : c.end;
+           (*c.fn)(lo, hi);
+         },
+         &ctx, (n + chunk_size - 1) / chunk_size});
+  }
+
+ private:
+  struct Job {
+    void (*run)(const void* ctx, std::int64_t chunk);
+    const void* ctx;
+    std::int64_t num_chunks;
+  };
+
+  std::int64_t NumChunks(std::int64_t n, std::int64_t grain) const;
+  void Run(const Job& job);
+  void WorkOn(const Job& job);
+  void WorkerLoop();
+
+  std::vector<std::thread> workers_;
+  std::mutex call_mutex_;  // Serializes concurrent Run calls.
+  std::mutex mutex_;
+  std::condition_variable start_cv_;
+  std::condition_variable done_cv_;
+  const Job* job_ = nullptr;
+  std::uint64_t generation_ = 0;
+  int pending_workers_ = 0;
+  bool stop_ = false;
+  std::atomic<std::int64_t> next_chunk_{0};
+};
+
+// ThreadPool::Default().ParallelFor(...).
+template <class Fn>
+void ParallelFor(std::int64_t begin, std::int64_t end, std::int64_t grain, Fn&& fn) {
+  ThreadPool::Default().ParallelFor(begin, end, grain, std::forward<Fn>(fn));
+}
+
+}  // namespace rml
+
+#endif  // RML_CORE_THREAD_POOL_H_
