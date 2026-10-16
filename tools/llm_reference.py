@@ -107,7 +107,7 @@ class CastWeights:
 
 def forward(cfg, w, tokens, dtype=np.float64):
     arch = cfg["model_type"]
-    eps = cfg["rms_norm_eps"]
+    eps = cfg.get("rms_norm_eps", 1e-5 if arch in ("mixtral", "olmoe") else 1e-6)
     heads, kv_heads = cfg["num_attention_heads"], cfg["num_key_value_heads"]
     head_dim = cfg.get("head_dim", cfg["hidden_size"] // heads)
     n = len(tokens)

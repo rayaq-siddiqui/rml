@@ -115,6 +115,7 @@ TEST(ConfigTest, MixtralExperts) {
   EXPECT_EQ(config->num_experts, 8);
   EXPECT_EQ(config->num_experts_per_token, 2);
   EXPECT_TRUE(config->normalize_expert_weights);
+  EXPECT_FLOAT_EQ(config->rms_norm_eps, 1e-5f);
   EXPECT_EQ(ParameterCount(*config), 46'702'792'704);
 }
 
@@ -146,6 +147,7 @@ TEST(ConfigTest, OlmoeNormsSpanEveryHead) {
   EXPECT_FALSE(config->normalize_expert_weights);
   EXPECT_TRUE(config->qk_norm);
   EXPECT_TRUE(config->qk_norm_whole);
+  EXPECT_FLOAT_EQ(config->rms_norm_eps, 1e-5f);
   // OLMoE-1B-7B: 6.9 billion parameters, 1.3 billion of them active.
   EXPECT_EQ(ParameterCount(*config), 6'919'161'856);
 

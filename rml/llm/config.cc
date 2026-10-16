@@ -323,7 +323,10 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
   RML_ASSIGN_OR_RETURN(config.head_dim,
                        IntOr(root, "head_dim", config.hidden_size / config.num_heads));
   RML_ASSIGN_OR_RETURN(config.max_position, RequiredInt(root, "max_position_embeddings"));
-  RML_ASSIGN_OR_RETURN(config.rms_norm_eps, FloatOr(root, "rms_norm_eps", 1e-6f));
+  // The defaults of transformers' config classes, which some checkpoints rely on.
+  const bool wide_eps = config.architecture == "mixtral" || config.architecture == "olmoe";
+  RML_ASSIGN_OR_RETURN(config.rms_norm_eps,
+                       FloatOr(root, "rms_norm_eps", wide_eps ? 1e-5f : 1e-6f));
   RML_ASSIGN_OR_RETURN(config.rope_theta, FloatOr(root, "rope_theta", 10000.0f));
   if (Has(root, "rope_parameters")) {
     const Json& rope = root["rope_parameters"];
