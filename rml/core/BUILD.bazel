@@ -69,3 +69,35 @@ rml_cc_test(
     name = "shape_test",
     deps = [":shape"],
 )
+
+rml_cc_library(
+    name = "strided",
+    hdrs = ["strided.h"],
+    visibility = ["//rml:__subpackages__"],
+    deps = [":shape"],
+)
+
+rml_cc_library(
+    name = "tensor",
+    srcs = ["tensor.cc"],
+    hdrs = ["tensor.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":allocator",
+        ":check",
+        ":dtype",
+        ":shape",
+        ":status",
+        ":strided",
+    ],
+)
+
+rml_cc_test(
+    name = "tensor_test",
+    deps = [
+        ":dtype",
+        ":shape",
+        ":status",
+        ":tensor",
+    ],
+)

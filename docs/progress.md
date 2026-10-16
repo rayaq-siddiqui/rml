@@ -19,7 +19,7 @@ Current phase: **1 — Core**.
 - [x] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
 - [x] Apache-2.0 LICENSE; dependency licenses audited
 - [x] 64-byte aligned allocator, bump arena with reset/markers, allocation counter
-- [ ] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
+- [x] `Shape`, `Strides`, `Tensor` with shared storage, views vs copies, reshape / transpose / permute / slice, `contiguous()`
 - [ ] Broadcasting rules + elementwise ops (unary, binary), reductions (sum, mean, max, argmax) over an axis
 - [ ] Persistent thread pool with `parallel_for`
 - [ ] Naive reference GEMM (`linalg::matmul_ref`) + batched matmul
@@ -121,6 +121,5 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Confirm the Bazel CI matrix is green on `macos-14`.
-2. Aligned allocator, arena and allocation counter; then Shape/Strides/Tensor, ops,
-   thread pool, reference GEMM.
+1. Broadcasting elementwise ops and reductions over `Tensor`.
+2. Persistent thread pool with `ParallelFor`, then the reference GEMM in `rml/linalg`.
