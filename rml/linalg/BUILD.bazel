@@ -193,3 +193,30 @@ rml_cc_test(
         "//rml/random:philox",
     ],
 )
+
+rml_cc_library(
+    name = "svd",
+    srcs = ["svd.cc"],
+    hdrs = ["svd.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":matrix",
+        "//rml/core:check",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "svd_test",
+    deps = [
+        ":matmul",
+        ":matrix",
+        ":svd",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
