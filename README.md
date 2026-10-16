@@ -65,6 +65,14 @@ length the LSTM handles (`[seed] [length] [epochs] [lr]`):
 bazel run --config=opt //examples/ssm
 ```
 
+Pretrain a small encoder-only transformer by masked-token prediction on palindromes, next
+to the same network under a causal mask, which cannot see the mirror token ahead of it
+(`[seed] [epochs]`):
+
+```sh
+bazel run --config=opt //examples/encoder
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

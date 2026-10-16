@@ -1,0 +1,53 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "encoder_lib",
+    srcs = ["encoder.cc"],
+    hdrs = ["encoder.h"],
+    visibility = ["//examples:__subpackages__"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:classification",
+        "//rml/nn:embedding",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/nn:normalization",
+        "//rml/nn:transformer",
+        "//rml/optim:adam",
+        "//rml/optim:schedule",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "encoder",
+    srcs = ["main.cc"],
+    deps = [":encoder_lib"],
+)
+
+rml_cc_test(
+    name = "encoder_test",
+    size = "medium",
+    srcs = ["encoder_test.cc"],
+    deps = [
+        ":encoder_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:philox",
+    ],
+)
