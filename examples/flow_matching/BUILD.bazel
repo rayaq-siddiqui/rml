@@ -1,0 +1,52 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "flow_matching_lib",
+    srcs = ["flow_matching.cc"],
+    hdrs = ["flow_matching.h"],
+    deps = [
+        "//examples/diffusion:diffusion_lib",
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/data:dataset",
+        "//rml/losses:regression",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/optim:schedule",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "flow_matching",
+    srcs = ["main.cc"],
+    deps = [":flow_matching_lib"],
+)
+
+rml_cc_test(
+    name = "flow_matching_test",
+    size = "large",
+    deps = [
+        ":flow_matching_lib",
+        "//examples/diffusion:diffusion_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)

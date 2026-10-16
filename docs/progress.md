@@ -85,6 +85,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] RNN versus LSTM example: `examples/rnn` trains both on the adding problem with 50 steps; the LSTM reaches a test MSE of 0.002 to 0.01 across seeds while the RNN stays at the 1/6 of predicting the mean
 - [x] VAE: `examples/vae` trains an MLP VAE with a 2-D latent on 8x8 bars images (one row and one column lit, 64 images); reconstructions are 99.9 to 100% pixel-accurate, and decoding N(0, I) samples gives exactly valid images 20 to 50% of the time, reaching 50 to 60 of the 64
 - [x] Diffusion toy: `examples/diffusion` trains a DDPM (linear betas over 100 steps, an MLP noise predictor on sinusoidal timestep features, warmup-cosine learning rate) on eight Gaussians on a ring; 74 to 81% of samples land within 3 sd of a mode across seeds (N(0, I): 5%), split 10 to 15% per mode
+- [x] Flow matching: `examples/flow_matching` regresses the straight-path velocity x1 - x0 with the same MLP on Fourier time features and samples by Euler steps from N(0, I) on the same ring; one step lands every sample near the centre, 4 steps put 41 to 48% within 3 sd of a mode and 32 steps 63 to 75%, split 9 to 15% per mode
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
 ## Concept coverage
@@ -114,7 +115,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | architectures | cnns, rnns-and-lstms, transformer, autoencoders, mixture-of-experts | nn, llm |
 | architectures | graph-neural-networks, vision-transformer, state-space-models | Phase 7 examples |
 | generative | autoregressive-models | llm |
-| generative | variational-autoencoders, gans, diffusion-models, diffusion-unet, flow-matching | Phase 7 examples |
+| generative | variational-autoencoders, diffusion-models, flow-matching | examples (vae, diffusion, flow_matching) |
+| generative | gans, diffusion-unet | Phase 7 examples |
 | language-models | tokenization, embeddings, positional-encoding, attention, decoder-only-llm, decoding, kv-cache | llm |
 | language-models | encoder-only, pretraining, fine-tuning, preference-optimization | Phase 7 examples |
 | retrieval | similarity-search, vector-indexes | retrieval |
@@ -156,6 +158,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 1. On the Mac: real-weight golden tests (SmolLM2-135M first), NEON kernels and benchmarks
    against llama.cpp, the Metal backend, and a measured speculative-decoding speedup.
 2. Gemma 3's tokenizer and chat template once real weights are available.
-3. Concept pages still marked "Phase 7 examples" in the coverage table: gans, flow-matching,
+3. Concept pages still marked "Phase 7 examples" in the coverage table: gans,
    graph-neural-networks, vision-transformer, state-space-models, encoder-only,
    fine-tuning, preference-optimization and time-series, each as a small tested example.

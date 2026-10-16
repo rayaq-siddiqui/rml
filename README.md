@@ -64,6 +64,12 @@ Train a denoising diffusion model on eight Gaussians on a ring and plot its samp
 bazel run --config=opt //examples/diffusion
 ```
 
+Train flow matching on the same ring and compare how many Euler steps its sampler needs:
+
+```sh
+bazel run --config=opt //examples/flow_matching
+```
+
 Compare value iteration, Q-learning and SARSA on cliff walking (`[seed] [episodes]`):
 
 ```sh
