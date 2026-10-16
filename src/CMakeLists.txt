@@ -1,4 +1,5 @@
 add_library(rml
+  core/status.cpp
   core/version.cpp
 )
 add_library(rml::rml ALIAS rml)

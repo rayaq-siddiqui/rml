@@ -55,7 +55,7 @@ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build --output-on-failure
 
-cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRML_SANITIZE=ON
+cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DRML_SANITIZE=ON  # add -DCMAKE_CXX_COMPILER=g++ in the cloud container: its clang has no sanitizer runtime
 cmake --build build-asan && ctest --test-dir build-asan --output-on-failure
 ```
 
