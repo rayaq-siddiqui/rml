@@ -57,6 +57,9 @@ Variable MeanAll(const Variable& x);
 // --- Along an axis ---
 Variable Softmax(const Variable& x, int axis);     // y (g - sum(g y))
 Variable LogSoftmax(const Variable& x, int axis);  // g - softmax(x) sum(g)
+// Gathers along `axis` by an i32 index (see rml::IndexSelect). The gradient
+// scatter-adds g back to the picked positions: dx = IndexAdd(0, axis, index, g).
+Variable IndexSelect(const Variable& x, int axis, const Tensor& index);
 
 // --- Linear algebra ---
 // NumPy matmul semantics, as rml::linalg::MatMul. For C = A B:

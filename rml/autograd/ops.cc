@@ -360,6 +360,13 @@ Variable Slice(const Variable& x, int axis, std::int64_t start, std::int64_t end
                 });
 }
 
+Variable IndexSelect(const Variable& x, int axis, const Tensor& index) {
+  return Record(rml::IndexSelect(x.value(), axis, index), "IndexSelect", {x},
+                [shape = x.shape(), axis, index](const Tensor& g, std::span<const bool>) {
+                  return std::vector<Tensor>{rml::IndexAdd(Tensor::Zeros(shape), axis, index, g)};
+                });
+}
+
 Variable Select(const Variable& x, int axis, std::int64_t index) {
   return Record(x.value().Select(axis, index), "Select", {x},
                 [shape = x.shape(), axis, index](const Tensor& g, std::span<const bool>) {
