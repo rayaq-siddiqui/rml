@@ -9,7 +9,7 @@ and every module has tests that pass in CI. Memory math: [`docs/models.md`](mode
 
 ## Status
 
-Current phase: **1 — Core**.
+Current phase: **2 — Autograd + nn + optim + data**. Phase 1 is complete.
 
 ## Phase 1 — Core
 
@@ -24,6 +24,8 @@ Current phase: **1 — Core**.
 - [x] Persistent thread pool with `ParallelFor` (no allocation per dispatch, nested calls run inline)
 - [x] Reference GEMM (`linalg::GemmRef`, double accumulation), blocked threaded `Gemm`, batched broadcasting `MatMul` / `MatMulRef`, `Dot`
 - [x] README with build instructions
+- [x] Google Benchmark wiring; GEMM benchmark
+- [x] docs/architecture.md, docs/kernels.md
 
 ## Phase 2 — Autograd + nn + optim + data
 
@@ -121,5 +123,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Reference GEMM and batched matmul in `rml/linalg`.
-2. docs/architecture.md and docs/kernels.md to close Phase 1.
+1. `rml/autograd`: reverse-mode tape over `Tensor`, `NoGrad` scope, `Detach`, custom
+   `Function`, numerical gradient checker; gradients for every core op and `MatMul`.
+2. `rml/random`: Philox counter-based RNG and distributions.
+3. `rml/nn`, `rml/losses`, `rml/optim`, `rml/data`, then the MLP example.

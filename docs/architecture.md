@@ -1,0 +1,99 @@
+# Architecture
+
+`rml` has two jobs that share one codebase: readable reference implementations of the
+concepts on https://rayaq.ca/ml-models, and a CPU-first LLM inference engine. They meet
+in the tensor type. Training code (autograd, `nn`, `optim`) is written for clarity; the
+decode loop calls fused kernels in `backend` that are tested against the readable
+versions.
+
+## Module layering
+
+Each module is a directory under `rml/` with one Bazel `cc_library` per header. A module
+may depend only on modules above it in this list:
+
+| Module | Contents | Depends on |
+|---|---|---|
+| `core` | `Status` / `Expected`, `RML_CHECK`, `DType`, aligned allocator and `Arena`, `Shape`, `Tensor`, elementwise ops and reductions, `ThreadPool` | — |
+| `linalg` | `GemmRef`, `Gemm`, `MatMul`, later LU / QR / Cholesky / eigen / SVD | core |
+| `random` | Philox RNG, distributions | core |
+| `autograd` | Tape, `Variable`, differentiable ops, gradient checker | core, linalg |
+| `nn`, `losses`, `optim` | Modules, losses, optimizers | autograd, random |
+| `data`, `metrics`, `classical` | Datasets and loaders, metrics, classical models | core, linalg, random |
+| `quant` | Q8_0 / Q4 quantize and dequantize, quantized dot products | core |
+| `backend` | Kernel dispatch: scalar reference, NEON, Accelerate, Metal | core, linalg, quant |
+| `io` | Checkpoints, safetensors and GGUF over `mmap` | core |
+| `llm` | Tokenizers, config-driven `DecoderLM`, KV cache, sampling, chat templates | backend, io, quant |
+| `profile` | Timers, counters, RSS | core |
+
+`examples/` holds entry points (training demos, `rml-chat`). They parse flags and print;
+all logic they call lives in a library so it can be unit-tested.
+
+## Tensors
+
+A `Tensor` is a typed, strided view into shared `Storage`:
+
+- `Storage` owns a 64-byte aligned heap buffer, or wraps external memory (an `mmap`ed
+  weight file) and holds a keep-alive handle for it.
+- `Tensor` = storage pointer + `DType` + `Shape` + `Strides` (in elements) + element
+  offset. Copying a `Tensor` copies the handle, not the data.
+- `Reshape` (when strides allow), `View`, `Transpose`, `Permute`, `Slice`, `Select`,
+  `Squeeze`, `Unsqueeze` and `Expand` return views; `Contiguous`, `Clone` and `To`
+  copy. A broadcast (`Expand`) is a stride of 0.
+- Quantized dtypes (`Q8_0`, `Q4_0`) are stored as blocks of 32 elements. Views may not
+  split a block, so the last axis can be sliced only on block boundaries and never
+  transposed.
+
+Ops in `rml/core/ops.h` and `rml/linalg/matmul.h` accept any strided input and return a
+new contiguous tensor. Strided iteration goes through `internal::ForEachRow`, which
+visits each innermost row with per-operand offsets, so every op has one inner loop over
+a row instead of index arithmetic per element.
+
+## Errors
+
+- Recoverable failures (bad file, unsupported config, out of memory on a large
+  allocation) return `rml::Status` or `rml::Expected<T>`. Nothing in the library throws.
+- Programmer errors (shape mismatch, wrong dtype, out-of-range axis) fail an
+  `RML_CHECK`, which prints the condition and message and aborts. `RML_DCHECK` is the
+  debug-only form for hot paths. Death tests cover the checks.
+
+## Memory
+
+- Tensor buffers come from `AlignedAlloc`, which keeps process-wide counters
+  (`GetAllocationStats`). The decode loop's zero-allocation guarantee is a test: run
+  N tokens, assert the allocation count did not change.
+- Per-step scratch (attention scores, quantized activations) comes from an `Arena`
+  that is reset at the start of each step; its high-water mark is sized once at load.
+- Weights are never copied into the heap. `io` maps the file and creates tensors that
+  wrap the mapped pages, so resident memory is the pages the OS has faulted in. See
+  [models.md](models.md) for the budget.
+
+## Threads
+
+`ThreadPool` keeps `n - 1` workers parked on a condition variable; the calling thread is
+the n-th. `ParallelFor(begin, end, grain, fn)` cuts the range into at most four chunks
+per thread, never smaller than `grain`, and threads claim chunks from an atomic counter.
+The chunk boundaries depend only on the range, the grain and the thread count, so
+results are bit-for-bit reproducible for a fixed thread count. A dispatch allocates
+nothing, and a `ParallelFor` issued from inside a parallel region runs inline, so
+kernels can be composed without deadlock or oversubscription. The default pool is sized
+by `RML_NUM_THREADS` or the hardware concurrency.
+
+## Kernels and dispatch
+
+Every optimized kernel has a scalar reference in the same module and a test comparing
+the two over a sweep of shapes (exact for integer kernels, a stated tolerance for
+floating point). `backend` chooses an implementation at load time from compile-time
+feature checks (`__ARM_NEON`, `__ARM_FEATURE_DOTPROD`, `__ARM_FEATURE_MATMUL_INT8`) and
+build flags (Accelerate, Metal), and the decode loop calls through the chosen table.
+[kernels.md](kernels.md) records each kernel's tiling and measured speed.
+
+## Decode loop (Phase 4–5)
+
+1. Load: parse the config, `mmap` the weights, build the tokenizer, size the KV cache
+   and the step arena from the config.
+2. Prefill: run the prompt in chunks of up to 512 tokens through GEMM-shaped kernels;
+   compute logits only for the last position.
+3. Decode: per token, for each layer run RMSNorm + quantize, the QKV GEMV, RoPE in
+   place, append to the KV cache, fused attention, the output GEMV and residual add,
+   then RMSNorm + quantize and the SwiGLU FFN; then the final norm, the LM head and
+   sampling. Every buffer is preallocated; the loop allocates nothing.
