@@ -1,0 +1,110 @@
+#include "rml/linalg/gemm.h"
+
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <tuple>
+#include <vector>
+
+#include "gtest/gtest.h"
+#include "rml/core/thread_pool.h"
+
+namespace rml::linalg {
+namespace {
+
+std::vector<float> RandomMatrix(std::int64_t size, std::mt19937& rng) {
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+  std::vector<float> v(static_cast<std::size_t>(size));
+  for (float& x : v) x = dist(rng);
+  return v;
+}
+
+TEST(GemmRefTest, SmallKnownProduct) {
+  const float a[] = {1, 2, 3, 4, 5, 6};     // 2 x 3
+  const float b[] = {7, 8, 9, 10, 11, 12};  // 3 x 2
+  float c[4];
+  GemmRef(RowMajor(a, 2, 3, 3), RowMajor(b, 3, 2, 2), c, 2);
+  EXPECT_FLOAT_EQ(c[0], 58);
+  EXPECT_FLOAT_EQ(c[1], 64);
+  EXPECT_FLOAT_EQ(c[2], 139);
+  EXPECT_FLOAT_EQ(c[3], 154);
+}
+
+TEST(GemmRefTest, AlphaBetaAndTransposedViews) {
+  const float a[] = {1, 2, 3, 4};  // A = [[1, 2], [3, 4]]
+  float c[] = {1, 1, 1, 1};
+  const MatrixView av = RowMajor(a, 2, 2, 2);
+  // C = 2 * A^T A + 3 * C; A^T A = [[10, 14], [14, 20]].
+  GemmRef(av.Transposed(), av, c, 2, 2.0f, 3.0f);
+  EXPECT_FLOAT_EQ(c[0], 23);
+  EXPECT_FLOAT_EQ(c[1], 31);
+  EXPECT_FLOAT_EQ(c[2], 31);
+  EXPECT_FLOAT_EQ(c[3], 43);
+}
+
+TEST(GemmRefTest, BetaZeroIgnoresGarbageInC) {
+  const float a[] = {2};
+  const float b[] = {3};
+  float c[] = {std::numeric_limits<float>::quiet_NaN()};
+  GemmRef(RowMajor(a, 1, 1, 1), RowMajor(b, 1, 1, 1), c, 1);
+  EXPECT_FLOAT_EQ(c[0], 6);
+}
+
+TEST(GemmDeathTest, InnerDimensionsMustMatch) {
+  const float x[6] = {};
+  float c[6];
+  EXPECT_DEATH(GemmRef(RowMajor(x, 2, 3, 3), RowMajor(x, 2, 3, 3), c, 3), "inner dimensions");
+  EXPECT_DEATH(Gemm(RowMajor(x, 2, 3, 3), RowMajor(x, 2, 3, 3), c, 3), "inner dimensions");
+}
+
+// (m, n, k, transpose_a, transpose_b, threads)
+using GemmCase = std::tuple<int, int, int, bool, bool, int>;
+
+class GemmMatchesReference : public ::testing::TestWithParam<GemmCase> {};
+
+TEST_P(GemmMatchesReference, WithinTolerance) {
+  const auto [m, n, k, trans_a, trans_b, threads] = GetParam();
+  std::mt19937 rng(1234);
+  const std::vector<float> a = RandomMatrix(std::int64_t{m} * k, rng);
+  const std::vector<float> b = RandomMatrix(std::int64_t{k} * n, rng);
+  // Stored transposed when requested, then viewed back as m x k / k x n.
+  const MatrixView av =
+      trans_a ? RowMajor(a.data(), k, m, m).Transposed() : RowMajor(a.data(), m, k, k);
+  const MatrixView bv =
+      trans_b ? RowMajor(b.data(), n, k, k).Transposed() : RowMajor(b.data(), k, n, n);
+  const std::int64_t ldc = n + 3;  // Padding columns must be left alone.
+  std::vector<float> init = RandomMatrix(std::int64_t{m} * ldc, rng);
+  std::vector<float> expected = init;
+  std::vector<float> actual = init;
+
+  GemmRef(av, bv, expected.data(), ldc, 0.5f, -1.5f);
+  ThreadPool pool(threads);
+  Gemm(av, bv, actual.data(), ldc, 0.5f, -1.5f, pool);
+
+  // f32 accumulation over k terms of magnitude <= 1 against a double reference.
+  const float tolerance = 1e-6f * static_cast<float>(k + 1) * 4.0f;
+  for (int i = 0; i < m; ++i) {
+    for (std::int64_t j = 0; j < ldc; ++j) {
+      const auto idx = static_cast<std::size_t>(i * ldc + j);
+      if (j < n) {
+        ASSERT_NEAR(actual[idx], expected[idx], tolerance) << "at (" << i << ", " << j << ")";
+      } else {
+        ASSERT_EQ(actual[idx], init[idx]) << "padding overwritten at row " << i;
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Shapes, GemmMatchesReference,
+    ::testing::Values(GemmCase{1, 1, 1, false, false, 1}, GemmCase{3, 5, 7, false, false, 1},
+                      GemmCase{0, 4, 4, false, false, 2}, GemmCase{4, 0, 4, false, false, 2},
+                      GemmCase{4, 4, 0, false, false, 2}, GemmCase{17, 33, 300, false, false, 4},
+                      GemmCase{17, 33, 300, true, false, 4}, GemmCase{17, 33, 300, false, true, 4},
+                      GemmCase{17, 33, 300, true, true, 4}, GemmCase{128, 96, 513, false, false, 8},
+                      GemmCase{1, 1000, 64, false, true, 4},
+                      GemmCase{1000, 1, 64, false, false, 4}));
+
+}  // namespace
+}  // namespace rml::linalg

@@ -1,0 +1,53 @@
+load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "gemm",
+    srcs = ["gemm.cc"],
+    hdrs = ["gemm.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
+    name = "matmul",
+    srcs = ["matmul.cc"],
+    hdrs = ["matmul.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":gemm",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:strided",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "gemm_test",
+    deps = [
+        ":gemm",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_test(
+    name = "matmul_test",
+    deps = [
+        ":matmul",
+        "//rml/core:ops",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)

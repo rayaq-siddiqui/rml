@@ -1,0 +1,49 @@
+#ifndef RML_LINALG_GEMM_H_
+#define RML_LINALG_GEMM_H_
+
+// General matrix multiply on raw f32 matrices: C = alpha * A B + beta * C.
+// https://rayaq.ca/ml-models/matrix-multiplication
+//
+// Matrices are described by MatrixView, which carries a row and a column
+// stride, so a transposed operand is just a view with its strides swapped and
+// costs nothing to form. GemmRef is the scalar reference every faster kernel
+// is tested against; Gemm is the portable cache-blocked, threaded version.
+
+#include <cstdint>
+
+#include "rml/core/thread_pool.h"
+
+namespace rml::linalg {
+
+struct MatrixView {
+  const float* data = nullptr;
+  std::int64_t rows = 0;
+  std::int64_t cols = 0;
+  std::int64_t row_stride = 0;
+  std::int64_t col_stride = 1;
+
+  float operator()(std::int64_t r, std::int64_t c) const {
+    return data[r * row_stride + c * col_stride];
+  }
+  MatrixView Transposed() const { return {data, cols, rows, col_stride, row_stride}; }
+};
+
+// A rows x cols row-major matrix with leading dimension `ld` (>= cols).
+inline MatrixView RowMajor(const float* data, std::int64_t rows, std::int64_t cols,
+                           std::int64_t ld) {
+  return {data, rows, cols, ld, 1};
+}
+
+// C is a.rows x b.cols, row-major with leading dimension ldc. When beta is 0, C
+// is overwritten without being read, so it may hold garbage (even NaN).
+// RML_CHECKs that a.cols == b.rows.
+void GemmRef(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha = 1.0f,
+             float beta = 0.0f);
+
+// Same contract as GemmRef. Splits the rows of C across `pool`.
+void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha = 1.0f,
+          float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
+
+}  // namespace rml::linalg
+
+#endif  // RML_LINALG_GEMM_H_
