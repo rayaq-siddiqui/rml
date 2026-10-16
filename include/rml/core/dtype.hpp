@@ -1,0 +1,104 @@
+#pragma once
+
+// Element types and their storage layouts.
+// https://rayaq.ca/ml-models/tensors-and-shapes
+// https://rayaq.ca/ml-models/mixed-precision
+// https://rayaq.ca/ml-models/quantization
+//
+// Quantized types are stored in blocks of 32 elements that share one f16
+// scale. The block layouts match GGUF's Q8_0 and Q4_0 byte for byte so GGUF
+// tensors can be used in place from an mmap.
+
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <string_view>
+
+namespace rml {
+
+enum class DType : std::uint8_t {
+  kF32,
+  kF16,
+  kBF16,
+  kI8,
+  kI32,
+  kQ8_0,
+  kQ4_0,
+};
+
+std::string_view dtype_name(DType dtype);
+
+// Elements per storage block: 1 for plain types, 32 for block-quantized ones.
+std::size_t dtype_block_elems(DType dtype);
+std::size_t dtype_block_bytes(DType dtype);
+bool dtype_is_quantized(DType dtype);
+bool dtype_is_floating(DType dtype);
+
+// Bytes needed for `numel` elements. RML_CHECKs that numel is a whole number
+// of blocks.
+std::size_t dtype_storage_bytes(DType dtype, std::size_t numel);
+
+// IEEE 754 binary16. Conversion from f32 rounds to nearest, ties to even, and
+// produces subnormals, infinities and quiet NaNs like hardware does.
+struct Float16 {
+  std::uint16_t bits = 0;
+
+  static constexpr Float16 from_bits(std::uint16_t b) { return Float16{b}; }
+  static Float16 from_float(float f);
+  float to_float() const;
+};
+
+// bfloat16: the top 16 bits of an f32, rounded to nearest even.
+struct BFloat16 {
+  std::uint16_t bits = 0;
+
+  static constexpr BFloat16 from_bits(std::uint16_t b) { return BFloat16{b}; }
+  static BFloat16 from_float(float f);
+  float to_float() const { return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16); }
+};
+
+inline constexpr std::size_t kQuantBlock = 32;
+
+// x[i] = d * qs[i]
+struct BlockQ8_0 {
+  Float16 d;
+  std::int8_t qs[kQuantBlock];
+};
+
+// x[i]      = d * ((qs[i] & 0xF) - 8)   for i in [0, 16)
+// x[i + 16] = d * ((qs[i] >> 4) - 8)
+struct BlockQ4_0 {
+  Float16 d;
+  std::uint8_t qs[kQuantBlock / 2];
+};
+
+static_assert(sizeof(Float16) == 2 && sizeof(BFloat16) == 2);
+static_assert(sizeof(BlockQ8_0) == 34);
+static_assert(sizeof(BlockQ4_0) == 18);
+
+template <class T>
+struct dtype_of;
+template <>
+struct dtype_of<float> {
+  static constexpr DType value = DType::kF32;
+};
+template <>
+struct dtype_of<Float16> {
+  static constexpr DType value = DType::kF16;
+};
+template <>
+struct dtype_of<BFloat16> {
+  static constexpr DType value = DType::kBF16;
+};
+template <>
+struct dtype_of<std::int8_t> {
+  static constexpr DType value = DType::kI8;
+};
+template <>
+struct dtype_of<std::int32_t> {
+  static constexpr DType value = DType::kI32;
+};
+template <class T>
+inline constexpr DType dtype_of_v = dtype_of<T>::value;
+
+}  // namespace rml

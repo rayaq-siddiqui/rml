@@ -9,6 +9,7 @@ set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(rml_tests
+  core/dtype_test.cpp
   core/status_test.cpp
   core/version_test.cpp
 )

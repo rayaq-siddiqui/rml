@@ -1,4 +1,5 @@
 add_library(rml
+  core/dtype.cpp
   core/status.cpp
   core/version.cpp
 )
