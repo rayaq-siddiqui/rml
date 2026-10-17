@@ -3,7 +3,8 @@
 
 Fetches the files rml reads: the configs, tokenizer.json and the safetensors
 weights, sharded or not. A file already on disk with the expected size is
-skipped. Gated models (Llama, Gemma) need a token with access in $HF_TOKEN.
+skipped, and a transfer that ends short of it is retried. Gated models
+(Llama, Gemma) need a token with access in $HF_TOKEN.
 Run from the repo root:
 
     python3 tools/download_model.py HuggingFaceTB/SmolLM2-135M-Instruct
@@ -15,10 +16,12 @@ import json
 import os
 import pathlib
 import shutil
+import sys
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HUB = "https://huggingface.co"
+ATTEMPTS = 3
 
 
 def request(url):
@@ -62,8 +65,16 @@ def main():
             continue
         print(f"{name} ({(size or 0) / 2**20:.1f} MiB)", flush=True)
         partial = path.with_suffix(path.suffix + ".partial")
-        with request(f"{HUB}/{args.repo}/resolve/{info['sha']}/{name}") as r, open(partial, "wb") as f:
-            shutil.copyfileobj(r, f, length=1 << 20)
+        url = f"{HUB}/{args.repo}/resolve/{info['sha']}/{name}"
+        for attempt in range(1, ATTEMPTS + 1):
+            with request(url) as r, open(partial, "wb") as f:
+                shutil.copyfileobj(r, f, length=1 << 20)
+            got = partial.stat().st_size
+            if size is None or got == size:
+                break
+            print(f"  got {got} of {size} bytes (attempt {attempt} of {ATTEMPTS})", flush=True)
+        else:
+            sys.exit(f"{name}: download ended short {ATTEMPTS} times")
         partial.rename(path)
     print(f"{args.repo}@{info['sha'][:12]} in {dest}")
 
