@@ -144,6 +144,14 @@ nearest caption, next to a classifier that has no output for them
 bazel run --config=opt //examples/multimodal
 ```
 
+Distill a large teacher MLP into a student with 1/160 of its parameters from a 1000-example
+transfer set, next to the same student on hard labels (`[seed] [temperature] [alpha]
+[transfer_size]`):
+
+```sh
+bazel run --config=opt //examples/distillation
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
