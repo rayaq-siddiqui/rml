@@ -1,0 +1,49 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "multimodal_lib",
+    srcs = ["multimodal.cc"],
+    hdrs = ["multimodal.h"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/losses:classification",
+        "//rml/nn:activation",
+        "//rml/nn:conv",
+        "//rml/nn:embedding",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "multimodal",
+    srcs = ["main.cc"],
+    deps = [":multimodal_lib"],
+)
+
+rml_cc_test(
+    name = "multimodal_test",
+    size = "medium",
+    srcs = ["multimodal_test.cc"],
+    deps = [
+        ":multimodal_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)

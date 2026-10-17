@@ -135,6 +135,15 @@ randomized trial (`[seed] [confounding] [nonlinearity] [replicates]`):
 bazel run --config=opt //examples/causal_inference
 ```
 
+Train a CLIP-style image encoder and caption encoder contrastively on captioned glyph images,
+then label images of shape, size and position combinations never seen in training by their
+nearest caption, next to a classifier that has no output for them
+(`[seed] [epochs] [temperature] [train_size]`):
+
+```sh
+bazel run --config=opt //examples/multimodal
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
