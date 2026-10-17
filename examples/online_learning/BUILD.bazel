@@ -1,0 +1,34 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "online_learning_lib",
+    srcs = ["online_learning.cc"],
+    hdrs = ["online_learning.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/linalg:cholesky",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "online_learning",
+    srcs = ["main.cc"],
+    deps = [":online_learning_lib"],
+)
+
+rml_cc_test(
+    name = "online_learning_test",
+    size = "small",
+    srcs = ["online_learning_test.cc"],
+    deps = [":online_learning_lib"],
+)

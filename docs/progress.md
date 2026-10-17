@@ -99,6 +99,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Collaborative filtering: `examples/collaborative_filtering` predicts held-out ratings of a synthetic 400 x 250 matrix (rank-4 tastes plus user and item biases, 15% observed, noise 0.3); over seeds 0 to 3 the test RMSE falls from 1.20 to 1.33 for the global mean to 1.00 to 1.10 for ridge-shrunk biases, 0.74 to 0.81 for item-item kNN on the bias residuals and 0.35 to 0.36 for rank-4 matrix factorization by alternating least squares. At rank 16 the factorization holds 0.43 to 0.45 with lambda 2 but reaches 1.6 to 1.8 with lambda 1e-3 while fitting the training ratings to 0.11 to 0.13
 - [x] Learning to rank: `examples/learning_to_rank` fits one linear scorer three ways on queries whose rare exact-match feature decides the top grade while a second feature orders the bulk; over seeds 0 to 3 LambdaRank (RankNet gradients scaled by |delta NDCG|) reaches a test NDCG@5 of 0.75 to 0.76 against 0.64 to 0.69 for least-squares regression and 0.61 to 0.66 for RankNet, by weighting the exact-match feature 1.3 to 1.5 times the bulk one, while RankNet orders the most pairs correctly (0.86 to 0.87 against 0.76 to 0.78). Tests check NDCG by hand and the RankNet gradient numerically
 - [x] Two-tower retrieval: `examples/two_tower` trains user and item towers (two-layer MLPs to 16-d embeddings) with an in-batch softmax on clicks sampled from a hidden affinity plus item popularity, with and without the logQ correction (each in-batch logit minus its item's log click share); on held-out users (seed 0) logQ reaches a warm recall@10 of 27.7% against 7.7% uncorrected, 20.4% for popularity and 29.1% for the true logits, and on items never seen in training 46.2% against 9.0% for popularity (50.5% true). Seeds 1 to 3 agree. An IVF index over the item embeddings (32 lists, 8 probes) returns 79% to 95% of the exact top 10 while scoring 10% to 24% of items. Tests check the split and recall by hand
+- [x] Online learning: `examples/online_learning` scores logistic learners prequentially (test, then train) on a 20-feature stream whose 5 informative weights are redrawn at step 10000 of 20000; on seed 0 a batch model fit on the first 1000 steps falls to 50.6% accuracy after the drift, SGD with step 0.5 / sqrt(t) matches the true model before it (log loss 0.360 against 0.354) but recovers slowly (58.2% accuracy in the next 1000 steps), a constant step 0.05 recovers fastest (76.0%) at a higher settled loss, and FTRL-proximal tracks in between while keeping 8 of 20 weights nonzero. Seeds 1 to 3 give the same orderings. Tests check an SGD and an FTRL step by hand and the batch Newton fit against the true weights
 - [x] Retrieval-augmented generation: `examples/rag` gives 64 entities one fact each in a knowledge base, retrieves the top 3 passages by cosine similarity for a noisy question embedding (recall@3 99.7%), and trains a two-layer causal reader on passages with fresh random values so it has to read rather than memorise; over seeds 0 to 3 the reader answers about 99% of questions on trained facts, held-out entities and facts edited after training, while the same network trained closed-book scores 100% on trained facts, 0 to 14% on held-out entities (chance 6.25%) and 0% on edited facts, giving the stale value every time
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
@@ -151,7 +152,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | inference | distillation, model-serving, monitoring-and-drift | — |
 | specialized | reinforcement-learning | examples/rl |
 | specialized | time-series | examples (time_series) |
-| specialized | online-learning, causal-inference, multimodal-models | Phase 7 examples |
+| specialized | online-learning | examples (online_learning) |
+| specialized | causal-inference, multimodal-models | Phase 7 examples |
 
 ## Deviations
 
@@ -179,5 +181,5 @@ marked "—" are prose-only on the site or belong to a later phase.
    8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
-3. Concept pages still marked "Phase 7 examples" in the coverage table: online-learning, causal-inference and multimodal-models,
+3. Concept pages still marked "Phase 7 examples" in the coverage table: causal-inference and multimodal-models,
    each as a small tested example.

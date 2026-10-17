@@ -119,6 +119,14 @@ embeddings with an IVF index (`[seed] [epochs] [lr]`):
 bazel run --config=opt //examples/two_tower
 ```
 
+Learn logistic regression online from a stream whose concept changes halfway, with a
+frozen batch model, SGD with decaying and constant steps, and sparse FTRL-proximal
+(`[seed] [constant_lr] [ftrl_l1]`):
+
+```sh
+bazel run --config=opt //examples/online_learning
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
