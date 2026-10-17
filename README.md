@@ -167,6 +167,13 @@ SGD (`[seed] [epochs]`):
 bazel run --config=opt //examples/distributed
 ```
 
+Simulate a model server: dynamic batching of one-shot requests under Poisson load, then
+static against continuous batching for token generation (`[seed]`):
+
+```sh
+bazel run --config=opt //examples/serving
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
