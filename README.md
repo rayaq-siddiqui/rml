@@ -152,6 +152,13 @@ transfer set, next to the same student on hard labels (`[seed] [temperature] [al
 bazel run --config=opt //examples/distillation
 ```
 
+Monitor a deployed classifier for covariate and concept drift with feature PSI, KS tests,
+score PSI and accuracy on week-late labels (`[seed] [covariate_rate] [per_day]`):
+
+```sh
+bazel run --config=opt //examples/drift
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

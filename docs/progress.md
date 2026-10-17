@@ -103,6 +103,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Causal inference: `examples/causal_inference` estimates an average treatment effect of 2 from observational samples (8000 units) where x0 raises both the treatment probability and the outcome, the latter through exp(x0); over 200 replicates (seed 0) the difference in means is 4.18, regression adjustment with a linear model per arm stays biased at 1.88, inverse propensity weighting with a logistic propensity is unbiased (2.00) with a spread of 0.110, and AIPW is unbiased with 0.084, next to 0.059 for a randomized trial of the same size. Seeds 1 to 3 agree. Tests check the linear and logistic fits, that regression and AIPW are exact on a linear noiseless outcome, and the estimator orderings
 - [x] Multimodal models: `examples/multimodal` trains a CLIP-style image encoder (a small CNN) and caption encoder (summed word embeddings through an MLP) with a symmetric contrastive loss on 12x12 glyph images captioned by shape, size and quadrant. Eight of the 32 combinations never appear in training. Labelling each test image by its nearest caption, CLIP is right on 95-97% of seen combinations and 34-36% of held-out ones over seeds 0-3 (chance 3%), while a classifier on the same CNN matches it on seen combinations and cannot name the others. An MLP image encoder reaches only 9% held out, and temperature 0.2 falls to chance. Tests check the concept split, captions, image placement and the zero-shot comparison
 - [x] Distillation: `examples/distillation` trains a teacher MLP (72714 parameters) on 20000 noisy labels and a student with 442 parameters on a 1000-example transfer set. Over seeds 0-3, distilling at T = 4 (alpha 0.9) lifts the student from 62-70% to 67-73% test accuracy, within 2 points of the same student on all 20000 labels, and cuts its test cross-entropy from 0.95-1.19 to 0.73-0.92 nats. Temperatures 1 to 8 agree within a point because the noisy labels already make the teacher soft. Tests check label sampling against the true distribution and that the distilled student beats hard labels
+- [x] Monitoring and drift: `examples/drift` fits a logistic model on a reference window and watches 60 daily batches with feature PSI, two-sample KS (Bonferroni at 1%), score PSI and accuracy on labels that arrive a week late. Over seeds 0-3 the no-drift stream raises one KS alarm in 60 days on two seeds and nothing else. A covariate shift of 0.03 sigma a day from day 20 trips KS on days 22-24 and both PSI monitors on days 28-32, while accuracy rises and never alarms; a concept change on day 30 leaves every input monitor silent and trips accuracy on day 37, the day its labels land. Tests check PSI and KS on known inputs, the KS critical value, and which detectors fire in each scenario
 - [x] Retrieval-augmented generation: `examples/rag` gives 64 entities one fact each in a knowledge base, retrieves the top 3 passages by cosine similarity for a noisy question embedding (recall@3 99.7%), and trains a two-layer causal reader on passages with fresh random values so it has to read rather than memorise; over seeds 0 to 3 the reader answers about 99% of questions on trained facts, held-out entities and facts edited after training, while the same network trained closed-book scores 100% on trained facts, 0 to 14% on held-out entities (chance 6.25%) and 0% on edited facts, giving the stale value every time
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
@@ -153,7 +154,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | inference | latency-and-throughput | profile |
 | inference | reproducibility | random |
 | inference | distillation | examples (distillation) |
-| inference | model-serving, monitoring-and-drift | — |
+| inference | monitoring-and-drift | examples (drift) |
+| inference | model-serving | — |
 | specialized | reinforcement-learning | examples/rl |
 | specialized | time-series | examples (time_series) |
 | specialized | online-learning | examples (online_learning) |
@@ -186,5 +188,5 @@ marked "—" are prose-only on the site or belong to a later phase.
    8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
-3. Concept pages marked "—" in the coverage table that fit a small tested example:
-   monitoring-and-drift.
+3. Concept pages still marked "—" in the coverage table (model-serving,
+   distributed-training) need more than a small example; decide how to cover them.
