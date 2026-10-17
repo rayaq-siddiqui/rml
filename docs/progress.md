@@ -96,6 +96,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Preference optimization: `examples/dpo` trains a two-layer character GPT on Markov-chain digit strings as the reference, labels 4000 pairs of its own samples by the larger digit sum, and trains copies with the DPO loss at beta 0.1 and 1; over seeds 0 to 2 both raise the mean digit sum from 36 to 57 to 64 (of 72) and order 95 to 97% of held-out pairs by their implicit reward, but beta 0.1 drifts 11 to 19 nats of KL from the reference and beta 1 only 5 to 6. Tests check the sequence log-probability against step-by-step prefixes and the loss gradient numerically
 - [x] Time series: `examples/time_series` forecasts a linear trend plus a 24-step cycle plus AR(1) noise 24 steps ahead from 20 test origins, with every choice made before the test window; over seeds 0 to 2 the naive forecast scores MASE 2.3 to 2.5 and the seasonal naive about 1, the autoregression on the seasonal difference is best one step ahead (error 0.38 to 0.48 to the seasonal naive's 0.78 to 0.90) because the noise persists, and Holt-Winters is best overall (MASE 0.61 to 0.71 against 0.67 to 0.78) and a period ahead, since seasonal differencing also differences the noise. Tests check Holt-Winters is exact on a noise-free trending cycle and the regression recovers an AR(2) process
 - [x] Collaborative filtering: `examples/collaborative_filtering` predicts held-out ratings of a synthetic 400 x 250 matrix (rank-4 tastes plus user and item biases, 15% observed, noise 0.3); over seeds 0 to 3 the test RMSE falls from 1.20 to 1.33 for the global mean to 1.00 to 1.10 for ridge-shrunk biases, 0.74 to 0.81 for item-item kNN on the bias residuals and 0.35 to 0.36 for rank-4 matrix factorization by alternating least squares. At rank 16 the factorization holds 0.43 to 0.45 with lambda 2 but reaches 1.6 to 1.8 with lambda 1e-3 while fitting the training ratings to 0.11 to 0.13
+- [x] Learning to rank: `examples/learning_to_rank` fits one linear scorer three ways on queries whose rare exact-match feature decides the top grade while a second feature orders the bulk; over seeds 0 to 3 LambdaRank (RankNet gradients scaled by |delta NDCG|) reaches a test NDCG@5 of 0.75 to 0.76 against 0.64 to 0.69 for least-squares regression and 0.61 to 0.66 for RankNet, by weighting the exact-match feature 1.3 to 1.5 times the bulk one, while RankNet orders the most pairs correctly (0.86 to 0.87 against 0.76 to 0.78). Tests check NDCG by hand and the RankNet gradient numerically
 - [x] Retrieval-augmented generation: `examples/rag` gives 64 entities one fact each in a knowledge base, retrieves the top 3 passages by cosine similarity for a noisy question embedding (recall@3 99.7%), and trains a two-layer causal reader on passages with fresh random values so it has to read rather than memorise; over seeds 0 to 3 the reader answers about 99% of questions on trained facts, held-out entities and facts edited after training, while the same network trained closed-book scores 100% on trained facts, 0 to 14% on held-out entities (chance 6.25%) and 0% on edited facts, giving the stale value every time
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
@@ -134,7 +135,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 | retrieval | similarity-search, vector-indexes | retrieval |
 | retrieval | retrieval-augmented-generation | examples (rag) |
 | retrieval | collaborative-filtering | examples (collaborative_filtering) |
-| retrieval | two-tower-models, learning-to-rank | Phase 7 examples |
+| retrieval | learning-to-rank | examples (learning_to_rank) |
+| retrieval | two-tower-models | Phase 7 examples |
 | training-systems | gpu-execution, mixed-precision | backend |
 | training-systems | data-loading-and-batching | data |
 | training-systems | gradient-accumulation | optim |
@@ -176,6 +178,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
 3. Concept pages still marked "Phase 7 examples" in the coverage table: diffusion-unet,
-   two-tower-models, learning-to-rank,
+   two-tower-models,
    online-learning, causal-inference and multimodal-models,
    each as a small tested example.

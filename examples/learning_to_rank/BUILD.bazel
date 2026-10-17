@@ -1,0 +1,34 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "learning_to_rank_lib",
+    srcs = ["learning_to_rank.cc"],
+    hdrs = ["learning_to_rank.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/linalg:cholesky",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "learning_to_rank",
+    srcs = ["main.cc"],
+    deps = [":learning_to_rank_lib"],
+)
+
+rml_cc_test(
+    name = "learning_to_rank_test",
+    size = "small",
+    srcs = ["learning_to_rank_test.cc"],
+    deps = [":learning_to_rank_lib"],
+)

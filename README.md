@@ -104,6 +104,13 @@ factorization by alternating least squares (`[seed] [density] [rank] [lambda] [k
 bazel run --config=opt //examples/collaborative_filtering
 ```
 
+Rank documents with a linear scorer trained pointwise, pairwise (RankNet) and listwise
+(LambdaRank), scored by NDCG (`[seed] [epochs] [learning_rate]`):
+
+```sh
+bazel run --config=opt //examples/learning_to_rank
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
