@@ -1,0 +1,37 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "distributed_lib",
+    srcs = ["distributed.cc"],
+    hdrs = ["distributed.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:thread_pool",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "distributed",
+    srcs = ["main.cc"],
+    deps = [":distributed_lib"],
+)
+
+rml_cc_test(
+    name = "distributed_test",
+    srcs = ["distributed_test.cc"],
+    deps = [
+        ":distributed_lib",
+        "//rml/core:thread_pool",
+        "//rml/random:philox",
+    ],
+)

@@ -159,6 +159,14 @@ score PSI and accuracy on week-late labels (`[seed] [covariate_rate] [per_day]`)
 bazel run --config=opt //examples/drift
 ```
 
+Train data-parallel over simulated workers that average gradients with a ring all-reduce,
+then scale the global batch with and without the linear learning-rate rule, and try local
+SGD (`[seed] [epochs]`):
+
+```sh
+bazel run --config=opt //examples/distributed
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
