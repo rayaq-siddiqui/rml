@@ -86,6 +86,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] RNN versus LSTM example: `examples/rnn` trains both on the adding problem with 50 steps; the LSTM reaches a test MSE of 0.002 to 0.01 across seeds while the RNN stays at the 1/6 of predicting the mean
 - [x] VAE: `examples/vae` trains an MLP VAE with a 2-D latent on 8x8 bars images (one row and one column lit, 64 images); reconstructions are 99.9 to 100% pixel-accurate, and decoding N(0, I) samples gives exactly valid images 20 to 50% of the time, reaching 50 to 60 of the 64
 - [x] Diffusion toy: `examples/diffusion` trains a DDPM (linear betas over 100 steps, an MLP noise predictor on sinusoidal timestep features, warmup-cosine learning rate) on eight Gaussians on a ring; 74 to 81% of samples land within 3 sd of a mode across seeds (N(0, I): 5%), split 10 to 15% per mode
+- [x] Diffusion U-Net: `examples/diffusion_unet` swaps the toy's MLP for a time-conditioned U-Net (12 x 12 to 6 x 6 to 3 x 3 with strided convolutions, nearest-neighbour upsampling back, residual blocks with a timestep projection, encoder activations concatenated into the decoder) on 12 x 12 images of six glyphs, next to the same network with zeros for its skips; after 40 epochs (seed 0, 110k parameters each) the U-Net's held-out noise MSE is 0.018 for t < 25 against 0.088 without skips (0.020 against 0.033 at higher noise), and 38% of its samples are exactly a glyph, five of the six kinds, against none. Tests check the upsampling and residual-block gradients numerically
 - [x] Flow matching: `examples/flow_matching` regresses the straight-path velocity x1 - x0 with the same MLP on Fourier time features and samples by Euler steps from N(0, I) on the same ring; one step lands every sample near the centre, 4 steps put 41 to 48% within 3 sd of a mode and 32 steps 63 to 75%, split 9 to 15% per mode
 - [x] GAN: `examples/gan` trains an MLP generator from 8-D noise against an MLP discriminator on the same ring with the non-saturating loss and Adam (beta1 0.5), snapshotting fixed eval noise every 500 steps; after 3000 steps 30 to 52% of samples land within 3 sd of a mode across seeds, all or nearly all modes covered but one taking up to 47% of them, the start of mode collapse that longer training makes worse
 - [x] Vision Transformer: `examples/vit` cuts the 12x12 glyph images from `examples/cnn` into sixteen 3x3 patches, embeds them with a class token and learned position embeddings, and classifies with two non-causal Transformer blocks; 12000 images and 5 epochs reach 85 to 89% test accuracy with 27k parameters, below the CNN's 94% on 4000, and tests check that without position embeddings the output ignores patch order
@@ -128,7 +129,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 | architectures | vision-transformer, graph-neural-networks, state-space-models | examples (vit, gnn, ssm) |
 | generative | autoregressive-models | llm |
 | generative | variational-autoencoders, diffusion-models, flow-matching, gans | examples (vae, diffusion, flow_matching, gan) |
-| generative | diffusion-unet | Phase 7 examples |
+| generative | diffusion-unet | examples (diffusion_unet) |
 | language-models | tokenization, embeddings, positional-encoding, attention, decoder-only-llm, decoding, kv-cache | llm |
 | language-models | encoder-only, pretraining | examples (encoder) |
 | language-models | fine-tuning, preference-optimization | examples (finetune, dpo) |
@@ -177,7 +178,6 @@ marked "—" are prose-only on the site or belong to a later phase.
    8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
-3. Concept pages still marked "Phase 7 examples" in the coverage table: diffusion-unet,
-   two-tower-models,
+3. Concept pages still marked "Phase 7 examples" in the coverage table: two-tower-models,
    online-learning, causal-inference and multimodal-models,
    each as a small tested example.

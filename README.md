@@ -131,6 +131,14 @@ Train a denoising diffusion model on eight Gaussians on a ring and plot its samp
 bazel run --config=opt //examples/diffusion
 ```
 
+Train a diffusion model whose noise predictor is a time-conditioned U-Net on 12x12 glyph
+images, next to the same network without its skip connections, and print samples of each
+(`[seed] [epochs] [channels] [batch] [lr] [samples]`; about 13 minutes):
+
+```sh
+bazel run --config=opt //examples/diffusion_unet
+```
+
 Train flow matching on the same ring and compare how many Euler steps its sampler needs:
 
 ```sh
