@@ -1,0 +1,35 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "collaborative_filtering_lib",
+    srcs = ["collaborative_filtering.cc"],
+    hdrs = ["collaborative_filtering.h"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/linalg:cholesky",
+        "//rml/linalg:matrix",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "collaborative_filtering",
+    srcs = ["main.cc"],
+    deps = [":collaborative_filtering_lib"],
+)
+
+rml_cc_test(
+    name = "collaborative_filtering_test",
+    size = "small",
+    srcs = ["collaborative_filtering_test.cc"],
+    deps = [":collaborative_filtering_lib"],
+)

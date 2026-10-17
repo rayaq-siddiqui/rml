@@ -97,6 +97,13 @@ seasonal autoregression forecasters, scored by a rolling-origin backtest
 bazel run --config=opt //examples/time_series
 ```
 
+Predict held-out ratings with the global mean, ridge biases, item-item kNN and matrix
+factorization by alternating least squares (`[seed] [density] [rank] [lambda] [k] [shrinkage]`):
+
+```sh
+bazel run --config=opt //examples/collaborative_filtering
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
