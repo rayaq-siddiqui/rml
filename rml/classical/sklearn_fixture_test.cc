@@ -16,6 +16,7 @@
 #include "rml/classical/logistic_regression.h"
 #include "rml/classical/naive_bayes.h"
 #include "rml/classical/pca.h"
+#include "rml/classical/svm.h"
 #include "rml/core/check.h"
 #include "rml/core/shape.h"
 #include "rml/core/tensor.h"
@@ -176,6 +177,32 @@ TEST(SklearnFixtureTest, KMeansInertia) {
   KMeans model(options);
   ASSERT_TRUE(model.Fit(MatrixTensor(f["x"])).ok());
   EXPECT_NEAR(model.inertia(), f["inertia"].get<double>(), 1e-3);
+}
+
+TEST(SklearnFixtureTest, SupportVectorClassifier) {
+  const json& f = Fixtures()["svm"];
+  const Tensor x = MatrixTensor(f["x"]);
+  for (const json& fit : f["fits"]) {
+    const std::string kernel = fit["kernel"].get<std::string>();
+    SCOPED_TRACE(kernel);
+    SupportVectorClassifier::Options options;
+    options.kernel = kernel == "rbf"      ? SupportVectorClassifier::Kernel::kRbf
+                     : kernel == "linear" ? SupportVectorClassifier::Kernel::kLinear
+                                          : SupportVectorClassifier::Kernel::kPolynomial;
+    options.c = fit["c"].get<double>();
+    options.gamma = kernel == "rbf" ? 0 : fit["gamma"].get<double>();
+    options.degree = fit["degree"].get<int>();
+    options.coef0 = fit["coef0"].get<double>();
+    options.tolerance = 1e-6;
+    SupportVectorClassifier svm(options);
+    ASSERT_TRUE(svm.Fit(x, LabelTensor(f["y"])).ok());
+    if (kernel == "rbf") {
+      EXPECT_NEAR(svm.gamma(), fit["gamma"].get<double>(), 1e-6);
+    }
+    EXPECT_EQ(svm.support(), fit["support"].get<std::vector<std::int64_t>>());
+    EXPECT_NEAR(svm.intercept(), fit["intercept"].get<double>(), 1e-4);
+    ExpectNear(svm.DecisionFunction(MatrixTensor(f["queries"])), fit["decision"], 1e-4);
+  }
 }
 
 }  // namespace

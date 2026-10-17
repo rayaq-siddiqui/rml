@@ -283,9 +283,36 @@ rml_cc_test(
         ":logistic_regression",
         ":naive_bayes",
         ":pca",
+        ":svm",
         "//rml/core:check",
         "//rml/core:shape",
         "//rml/core:tensor",
         "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_library(
+    name = "svm",
+    srcs = ["svm.cc"],
+    hdrs = ["svm.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":common",
+        "//rml/core:check",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/linalg:matrix",
+    ],
+)
+
+rml_cc_test(
+    name = "svm_test",
+    deps = [
+        ":svm",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/random:philox",
     ],
 )

@@ -18,6 +18,7 @@ from sklearn.decomposition import PCA
 from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
 from sklearn.naive_bayes import GaussianNB, MultinomialNB
 from sklearn.neighbors import KNeighborsClassifier, KNeighborsRegressor
+from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeRegressor
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "rml/classical/testdata/sklearn.json"
@@ -128,6 +129,21 @@ def main():
         "x": tolist(x), "k": 4, "inertia": float(km.inertia_),
         "centers": tolist(km.cluster_centers_),
     }
+
+    # Overlapping classes, so many support vectors sit at the bound C.
+    x = f32(rng.normal(size=(80, 2)))
+    y = (x[:, 0] ** 2 + x[:, 1] ** 2 + 0.5 * rng.normal(size=80) > 1.4).astype(int)
+    queries = f32(rng.normal(size=(10, 2)))
+    out["svm"] = {"x": tolist(x), "y": tolist(y), "queries": tolist(queries), "fits": []}
+    for kernel, params in [("rbf", {"gamma": "scale"}), ("linear", {}),
+                           ("poly", {"gamma": 0.5, "degree": 3, "coef0": 1.0})]:
+        svc = SVC(kernel=kernel, C=2.0, tol=1e-6, **params).fit(x, y)
+        out["svm"]["fits"].append({
+            "kernel": kernel, "c": 2.0, "gamma": float(svc._gamma),
+            "degree": params.get("degree", 3), "coef0": params.get("coef0", 0.0),
+            "support": sorted(tolist(svc.support_)), "intercept": float(svc.intercept_[0]),
+            "decision": tolist(svc.decision_function(queries)),
+        })
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(out, indent=1) + "\n")

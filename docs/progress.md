@@ -42,7 +42,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 
 - [x] `linalg/`: LU, QR (Householder), Cholesky, symmetric eigensolver, SVD, norms, condition number, rank, pseudo-inverse
 - [x] `metrics/`: confusion matrix, precision/recall/F1, MCC, ROC-AUC, PR-AUC / average precision, log loss, Brier, R², ECE + reliability diagram
-- [x] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes
+- [x] `classical/`: linear + ridge (normal equations and GD), logistic, k-NN, k-means++, PCA, CART, random forest, histogram GBDT, naive Bayes, and a kernel SVM (SMO with LIBSVM's second-order working-set selection; matches scikit-learn's SVC on linear, polynomial and RBF kernels)
 - [x] `tools/make_sklearn_fixtures.py` + fixture tests
 
 ## Phase 4 — LLM inference, correct first
@@ -118,8 +118,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 | data-evaluation | data-splits, cross-validation, preprocessing, missing-data, class-imbalance | data |
 | data-evaluation | classification-metrics, regression-metrics, calibration | metrics |
 | data-evaluation | data-leakage, uncertainty | examples / docs |
-| classical-ml | linear-regression, logistic-regression, nearest-neighbors, clustering, pca, decision-trees, random-forests, gradient-boosting | classical |
-| classical-ml | support-vector-machines | Phase 7 examples |
+| classical-ml | linear-regression, logistic-regression, nearest-neighbors, clustering, pca, decision-trees, random-forests, gradient-boosting, support-vector-machines | classical |
 | neural-networks | neurons-and-layers, activation-functions, initialization, layernorm-and-residuals | nn |
 | neural-networks | backpropagation, computation-graphs | autograd |
 | neural-networks | optimizers, learning-rate-schedules, training-loop | optim |
@@ -175,6 +174,6 @@ marked "—" are prose-only on the site or belong to a later phase.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
 3. Concept pages still marked "Phase 7 examples" in the coverage table: diffusion-unet,
-   support-vector-machines, collaborative-filtering, two-tower-models, learning-to-rank,
+   collaborative-filtering, two-tower-models, learning-to-rank,
    online-learning, causal-inference and multimodal-models,
    each as a small tested example.
