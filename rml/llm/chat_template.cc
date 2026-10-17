@@ -140,6 +140,26 @@ Expected<std::string> Gemma(std::span<const ChatMessage> messages, bool add_gene
 
 }  // namespace
 
+std::string_view ChatFormatName(ChatFormat format) {
+  switch (format) {
+    case ChatFormat::kChatMl:
+      return "chatml";
+    case ChatFormat::kLlama3:
+      return "llama3";
+    case ChatFormat::kZephyr:
+      return "zephyr";
+    case ChatFormat::kTulu:
+      return "tulu";
+    case ChatFormat::kMistral:
+      return "mistral";
+    case ChatFormat::kLlama2:
+      return "llama2";
+    case ChatFormat::kGemma:
+      return "gemma";
+  }
+  return "";
+}
+
 Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template) {
   const std::string_view text = name_or_template;
   if (text == "chatml" || Contains(text, "<|im_start|>")) {

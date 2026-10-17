@@ -236,7 +236,8 @@ bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
 Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
-interactive session; `--help` lists the sampling options):
+interactive session; `--help` lists the sampling options, and `--draft MODEL` adds a smaller
+model with the same tokenizer for speculative decoding):
 
 ```sh
 bazel run --config=opt //examples/rml_chat:rml-chat -- \

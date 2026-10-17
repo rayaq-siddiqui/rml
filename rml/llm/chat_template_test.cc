@@ -101,6 +101,14 @@ TEST(ChatTemplateTest, RejectsUnknownRoles) {
       StatusCode::kInvalidArgument);
 }
 
+TEST(ChatTemplateTest, FormatNamesRoundTrip) {
+  for (ChatFormat format :
+       {ChatFormat::kChatMl, ChatFormat::kLlama3, ChatFormat::kZephyr, ChatFormat::kTulu,
+        ChatFormat::kMistral, ChatFormat::kLlama2, ChatFormat::kGemma}) {
+    EXPECT_EQ(DetectChatFormat(ChatFormatName(format)).value(), format) << ChatFormatName(format);
+  }
+}
+
 TEST(ChatTemplateTest, DetectsFormatsByNameAndByTemplate) {
   EXPECT_EQ(DetectChatFormat("chatml").value(), ChatFormat::kChatMl);
   EXPECT_EQ(DetectChatFormat("llama3").value(), ChatFormat::kLlama3);

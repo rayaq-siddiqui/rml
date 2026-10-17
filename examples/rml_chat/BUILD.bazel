@@ -23,6 +23,7 @@ rml_cc_library(
         "//rml/llm:gguf_tokenizer",
         "//rml/llm:hf_tokenizer",
         "//rml/llm:sampler",
+        "//rml/llm:speculative",
         "//rml/llm:tokenizer",
         "@nlohmann_json//:json",
     ],
@@ -36,14 +37,19 @@ rml_cc_binary(
         "//rml/core:dtype",
         "//rml/core:status",
         "//rml/core:thread_pool",
+        "//rml/llm:chat_template",
         "//rml/llm:generation",
         "//rml/llm:sampler",
+        "//rml/llm:speculative",
     ],
 )
 
 rml_cc_test(
     name = "chat_test",
-    data = ["//rml/llm:testdata/models/qwen2.gguf"],
+    data = [
+        "//rml/llm:testdata/models/llama.gguf",
+        "//rml/llm:testdata/models/qwen2.gguf",
+    ],
     deps = [
         ":chat_lib",
         "//rml/core:check",
@@ -52,6 +58,7 @@ rml_cc_test(
         "//rml/llm:config",
         "//rml/llm:decoder",
         "//rml/llm:sampler",
+        "//rml/llm:speculative",
         "//rml/llm:tokenizer",
     ],
 )

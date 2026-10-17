@@ -39,6 +39,9 @@ struct ChatMessage {
 // otherwise.
 Expected<ChatFormat> DetectChatFormat(std::string_view name_or_template);
 
+// The name DetectChatFormat recognizes for `format`.
+std::string_view ChatFormatName(ChatFormat format);
+
 // The prompt text for `messages`. With `add_generation_prompt` it ends where
 // the assistant's reply begins. kInvalidArgument for an unknown role, or for
 // [INST] formats, a system message anywhere but first or turns that do not

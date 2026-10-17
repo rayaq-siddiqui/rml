@@ -9,7 +9,10 @@ package(
 )
 
 exports_files(
-    ["testdata/models/qwen2.gguf"],
+    [
+        "testdata/models/llama.gguf",
+        "testdata/models/qwen2.gguf",
+    ],
     visibility = ["//examples/rml_chat:__pkg__"],
 )
 
