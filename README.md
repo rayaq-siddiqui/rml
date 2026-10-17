@@ -130,6 +130,14 @@ few modes (`[seed] [steps] [batch]`):
 bazel run --config=opt //examples/gan
 ```
 
+Retrieve passages from a small knowledge base and answer from them with a transformer
+reader, next to the same network answering closed-book, on held-out and edited facts
+(`[seed] [top_k] [query_noise] [epochs] [lr] [train_size]`):
+
+```sh
+bazel run --config=opt //examples/rag
+```
+
 Compare value iteration, Q-learning and SARSA on cliff walking (`[seed] [episodes]`):
 
 ```sh
