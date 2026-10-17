@@ -111,6 +111,14 @@ Rank documents with a linear scorer trained pointwise, pairwise (RankNet) and li
 bazel run --config=opt //examples/learning_to_rank
 ```
 
+Train two-tower retrieval on synthetic clicks with and without the logQ correction for
+in-batch sampling bias, score held-out users on warm and cold items, and search the item
+embeddings with an IVF index (`[seed] [epochs] [lr]`):
+
+```sh
+bazel run --config=opt //examples/two_tower
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 

@@ -1,0 +1,48 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "two_tower_lib",
+    srcs = ["two_tower.cc"],
+    hdrs = ["two_tower.h"],
+    deps = [
+        "//rml/autograd:ops",
+        "//rml/autograd:variable",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/losses:classification",
+        "//rml/nn:linear",
+        "//rml/nn:module",
+        "//rml/optim:adam",
+        "//rml/random:distributions",
+        "//rml/random:philox",
+        "//rml/retrieval:ivf",
+        "//rml/retrieval:similarity",
+    ],
+)
+
+rml_cc_binary(
+    name = "two_tower",
+    srcs = ["main.cc"],
+    deps = [":two_tower_lib"],
+)
+
+rml_cc_test(
+    name = "two_tower_test",
+    size = "medium",
+    deps = [
+        ":two_tower_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
