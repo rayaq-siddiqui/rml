@@ -127,6 +127,14 @@ frozen batch model, SGD with decaying and constant steps, and sparse FTRL-proxim
 bazel run --config=opt //examples/online_learning
 ```
 
+Estimate a treatment effect from confounded observational data by difference in means,
+regression adjustment, inverse propensity weighting and doubly robust AIPW, next to a
+randomized trial (`[seed] [confounding] [nonlinearity] [replicates]`):
+
+```sh
+bazel run --config=opt //examples/causal_inference
+```
+
 Classify the nodes of a graph from ten labels per class with a graph convolutional network,
 next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
 
