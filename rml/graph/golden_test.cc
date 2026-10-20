@@ -55,5 +55,9 @@ INSTANTIATE_TEST_SUITE_P(Torch, GoldenTest,
                          testing::Values("torch_mlp", "torch_cnn", "torch_transformer_block",
                                          "torch_layernorm_gelu"));
 
+INSTANTIATE_TEST_SUITE_P(Jax, GoldenTest,
+                         testing::Values("jax_mlp", "jax_cnn", "jax_transformer_block",
+                                         "jax_layernorm_gelu"));
+
 }  // namespace
 }  // namespace rml::graph

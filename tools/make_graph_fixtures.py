@@ -22,7 +22,7 @@ from common import check_close, write_golden  # noqa: E402
 from weights import MODELS, example_input  # noqa: E402
 
 OUT = ROOT / "rml/graph/testdata"
-FRAMEWORKS = ["torch"]
+FRAMEWORKS = ["torch", "jax"]
 BATCH = 2
 
 
@@ -38,7 +38,15 @@ def export_torch(model, x):
     return from_torch.export(module, args, producer="torch"), from_torch.run(module, args)
 
 
-EXPORTERS = {"torch": export_torch}
+def export_jax(model, x):
+    import from_jax  # noqa: PLC0415
+    import jax_zoo  # noqa: PLC0415
+
+    fn, params = jax_zoo.build(model, "tiny")
+    return from_jax.export(fn, params, [x], producer="jax"), from_jax.run(fn, params, [x])
+
+
+EXPORTERS = {"torch": export_torch, "jax": export_jax}
 
 
 def main():
