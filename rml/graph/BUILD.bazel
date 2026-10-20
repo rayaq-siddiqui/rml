@@ -1,4 +1,4 @@
-load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+load("//rml/copts:rml.bzl", "rml_cc_benchmark", "rml_cc_library", "rml_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -112,3 +112,12 @@ rml_cc_test(
     ],
 )
 
+rml_cc_benchmark(
+    name = "executor_benchmark",
+    data = [":testdata"],
+    deps = [
+        ":executor",
+        ":graph",
+        "//rml/core:tensor",
+    ],
+)
