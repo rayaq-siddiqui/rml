@@ -121,7 +121,7 @@ Inference only.
 - [x] 4. graph: conv / pool / gather / norm / sdpa ops + tests
 - [x] 5. tools: `common.py` + `from_torch.py` + torch zoo + fixtures + `golden_test`
 - [x] 6. tools: `from_jax.py` + fixtures
-- [ ] 7. tools: `from_tf.py` + fixtures
+- [x] 7. tools: `from_tf.py` + fixtures
 - [ ] 8. examples: `rml-graph-run` + `executor_benchmark`
 - [ ] 9. bench: `bench_frameworks.py` + first results in `docs/bench/frameworks.md`
 

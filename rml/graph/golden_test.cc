@@ -59,5 +59,9 @@ INSTANTIATE_TEST_SUITE_P(Jax, GoldenTest,
                          testing::Values("jax_mlp", "jax_cnn", "jax_transformer_block",
                                          "jax_layernorm_gelu"));
 
+INSTANTIATE_TEST_SUITE_P(TensorFlow, GoldenTest,
+                         testing::Values("tf_mlp", "tf_cnn", "tf_transformer_block",
+                                         "tf_layernorm_gelu"));
+
 }  // namespace
 }  // namespace rml::graph
