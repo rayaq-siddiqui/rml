@@ -237,7 +237,7 @@ class Builder:
         self.nodes = []
 
     def _new(self, example, name=None):
-        example = np.ascontiguousarray(canonical(example))
+        example = np.array(canonical(example), order="C")
         self.values.append({"name": name or f"v{len(self.values)}", "example": example})
         return len(self.values) - 1
 
@@ -271,13 +271,13 @@ class Builder:
     def op(self, op, inputs, **attrs):
         if op not in REFERENCE:
             raise ExportError(f"rml-graph has no op {op}")
+        example = REFERENCE[op](*[self.example(v) for v in inputs], **attrs)
+        if all(self.is_const(v) for v in inputs):
+            return self.const(example)
         if op in F32_ONLY:
             for v in inputs:
                 if self.dtype(v) != "f32":
                     raise ExportError(f"{op} needs f32 inputs, got {self.dtype(v)}")
-        example = REFERENCE[op](*[self.example(v) for v in inputs], **attrs)
-        if inputs and all(self.is_const(v) for v in inputs):
-            return self.const(example)
         v = self._new(example)
         self.nodes.append({"op": op, "inputs": list(inputs), "outputs": [v], "attrs": attrs})
         return v
@@ -323,7 +323,8 @@ class Builder:
             if v not in self.constants:
                 continue
             a, name = self.constants[v]
-            if a.size <= INLINE_LIMIT and name is None:
+            # JSON has no infinities, so non-finite constants go in the weights file.
+            if a.size <= INLINE_LIMIT and name is None and np.all(np.isfinite(a)):
                 data = a.reshape(-1).tolist()
                 constants.append({"value": ids[v], "data": data})
             else:
@@ -366,10 +367,10 @@ def dump_json(graph):
         if isinstance(item, list) and item and isinstance(item[0], dict):
             lines.append(f'  "{key}": [')
             for j, x in enumerate(item):
-                lines.append("    " + json.dumps(x, separators=(", ", ": ")) + ("," if j + 1 < len(item) else ""))
+                lines.append("    " + json.dumps(x, separators=(", ", ": "), allow_nan=False) + ("," if j + 1 < len(item) else ""))
             lines.append("  ]" + sep)
         else:
-            lines.append(f'  "{key}": ' + json.dumps(item) + sep)
+            lines.append(f'  "{key}": ' + json.dumps(item, allow_nan=False) + sep)
     lines.append("}")
     return "\n".join(lines)
 
@@ -380,7 +381,7 @@ def write_safetensors(path, tensors):
     offset = 0
     blobs = []
     for name, a in tensors:
-        a = np.ascontiguousarray(a)
+        a = np.array(a, order="C")
         dtype = {np.dtype(np.float32): "F32", np.dtype(np.int32): "I32"}[a.dtype]
         pad = (-offset) % 64
         if pad:
