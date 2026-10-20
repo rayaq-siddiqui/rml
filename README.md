@@ -255,6 +255,19 @@ bazel run --config=opt //examples/rml_chat:rml-chat -- \
 
 [docs/models.md](docs/models.md) has the memory math for each model on a 16 GB machine.
 
+## Models from PyTorch, JAX and TensorFlow
+
+`rml/graph` runs models defined in a Python framework. `tools/rml_export/` traces them
+offline into the rml-graph format ([`docs/graph_ir.md`](docs/graph_ir.md)): a JSON op
+list plus mmap'd safetensors weights. After that, rml runs them with no Python.
+
+```sh
+python3 -m venv ~/.venvs/rml-export
+~/.venvs/rml-export/bin/pip install -r tools/requirements-export.txt
+~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py   # re-export rml/graph/testdata
+bazel test //rml/graph:golden_test
+```
+
 ## Benchmarks
 
 Decode and prefill tokens/s against llama.cpp on the same GGUF file will be published here
@@ -278,6 +291,7 @@ docs/           Progress, architecture, models and kernel notes
 | [nlohmann/json](https://github.com/nlohmann/json) | safetensors headers, model configs | MIT |
 | [rules_cc](https://github.com/bazelbuild/rules_cc), [platforms](https://github.com/bazelbuild/platforms) | Bazel rules | Apache-2.0 |
 | Accelerate, Metal | Optional macOS backends | System frameworks |
+| [NumPy](https://numpy.org), [PyTorch](https://pytorch.org), [JAX](https://github.com/jax-ml/jax), [TensorFlow](https://www.tensorflow.org) | Offline model export and framework benchmarks (`tools/` only, never built or linked) | BSD-3-Clause, BSD-3-Clause, Apache-2.0, Apache-2.0 |
 
 All are permissive and compatible with this project's license.
 

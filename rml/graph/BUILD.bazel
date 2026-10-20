@@ -93,3 +93,15 @@ rml_cc_test(
         "//rml/linalg:matmul",
     ],
 )
+
+rml_cc_test(
+    name = "golden_test",
+    data = glob(["testdata/**"]),
+    deps = [
+        ":executor",
+        ":graph",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/io:safetensors",
+    ],
+)
