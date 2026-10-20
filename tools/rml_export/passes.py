@@ -3,8 +3,15 @@
 Constant folding happens as the graph is built (Builder.op). These passes
 remove what lowering leaves behind: identity reshapes and transposes,
 chains of reshapes or transposes that collapse to one, transposes that cancel,
-and values nothing reads.
+and values nothing reads. Transposes are first sunk below elementwise ops, so
+the NHWC <-> NCHW pairs around a TensorFlow conv, bias and relu meet and
+cancel.
 """
+
+import numpy as np
+
+_ELEMENTWISE_UNARY = {"neg", "abs", "exp", "log", "sqrt", "rsqrt", "tanh", "sigmoid", "relu", "silu", "erf", "gelu", "pow", "clamp"}
+_ELEMENTWISE_BINARY = {"add", "sub", "mul", "div", "maximum", "minimum"}
 
 
 def _readers(b):
@@ -54,6 +61,49 @@ def simplify_shape_ops(b):
     return changed
 
 
+def sink_transposes(b):
+    """Rewrites f(transpose(x)) as transpose(f(x)) for elementwise f.
+
+    For a binary op the other operand must be a constant, which is permuted
+    to match. Only transposes with a single reader move, so nothing is
+    duplicated. Returns True if it changed anything.
+    """
+    producer = {n["outputs"][0]: n for n in b.nodes}
+    readers = _readers(b)
+    for n in b.nodes:
+        if n["op"] in _ELEMENTWISE_UNARY:
+            slots = [0]
+        elif n["op"] in _ELEMENTWISE_BINARY:
+            slots = [i for i in (0, 1) if not b.is_const(n["inputs"][i]) and b.is_const(n["inputs"][1 - i])]
+        else:
+            continue
+        for slot in slots:
+            t = producer.get(n["inputs"][slot])
+            if t is None or t["op"] != "transpose" or readers[t["outputs"][0]] != 1:
+                continue
+            out = n["outputs"][0]
+            if b.shape(out) != b.shape(t["outputs"][0]):
+                continue  # The op broadcasts its transposed input; leave it.
+            perm = t["attrs"]["perm"]
+            inverse = list(np.argsort(perm))
+            inputs = list(n["inputs"])
+            inputs[slot] = t["inputs"][0]
+            if len(inputs) == 2:
+                c = b.example(inputs[1 - slot])
+                c = c.reshape((1,) * (len(perm) - c.ndim) + c.shape)
+                inputs[1 - slot] = b.const(np.transpose(c, inverse))
+            # The elementwise op now produces the untransposed value under a new id,
+            # and the transpose moves below it, keeping `out` as the final value.
+            pre = b._new(np.transpose(b.example(out), inverse))
+            t_index = b.nodes.index(t)
+            n_index = b.nodes.index(n)
+            b.nodes[n_index] = {"op": n["op"], "inputs": inputs, "outputs": [pre], "attrs": n["attrs"]}
+            b.nodes.insert(n_index + 1, {"op": "transpose", "inputs": [pre], "outputs": [out], "attrs": {"perm": perm}})
+            del b.nodes[t_index]
+            return True
+    return False
+
+
 def eliminate_dead_code(b):
     """Drops nodes and constants whose outputs nothing reads."""
     changed = True
@@ -69,6 +119,6 @@ def eliminate_dead_code(b):
 
 
 def run_passes(b):
-    while simplify_shape_ops(b):
+    while simplify_shape_ops(b) or sink_transposes(b):
         eliminate_dead_code(b)
     eliminate_dead_code(b)
