@@ -30,7 +30,7 @@ rml/<module>/foo_benchmark.cc Google Benchmark program
 rml/<module>/testdata/        Small committed fixtures
 rml/<module>/BUILD.bazel      One cc_library per header/source pair
 rml/copts/                    Shared warning flags and the rml_cc_* build macros
-examples/                     Small runnable programs (training demos, rml-chat)
+examples/                     Small runnable programs (training demos, rml-chat, rml-graph-run)
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
 docs/                         progress.md, architecture.md, models.md (memory math), kernels.md
@@ -74,6 +74,7 @@ bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
 bazel test --config=opt //rml/llm:real_model_test --test_env=RML_MODELS_DIR=$PWD/models  # real weights
 ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py  # re-export rml/graph/testdata (venv from tools/requirements-export.txt)
+bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 

@@ -8,6 +8,12 @@ package(
     ],
 )
 
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//examples/graph_run:__pkg__"],
+)
+
 rml_cc_library(
     name = "graph",
     srcs = ["graph.cc"],
@@ -96,7 +102,7 @@ rml_cc_test(
 
 rml_cc_test(
     name = "golden_test",
-    data = glob(["testdata/**"]),
+    data = [":testdata"],
     deps = [
         ":executor",
         ":graph",
@@ -105,3 +111,4 @@ rml_cc_test(
         "//rml/io:safetensors",
     ],
 )
+

@@ -266,6 +266,9 @@ python3 -m venv ~/.venvs/rml-export
 ~/.venvs/rml-export/bin/pip install -r tools/requirements-export.txt
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py   # re-export rml/graph/testdata
 bazel test //rml/graph:golden_test
+bazel run --config=opt //examples/graph_run:rml-graph-run -- \
+  $PWD/rml/graph/testdata/torch_cnn --inputs $PWD/rml/graph/testdata/torch_cnn.golden.safetensors \
+  --check --bench 100 --threads 1    # one line of JSON: max error, load time, latency quantiles
 ```
 
 ## Benchmarks

@@ -1,0 +1,50 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "graph_run_lib",
+    srcs = ["graph_run.cc"],
+    hdrs = ["graph_run.h"],
+    deps = [
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/graph",
+        "//rml/graph:executor",
+        "//rml/io:safetensors",
+        "@nlohmann_json//:json",
+    ],
+)
+
+rml_cc_binary(
+    name = "rml-graph-run",
+    srcs = ["main.cc"],
+    deps = [
+        ":graph_run_lib",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+        "//rml/graph",
+        "//rml/graph:executor",
+    ],
+)
+
+rml_cc_test(
+    name = "graph_run_test",
+    data = ["//rml/graph:testdata"],
+    deps = [
+        ":graph_run_lib",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/graph",
+        "//rml/graph:executor",
+        "@nlohmann_json//:json",
+    ],
+)
