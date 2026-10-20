@@ -276,6 +276,14 @@ bazel run --config=opt //examples/graph_run:rml-graph-run -- \
 Decode and prefill tokens/s against llama.cpp on the same GGUF file will be published here
 in Phase 5.
 
+Models exported from PyTorch, JAX and TensorFlow, timed in each framework (eager and compiled)
+and in rml: [`docs/bench/frameworks.md`](docs/bench/frameworks.md). To regenerate:
+
+```sh
+bazel build --config=opt //examples/graph_run:rml-graph-run
+~/.venvs/rml-export/bin/python tools/bench_frameworks.py
+```
+
 ## Layout
 
 ```

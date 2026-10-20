@@ -33,7 +33,8 @@ rml/copts/                    Shared warning flags and the rml_cc_* build macros
 examples/                     Small runnable programs (training demos, rml-chat, rml-graph-run)
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
-docs/                         progress.md, architecture.md, models.md (memory math), kernels.md
+docs/                         progress.md, architecture.md, models.md (memory math), kernels.md,
+                              graph_ir.md, bench/ (benchmark results)
 models/                       Downloaded weights — gitignored, never committed
 ```
 
@@ -75,6 +76,7 @@ bazel test --config=opt //rml/llm:real_model_test --test_env=RML_MODELS_DIR=$PWD
 ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py  # re-export rml/graph/testdata (venv from tools/requirements-export.txt)
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
+~/.venvs/rml-export/bin/python tools/bench_frameworks.py     # framework vs rml timings -> docs/bench/frameworks.md
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 
