@@ -42,12 +42,14 @@ rml_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":graph",
+        "//rml/autograd:variable",
         "//rml/core:dtype",
         "//rml/core:ops",
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
         "//rml/linalg:matmul",
+        "//rml/nn:conv",
     ],
 )
 

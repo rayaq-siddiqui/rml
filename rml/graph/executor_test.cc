@@ -256,6 +256,140 @@ TEST(ExecutorTest, IotaCountsAlongItsAxis) {
                    Tensor::FromValues(Shape{2, 3}, {0, 0, 0, 1, 1, 1}));
 }
 
+// Direct-loop convolution, the definition the unfold + GEMM path must match.
+Tensor ConvReference(const Tensor& x, const Tensor& w, const Tensor* bias, std::int64_t stride,
+                     std::int64_t pad) {
+  const std::int64_t n = x.dim(0), c = x.dim(1), h = x.dim(2), wd = x.dim(3);
+  const std::int64_t o = w.dim(0), k = w.dim(2);
+  const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (wd + 2 * pad - k) / stride + 1;
+  Tensor y = Tensor::Zeros({n, o, oh, ow});
+  for (std::int64_t b = 0; b < n; ++b) {
+    for (std::int64_t f = 0; f < o; ++f) {
+      for (std::int64_t i = 0; i < oh; ++i) {
+        for (std::int64_t j = 0; j < ow; ++j) {
+          double acc = bias != nullptr ? bias->At<float>({f}) : 0.0;
+          for (std::int64_t ch = 0; ch < c; ++ch) {
+            for (std::int64_t di = 0; di < k; ++di) {
+              for (std::int64_t dj = 0; dj < k; ++dj) {
+                const std::int64_t yy = i * stride + di - pad, xx = j * stride + dj - pad;
+                if (yy < 0 || yy >= h || xx < 0 || xx >= wd) continue;
+                acc += static_cast<double>(x.At<float>({b, ch, yy, xx})) *
+                       w.At<float>({f, ch, di, dj});
+              }
+            }
+          }
+          y.At<float>({b, f, i, j}) = static_cast<float>(acc);
+        }
+      }
+    }
+  }
+  return y;
+}
+
+TEST(ExecutorTest, Conv2dMatchesDirectLoop) {
+  const Tensor x = Sample({2, 3, 7, 6});
+  const Tensor w = Sample({4, 3, 3, 3}, 0.5f);
+  const Tensor b = Sample({4});
+  ExpectTensorNear(
+      RunOne("conv2d", {x, w, b}, DType::kF32, Shape{2, 4, 4, 3}, {{"stride", 2}, {"padding", 1}}),
+      ConvReference(x, w, &b, 2, 1), 1e-5f);
+  ExpectTensorNear(RunOne("conv2d", {x, w}, DType::kF32, Shape{2, 4, 5, 4}),
+                   ConvReference(x, w, nullptr, 1, 0), 1e-5f);
+}
+
+TEST(ExecutorTest, Pools) {
+  const Tensor x = Tensor::Arange(16).Reshape({1, 1, 4, 4});
+  ExpectTensorNear(RunOne("max_pool2d", {x}, DType::kF32, Shape{1, 1, 2, 2}, {{"kernel", 2}}),
+                   Tensor::FromValues(Shape{1, 1, 2, 2}, {5, 7, 13, 15}));
+  ExpectTensorNear(RunOne("avg_pool2d", {x}, DType::kF32, Shape{1, 1, 2, 2}, {{"kernel", 2}}),
+                   Tensor::FromValues(Shape{1, 1, 2, 2}, {2.5f, 4.5f, 10.5f, 12.5f}));
+  ExpectTensorNear(
+      RunOne("avg_pool2d", {x}, DType::kF32, Shape{1, 1, 2, 2}, {{"kernel", 3}, {"stride", 1}}),
+      Tensor::FromValues(Shape{1, 1, 2, 2}, {5, 6, 9, 10}));
+}
+
+TEST(ExecutorTest, GatherTakesAlongAnAxis) {
+  const Tensor x = Tensor::Arange(6).Reshape({3, 2});
+  const Tensor index =
+      Tensor::FromValues<std::int32_t>(Shape{2, 2}, std::vector<std::int32_t>{2, 0, 1, 1});
+  ExpectTensorNear(RunOne("gather", {x, index}, DType::kF32, Shape{2, 2, 2}, {{"axis", 0}}),
+                   Tensor::FromValues(Shape{2, 2, 2}, {4, 5, 0, 1, 2, 3, 2, 3}));
+}
+
+TEST(ExecutorTest, GatherReportsAnOutOfRangeIndex) {
+  const Tensor x = Tensor::Arange(6).Reshape({3, 2});
+  const Tensor index = Tensor::FromValues<std::int32_t>(Shape{1}, std::vector<std::int32_t>{3});
+  Expected<Executor> e = Build(OneOpJson("gather", {x, index}, DType::kF32, {1, 2}, {{"axis", 0}}));
+  ASSERT_TRUE(e.has_value()) << e.status().ToString();
+  const std::vector<Tensor> inputs = {x, index};
+  EXPECT_EQ(e->Run(inputs).status().code(), StatusCode::kOutOfRange);
+}
+
+TEST(ExecutorTest, LayerNormOverTrailingAxes) {
+  const Tensor x = Sample({2, 2, 3}, 2.0f, 0.5f);
+  for (int num_axes : {1, 2}) {
+    const Shape stats = num_axes == 1 ? Shape{2, 2, 1} : Shape{2, 1, 1};
+    Tensor mean = Mean(x, -1, true);
+    Tensor var = Mean(Square(Sub(x, mean)), -1, true);
+    if (num_axes == 2) {
+      mean = Mean(Mean(x, -1, true), -2, true);
+      var = Mean(Mean(Square(Sub(x, mean)), -1, true), -2, true);
+    }
+    ASSERT_EQ(mean.shape(), stats);
+    const Tensor want = Div(Sub(x, mean), Sqrt(Add(var, 1e-5f)));
+    ExpectTensorNear(
+        RunOne("layer_norm", {x}, DType::kF32, x.shape(), {{"num_axes", num_axes}, {"eps", 1e-5}}),
+        want, 1e-5f);
+  }
+  const Tensor w = Sample({3}, 1.0f, 1.0f);
+  const Tensor b = Sample({3}, 0.3f);
+  const Tensor want =
+      Add(Mul(Div(Sub(x, Mean(x, -1, true)),
+                  Sqrt(Add(Mean(Square(Sub(x, Mean(x, -1, true))), -1, true), 1e-5f))),
+              w),
+          b);
+  ExpectTensorNear(RunOne("layer_norm", {x, w, b}, DType::kF32, x.shape(), {{"eps", 1e-5}}), want,
+                   1e-5f);
+}
+
+TEST(ExecutorTest, RmsNorm) {
+  const Tensor x = Sample({2, 4}, 2.0f);
+  const Tensor w = Sample({4}, 1.0f, 1.0f);
+  const Tensor want = Mul(Mul(x, Rsqrt(Add(Mean(Square(x), -1, true), 1e-6f))), w);
+  ExpectTensorNear(RunOne("rms_norm", {x, w}, DType::kF32, x.shape(), {{"eps", 1e-6}}), want,
+                   1e-5f);
+}
+
+Tensor SdpaReference(const Tensor& q, const Tensor& k, const Tensor& v, bool causal) {
+  const std::int64_t tq = q.dim(-2), tk = k.dim(-2);
+  Tensor scores = Mul(linalg::MatMulRef(q, k.Transpose(-2, -1)),
+                      1.0f / std::sqrt(static_cast<float>(q.dim(-1))));
+  if (causal) {
+    Tensor mask = Tensor::Zeros({tq, tk});
+    for (std::int64_t i = 0; i < tq; ++i) {
+      for (std::int64_t j = i + tk - tq + 1; j < tk; ++j) mask.At<float>({i, j}) = -1e30f;
+    }
+    scores = Add(scores, mask);
+  }
+  return linalg::MatMulRef(Softmax(scores, -1), v);
+}
+
+TEST(ExecutorTest, SdpaMatchesComposition) {
+  const Tensor q = Sample({2, 3, 4});
+  const Tensor k = Sample({2, 5, 4}, 0.8f, 0.1f);
+  const Tensor v = Sample({2, 5, 6}, 1.5f);
+  ExpectTensorNear(RunOne("sdpa", {q, k, v}, DType::kF32, Shape{2, 3, 6}),
+                   SdpaReference(q, k, v, false), 1e-5f);
+  ExpectTensorNear(RunOne("sdpa", {q, k, v}, DType::kF32, Shape{2, 3, 6}, {{"causal", true}}),
+                   SdpaReference(q, k, v, true), 1e-5f);
+  const Tensor mask = Tensor::FromValues(Shape{5}, {0, 0, -1e30f, 0, 0});
+  ExpectTensorNear(
+      RunOne("sdpa", {q, k, v, mask}, DType::kF32, Shape{2, 3, 6}, {{"scale", 0.5}}),
+      linalg::MatMulRef(
+          Softmax(Add(Mul(linalg::MatMulRef(q, k.Transpose(-2, -1)), 0.5f), mask), -1), v),
+      1e-5f);
+}
+
 // Two dense layers with a shared input and constants: exercises release of
 // intermediate values and reuse of a value by two readers.
 TEST(ExecutorTest, RunsAChainAndReleasesIntermediates) {
@@ -372,6 +506,24 @@ INSTANTIATE_TEST_SUITE_P(
                           return OneOpJson(
                               "slice", {Sample({4})}, DType::kF32, {4},
                               {{"axes", {0}}, {"starts", {0}}, {"ends", {4}}, {"steps", {0}}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"ConvChannelMismatch",
+                        [] {
+                          return OneOpJson("conv2d", {Sample({1, 2, 4, 4}), Sample({1, 3, 3, 3})},
+                                           DType::kF32, {1, 1, 2, 2});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"LayerNormWeightWithoutBias",
+                        [] {
+                          return OneOpJson("layer_norm", {Sample({2, 3}), Sample({3})}, DType::kF32,
+                                           {2, 3}, {{"eps", 1e-5}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"SdpaKeyWidthMismatch",
+                        [] {
+                          return OneOpJson("sdpa", {Sample({2, 4}), Sample({3, 5}), Sample({3, 4})},
+                                           DType::kF32, {2, 4});
                         },
                         StatusCode::kInvalidArgument},
         CreateErrorCase{"ConcatOffAxisMismatch",

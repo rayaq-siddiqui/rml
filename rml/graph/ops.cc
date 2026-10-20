@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "rml/autograd/variable.h"
 #include "rml/core/dtype.h"
 #include "rml/core/ops.h"
 #include "rml/core/shape.h"
@@ -20,6 +21,7 @@
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
 #include "rml/linalg/matmul.h"
+#include "rml/nn/conv.h"
 
 namespace rml::graph {
 namespace {
@@ -453,6 +455,244 @@ Expected<CompiledOp> CompileIota(const Attrs& attrs, const Node&, std::span<cons
               });
 }
 
+Expected<CompiledOp> CompileLayerNorm(const Attrs& attrs, const Node&,
+                                      std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t num_axes, attrs.Int("num_axes", 1));
+  RML_ASSIGN_OR_RETURN(const float eps, attrs.Float("eps"));
+  const Shape& shape = in[0].shape;
+  if (num_axes < 1 || num_axes > shape.rank()) return attrs.Error("num_axes out of range");
+  if (in.size() == 2) return attrs.Error("takes x, or x with weight and bias");
+  std::int64_t width = 1;
+  for (int i = shape.rank() - static_cast<int>(num_axes); i < shape.rank(); ++i) width *= shape[i];
+  if (width == 0) return attrs.Error("cannot normalize over an empty axis");
+  for (std::size_t i = 1; i < in.size(); ++i) {
+    if (in[i].shape.NumElements() != width) {
+      return attrs.Error("weight and bias need " + std::to_string(width) + " elements, got " +
+                         in[i].shape.ToString());
+    }
+  }
+  return Make(DType::kF32, shape, [width, eps](std::span<const Tensor> x) -> Expected<Tensor> {
+    const Tensor xc = x[0].Contiguous();
+    const Tensor weight = x.size() == 3 ? x[1].Contiguous() : Tensor();
+    const Tensor bias = x.size() == 3 ? x[2].Contiguous() : Tensor();
+    Tensor out = Tensor::Empty(xc.shape());
+    const std::int64_t rows = width == 0 ? 0 : xc.numel() / width;
+    for (std::int64_t r = 0; r < rows; ++r) {
+      const float* src = xc.data<float>() + r * width;
+      float* dst = out.data<float>() + r * width;
+      double mean = 0;
+      for (std::int64_t i = 0; i < width; ++i) mean += src[i];
+      mean /= static_cast<double>(width);
+      double var = 0;
+      for (std::int64_t i = 0; i < width; ++i) var += (src[i] - mean) * (src[i] - mean);
+      var /= static_cast<double>(width);
+      const auto inv = static_cast<float>(1.0 / std::sqrt(var + eps));
+      const auto m = static_cast<float>(mean);
+      for (std::int64_t i = 0; i < width; ++i) {
+        float y = (src[i] - m) * inv;
+        if (weight.defined()) y = y * weight.data<float>()[i] + bias.data<float>()[i];
+        dst[i] = y;
+      }
+    }
+    return out;
+  });
+}
+
+Expected<CompiledOp> CompileConv2d(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t stride, attrs.Int("stride", 1));
+  RML_ASSIGN_OR_RETURN(const std::int64_t padding, attrs.Int("padding", 0));
+  const Shape& x = in[0].shape;
+  const Shape& w = in[1].shape;
+  if (x.rank() != 4 || w.rank() != 4) return attrs.Error("needs x [N, C, H, W] and w [O, C, k, k]");
+  if (w[2] != w[3]) return attrs.Error("needs a square kernel, got " + w.ToString());
+  if (x[1] != w[1]) {
+    return attrs.Error("x has " + std::to_string(x[1]) + " channels, w expects " +
+                       std::to_string(w[1]));
+  }
+  if (in.size() == 3 && in[2].shape != Shape{w[0]}) return attrs.Error("bias must be [O]");
+  if (stride < 1 || padding < 0) return attrs.Error("needs stride >= 1 and padding >= 0");
+  if (w[2] < 1 || x[2] + 2 * padding < w[2] || x[3] + 2 * padding < w[2]) {
+    return attrs.Error("kernel does not fit the padded image");
+  }
+  const std::int64_t oh = (x[2] + 2 * padding - w[2]) / stride + 1;
+  const std::int64_t ow = (x[3] + 2 * padding - w[2]) / stride + 1;
+  return Make(DType::kF32, Shape{x[0], w[0], oh, ow},
+              [stride, padding](std::span<const Tensor> t) -> Expected<Tensor> {
+                autograd::NoGradGuard no_grad;
+                const autograd::Variable bias =
+                    t.size() == 3 ? autograd::Variable(t[2]) : autograd::Variable();
+                return nn::Conv2dFunctional(autograd::Variable(t[0]), autograd::Variable(t[1]),
+                                            bias, stride, padding)
+                    .value();
+              });
+}
+
+Expected<CompiledOp> CompileMaxPool2d(const Attrs& attrs, const Node&,
+                                      std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t kernel, attrs.Int("kernel"));
+  RML_ASSIGN_OR_RETURN(const std::int64_t stride, attrs.Int("stride", kernel));
+  const Shape& x = in[0].shape;
+  if (x.rank() != 4) return attrs.Error("needs x [N, C, H, W]");
+  if (kernel < 1 || stride < 1 || x[2] < kernel || x[3] < kernel) {
+    return attrs.Error("needs 1 <= kernel <= H, W and stride >= 1");
+  }
+  return Make(DType::kF32,
+              Shape{x[0], x[1], (x[2] - kernel) / stride + 1, (x[3] - kernel) / stride + 1},
+              [kernel, stride](std::span<const Tensor> t) -> Expected<Tensor> {
+                autograd::NoGradGuard no_grad;
+                return nn::MaxPool2dFunctional(autograd::Variable(t[0]), kernel, stride).value();
+              });
+}
+
+Expected<CompiledOp> CompileGather(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t raw_axis, attrs.Int("axis"));
+  if (in[0].dtype != DType::kF32 || in[1].dtype != DType::kI32) {
+    return attrs.Error("needs f32 x and i32 index");
+  }
+  if (in[0].shape.rank() == 0) return attrs.Error("needs rank >= 1");
+  RML_ASSIGN_OR_RETURN(const int axis, Axis(attrs, raw_axis, in[0].shape.rank()));
+  std::vector<std::int64_t> dims;
+  const std::vector<std::int64_t> x = Dims(in[0].shape);
+  dims.insert(dims.end(), x.begin(), x.begin() + axis);
+  for (std::int64_t d : in[1].shape.dims()) dims.push_back(d);
+  dims.insert(dims.end(), x.begin() + axis + 1, x.end());
+  const std::int64_t size = in[0].shape[axis];
+  return Make(DType::kF32, MakeShape(dims),
+              [axis, size](std::span<const Tensor> t) -> Expected<Tensor> {
+                const Tensor index = t[1].Contiguous();
+                const std::int32_t* idx = index.data<std::int32_t>();
+                for (std::int64_t i = 0; i < index.numel(); ++i) {
+                  if (idx[i] < 0 || idx[i] >= size) {
+                    return OutOfRangeError("gather: index " + std::to_string(idx[i]) +
+                                           " outside [0, " + std::to_string(size) + ")");
+                  }
+                }
+                return IndexSelect(t[0], axis, index);
+              });
+}
+
+Expected<CompiledOp> CompileRmsNorm(const Attrs& attrs, const Node&,
+                                    std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const float eps, attrs.Float("eps"));
+  const Shape& shape = in[0].shape;
+  if (shape.rank() == 0 || shape[shape.rank() - 1] == 0) return attrs.Error("needs a last axis");
+  const std::int64_t width = shape[shape.rank() - 1];
+  if (in.size() == 2 && in[1].shape != Shape{width}) {
+    return attrs.Error("weight must be [" + std::to_string(width) + "]");
+  }
+  return Make(DType::kF32, shape, [width, eps](std::span<const Tensor> x) -> Expected<Tensor> {
+    const Tensor xc = x[0].Contiguous();
+    const Tensor weight = x.size() == 2 ? x[1].Contiguous() : Tensor();
+    Tensor out = Tensor::Empty(xc.shape());
+    const std::int64_t rows = xc.numel() / width;
+    for (std::int64_t r = 0; r < rows; ++r) {
+      const float* src = xc.data<float>() + r * width;
+      float* dst = out.data<float>() + r * width;
+      double sum_sq = 0;
+      for (std::int64_t i = 0; i < width; ++i) sum_sq += static_cast<double>(src[i]) * src[i];
+      const auto inv =
+          static_cast<float>(1.0 / std::sqrt(sum_sq / static_cast<double>(width) + eps));
+      for (std::int64_t i = 0; i < width; ++i) {
+        dst[i] = src[i] * inv * (weight.defined() ? weight.data<float>()[i] : 1.0f);
+      }
+    }
+    return out;
+  });
+}
+
+Expected<CompiledOp> CompileAvgPool2d(const Attrs& attrs, const Node&,
+                                      std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t kernel, attrs.Int("kernel"));
+  RML_ASSIGN_OR_RETURN(const std::int64_t stride, attrs.Int("stride", kernel));
+  const Shape& x = in[0].shape;
+  if (x.rank() != 4) return attrs.Error("needs x [N, C, H, W]");
+  if (kernel < 1 || stride < 1 || x[2] < kernel || x[3] < kernel) {
+    return attrs.Error("needs 1 <= kernel <= H, W and stride >= 1");
+  }
+  const Shape out{x[0], x[1], (x[2] - kernel) / stride + 1, (x[3] - kernel) / stride + 1};
+  return Make(DType::kF32, out,
+              [kernel, stride, out](std::span<const Tensor> t) -> Expected<Tensor> {
+                const Tensor xc = t[0].Contiguous();
+                const std::int64_t h = xc.dim(2);
+                const std::int64_t w = xc.dim(3);
+                Tensor y = Tensor::Empty(out);
+                const float* src = xc.data<float>();
+                float* dst = y.data<float>();
+                const float scale = 1.0f / static_cast<float>(kernel * kernel);
+                for (std::int64_t plane = 0; plane < out[0] * out[1]; ++plane) {
+                  const float* image = src + plane * h * w;
+                  for (std::int64_t oy = 0; oy < out[2]; ++oy) {
+                    for (std::int64_t ox = 0; ox < out[3]; ++ox) {
+                      float sum = 0;
+                      for (std::int64_t i = 0; i < kernel; ++i) {
+                        for (std::int64_t j = 0; j < kernel; ++j) {
+                          sum += image[(oy * stride + i) * w + ox * stride + j];
+                        }
+                      }
+                      *dst++ = sum * scale;
+                    }
+                  }
+                }
+                return y;
+              });
+}
+
+// softmax(q k^T scale + mask) v over the last two axes; leading axes broadcast
+// as in matmul. A causal mask hides key j from query i when j > i + (tk - tq),
+// so a query block at the end of a longer key sequence sees its whole past.
+Expected<CompiledOp> CompileSdpa(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const bool causal, attrs.Bool("causal", false));
+  const Shape& q = in[0].shape;
+  const Shape& k = in[1].shape;
+  const Shape& v = in[2].shape;
+  if (q.rank() < 2 || k.rank() != q.rank() || v.rank() != q.rank()) {
+    return attrs.Error("q, k and v need one rank >= 2");
+  }
+  const int r = q.rank();
+  const std::int64_t tq = q[r - 2];
+  const std::int64_t tk = k[r - 2];
+  if (k[r - 1] != q[r - 1] || v[r - 2] != tk) {
+    return attrs.Error("needs q [..., Tq, D], k [..., Tk, D], v [..., Tk, Dv]");
+  }
+  RML_ASSIGN_OR_RETURN(const float scale,
+                       attrs.Float("scale", 1.0f / std::sqrt(static_cast<float>(q[r - 1]))));
+  std::vector<std::int64_t> qb = Dims(q);
+  std::vector<std::int64_t> kb = Dims(k);
+  std::vector<std::int64_t> vb = Dims(v);
+  const std::optional<Shape> qk =
+      BroadcastShapes(MakeShape({qb.begin(), qb.end() - 2}), MakeShape({kb.begin(), kb.end() - 2}));
+  const std::optional<Shape> batch =
+      qk ? BroadcastShapes(*qk, MakeShape({vb.begin(), vb.end() - 2})) : std::nullopt;
+  if (!batch) return attrs.Error("batch axes do not broadcast");
+  if (in.size() == 4) {
+    const std::optional<Shape> m = BroadcastShapes(in[3].shape, Shape{tq, tk});
+    if (in[3].shape.rank() > 2 || !m || *m != (Shape{tq, tk})) {
+      return attrs.Error("mask must broadcast to [Tq, Tk]");
+    }
+  }
+  std::vector<std::int64_t> out = Dims(*batch);
+  out.push_back(tq);
+  out.push_back(v[r - 1]);
+  return Make(DType::kF32, MakeShape(out),
+              [causal, scale, tq, tk](std::span<const Tensor> t) -> Expected<Tensor> {
+                const int rank = t[0].rank();
+                Tensor scores =
+                    Mul(linalg::MatMul(t[0], t[1].Transpose(rank - 2, rank - 1)), scale);
+                if (t.size() == 4) scores = Add(scores, t[3]);
+                if (causal) {
+                  float* s = scores.data<float>();
+                  for (std::int64_t base = 0; base < scores.numel(); base += tq * tk) {
+                    for (std::int64_t i = 0; i < tq; ++i) {
+                      for (std::int64_t j = i + (tk - tq) + 1; j < tk; ++j) {
+                        if (j >= 0) s[base + i * tk + j] = -std::numeric_limits<float>::infinity();
+                      }
+                    }
+                  }
+                }
+                return linalg::MatMul(Softmax(scores, -1), t[2]);
+              });
+}
+
 Expected<CompiledOp> CompileConvert(const Attrs& attrs, const Node&,
                                     std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::string name, attrs.String("dtype"));
@@ -492,6 +732,13 @@ const std::map<std::string_view, OpSpec>& OtherOps() {
       {"unsqueeze", {CompileUnsqueeze, 1, 1, false}},
       {"iota", {CompileIota, 0, 0, false}},
       {"convert", {CompileConvert, 1, 1, false}},
+      {"layer_norm", {CompileLayerNorm, 1, 3, true}},
+      {"rms_norm", {CompileRmsNorm, 1, 2, true}},
+      {"conv2d", {CompileConv2d, 2, 3, true}},
+      {"max_pool2d", {CompileMaxPool2d, 1, 1, true}},
+      {"avg_pool2d", {CompileAvgPool2d, 1, 1, true}},
+      {"gather", {CompileGather, 2, 2, false}},
+      {"sdpa", {CompileSdpa, 3, 4, true}},
   };
   return *ops;
 }

@@ -66,9 +66,12 @@ inputs and outputs are f32.
 | `argmax` | x | `axis`: int, `keep_dims`: bool | i32 out |
 | `softmax` `log_softmax` | x | `axis`: int | |
 | `layer_norm` | x, [weight, bias] | `num_axes`: int, `eps`: float | normalizes the last `num_axes` axes |
+| `rms_norm` | x, [weight] | `eps`: float | x / sqrt(mean(x²) + eps) over the last axis |
 | `matmul` | a, b | — | NumPy `matmul` |
 | `conv2d` | x, w, [bias] | `stride`, `padding`: int | NCHW, OIHW, square kernel, symmetric zero padding |
 | `max_pool2d` | x | `kernel`, `stride`: int | NCHW, no padding |
+| `avg_pool2d` | x | `kernel`, `stride`: int | NCHW, no padding |
+| `sdpa` | q, k, v, [mask] | `causal`: bool, `scale`: float (default 1/√D) | softmax(q kᵀ scale + mask) v; mask broadcasts to [Tq, Tk] |
 | `reshape` | x | `shape`: [int] | also flatten |
 | `squeeze` `unsqueeze` | x | `axis`: int | remove or insert a size-1 axis |
 | `transpose` | x | `perm`: [int] | output axis i is input axis `perm[i]` |

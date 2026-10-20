@@ -118,7 +118,7 @@ Inference only.
 - [x] 1. docs: `docs/graph_ir.md` + this section
 - [x] 2. graph: IR structs, loader, validation + tests
 - [x] 3. graph: shape inference + executor + elementwise / reduction / matmul / shape op tests
-- [ ] 4. graph: conv / pool / gather / norm / sdpa ops + tests
+- [x] 4. graph: conv / pool / gather / norm / sdpa ops + tests
 - [ ] 5. tools: `common.py` + `from_torch.py` + torch zoo + fixtures + `golden_test`
 - [ ] 6. tools: `from_jax.py` + fixtures
 - [ ] 7. tools: `from_tf.py` + fixtures
