@@ -126,7 +126,7 @@ Inference only.
 - [x] 9. bench: `bench_frameworks.py` + first results in `docs/bench/frameworks.md`
 
 First results (Linux x86_64 container, 4 vCPUs): rml beats every framework only on the
-batch-1 CNN (1.6–3.5× on one thread). It is 3–20× slower wherever GEMM dominates. Only
+batch-1 CNN (1.6–3.5× on one thread). It is 2–20× slower wherever GEMM dominates. Only
 GEMM is threaded, and the JAX / TF graphs arrive with layer norm, softmax and GELU
 decomposed. Not run here: Apple Silicon numbers (NEON / Accelerate), which need the Mac.
 Follow-ups are listed in `docs/bench/frameworks.md`: faster GEMM and matvec, threaded
