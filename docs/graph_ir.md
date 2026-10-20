@@ -1,0 +1,95 @@
+# rml-graph: the exported model format
+
+Models written in PyTorch, JAX or TensorFlow reach rml as a graph file. The exporters in
+`tools/rml_export/` (offline, Python) trace the framework's model into a flat list of
+ops. `rml/graph` (C++, no Python) loads that list and runs it on rml's kernels.
+Inference only: there is no backward pass in the format.
+
+A model is two files that share a stem:
+
+- `<stem>.json` holds the graph: values, nodes, inputs, outputs.
+- `<stem>.safetensors` holds every weight and large constant. It is loaded by `mmap`.
+
+## JSON layout
+
+```json
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "torch 2.9.0",
+  "values": [
+    {"name": "x", "dtype": "f32", "shape": [1, 784]},
+    {"name": "fc1.weight", "dtype": "f32", "shape": [784, 128]},
+    {"name": "v2", "dtype": "f32", "shape": [1, 128]}
+  ],
+  "inputs": [0],
+  "outputs": [2],
+  "constants": [
+    {"value": 1, "tensor": "fc1.weight"},
+    {"value": 5, "data": [0.5]}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [0, 1], "outputs": [2], "attrs": {}}
+  ]
+}
+```
+
+- `values` lists every tensor in the graph. A value's id is its index in the list, and
+  every value is produced exactly once: as a graph input, a constant, or a node output.
+  `shape` is static. Exporters trace at a fixed batch size.
+- `constants` binds a value to a tensor in the safetensors file (`tensor`), or to inline
+  row-major `data` for small literals.
+- `nodes` are in topological order: a node may only read values defined before it.
+- `dtype` is `"f32"` or `"i32"`. Exporters turn booleans into f32 masks (0 or 1) and
+  64-bit integers into i32.
+
+The loader rejects unknown ops, wrong arity, missing or malformed attributes, values
+defined twice or read before definition, and any recorded shape that disagrees with
+rml's own shape inference. Each of these fails with a `Status`. Nothing aborts at run
+time on a graph that loaded.
+
+## Ops
+
+Binary ops broadcast with NumPy rules. Axes may be negative. Unless stated otherwise,
+inputs and outputs are f32.
+
+| Op | Inputs | Attributes | Notes |
+|---|---|---|---|
+| `neg` `abs` `exp` `log` `sqrt` `rsqrt` `tanh` `sigmoid` `relu` `silu` `erf` | x | — | elementwise |
+| `gelu` | x | `approximate`: `"tanh"` or `"none"` | `"none"` is the erf form |
+| `pow` | x | `exponent`: float | scalar exponent only |
+| `clamp` | x | `min`, `max`: float | |
+| `add` `sub` `mul` `div` `maximum` `minimum` | a, b | — | |
+| `greater` `greater_equal` `less` `less_equal` `equal` | a, b | — | f32 mask |
+| `where` | cond, a, b | — | a where cond ≠ 0 |
+| `reduce_sum` `reduce_mean` `reduce_max` `reduce_min` | x | `axes`: [int], `keep_dims`: bool | |
+| `argmax` | x | `axis`: int, `keep_dims`: bool | i32 out |
+| `softmax` `log_softmax` | x | `axis`: int | |
+| `layer_norm` | x, [weight, bias] | `num_axes`: int, `eps`: float | normalizes the last `num_axes` axes |
+| `matmul` | a, b | — | NumPy `matmul` |
+| `conv2d` | x, w, [bias] | `stride`, `padding`: int | NCHW, OIHW, square kernel, symmetric zero padding |
+| `max_pool2d` | x | `kernel`, `stride`: int | NCHW, no padding |
+| `reshape` | x | `shape`: [int] | also squeeze/unsqueeze/flatten |
+| `transpose` | x | `perm`: [int] | output axis i is input axis `perm[i]` |
+| `broadcast_to` | x | `shape`: [int] | |
+| `slice` | x | `axes`, `starts`, `ends`, `steps`: [int] | Python slicing per axis |
+| `concat` | x0, x1, ... | `axis`: int | |
+| `gather` | x, index (i32) | `axis`: int | NumPy `take` |
+| `convert` | x | `dtype`: `"f32"` or `"i32"` | float to int truncates |
+
+The set is kept small on purpose. Exporters lower framework ops onto it. For example,
+JAX's `dot_general` becomes `transpose` + `reshape` + `matmul`, and TensorFlow's NHWC
+convolutions become `transpose` + `conv2d` + `transpose`, with adjacent inverse
+transposes folded away. An op an exporter cannot lower fails the export with the
+framework's op name. There is no silent fallback.
+
+## Execution
+
+`rml::graph::Executor` runs the nodes in order. Each op calls the existing readable
+kernels (`rml/core/ops.h`, `rml::linalg::MatMul`, the conv and pool from `rml/nn`). A
+value is released after its last reader, so peak memory follows the graph's live set,
+not its total size. Views (`reshape` of a contiguous tensor, `transpose`, `slice`,
+`broadcast_to`) cost no copy. The executor allocates its outputs. It is a general model
+runner, not the allocation-free LLM decode loop, which stays in `rml/llm`.
+
+Thread count comes from `RML_NUM_THREADS`, the same as the rest of rml.

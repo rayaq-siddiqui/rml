@@ -109,6 +109,20 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] Retrieval-augmented generation: `examples/rag` gives 64 entities one fact each in a knowledge base, retrieves the top 3 passages by cosine similarity for a noisy question embedding (recall@3 99.7%), and trains a two-layer causal reader on passages with fresh random values so it has to read rather than memorise; over seeds 0 to 3 the reader answers about 99% of questions on trained facts, held-out entities and facts edited after training, while the same network trained closed-book scores 100% on trained facts, 0 to 14% on held-out entities (chance 6.25%) and 0% on edited facts, giving the stale value every time
 - [x] RL toy: `examples/rl` solves cliff walking with value iteration, Q-learning and SARSA; Q-learning learns the optimal 13-step path along the cliff edge, SARSA the safer 17-step path along the top, and while exploring SARSA averages about -24 per episode to Q-learning's -73
 
+## Python front ends (PyTorch, JAX, TensorFlow lowered to rml)
+
+Models defined in a Python framework are exported offline by `tools/rml_export/` to the
+graph format in [`docs/graph_ir.md`](graph_ir.md) and run by `rml/graph` with no Python.
+Inference only.
+
+- [x] IR spec: `docs/graph_ir.md`
+- [ ] `rml/graph`: IR loader with validation and shape inference
+- [ ] `rml/graph`: executor over the op set, per-op tests
+- [ ] Exporters: PyTorch (`torch.export`), JAX (jaxpr), TensorFlow (concrete function GraphDef)
+- [ ] Model zoo (MLP, CNN, transformer) defined identically in all three; golden tests against framework outputs
+- [ ] `rml-graph-run` and an executor benchmark
+- [ ] `tools/bench_frameworks.py`: framework eager / compiled versus rml, results in `docs/bench/frameworks.md`
+
 ## Concept coverage
 
 Each page on https://rayaq.ca/ml-models maps to the module that implements it. Pages
