@@ -115,13 +115,15 @@ Models defined in a Python framework are exported offline by `tools/rml_export/`
 graph format in [`docs/graph_ir.md`](graph_ir.md) and run by `rml/graph` with no Python.
 Inference only.
 
-- [x] IR spec: `docs/graph_ir.md`
-- [ ] `rml/graph`: IR loader with validation and shape inference
-- [ ] `rml/graph`: executor over the op set, per-op tests
-- [ ] Exporters: PyTorch (`torch.export`), JAX (jaxpr), TensorFlow (concrete function GraphDef)
-- [ ] Model zoo (MLP, CNN, transformer) defined identically in all three; golden tests against framework outputs
-- [ ] `rml-graph-run` and an executor benchmark
-- [ ] `tools/bench_frameworks.py`: framework eager / compiled versus rml, results in `docs/bench/frameworks.md`
+- [x] 1. docs: `docs/graph_ir.md` + this section
+- [x] 2. graph: IR structs, loader, validation + tests
+- [ ] 3. graph: shape inference + executor + elementwise / reduction / matmul / shape op tests
+- [ ] 4. graph: conv / pool / gather / norm / sdpa ops + tests
+- [ ] 5. tools: `common.py` + `from_torch.py` + torch zoo + fixtures + `golden_test`
+- [ ] 6. tools: `from_jax.py` + fixtures
+- [ ] 7. tools: `from_tf.py` + fixtures
+- [ ] 8. examples: `rml-graph-run` + `executor_benchmark`
+- [ ] 9. bench: `bench_frameworks.py` + first results in `docs/bench/frameworks.md`
 
 ## Concept coverage
 
