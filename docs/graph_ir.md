@@ -69,12 +69,14 @@ inputs and outputs are f32.
 | `matmul` | a, b | — | NumPy `matmul` |
 | `conv2d` | x, w, [bias] | `stride`, `padding`: int | NCHW, OIHW, square kernel, symmetric zero padding |
 | `max_pool2d` | x | `kernel`, `stride`: int | NCHW, no padding |
-| `reshape` | x | `shape`: [int] | also squeeze/unsqueeze/flatten |
+| `reshape` | x | `shape`: [int] | also flatten |
+| `squeeze` `unsqueeze` | x | `axis`: int | remove or insert a size-1 axis |
 | `transpose` | x | `perm`: [int] | output axis i is input axis `perm[i]` |
 | `broadcast_to` | x | `shape`: [int] | |
 | `slice` | x | `axes`, `starts`, `ends`, `steps`: [int] | Python slicing per axis |
 | `concat` | x0, x1, ... | `axis`: int | |
 | `gather` | x, index (i32) | `axis`: int | NumPy `take` |
+| `iota` | — | `shape`: [int], `axis`: int, `dtype` | 0, 1, ... along `axis` |
 | `convert` | x | `dtype`: `"f32"` or `"i32"` | float to int truncates |
 
 The set is kept small on purpose. Exporters lower framework ops onto it. For example,

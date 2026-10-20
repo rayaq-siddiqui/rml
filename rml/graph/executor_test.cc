@@ -1,0 +1,394 @@
+#include "rml/graph/executor.h"
+
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "gtest/gtest.h"
+#include "rml/core/dtype.h"
+#include "rml/core/ops.h"
+#include "rml/core/shape.h"
+#include "rml/core/status.h"
+#include "rml/core/tensor.h"
+#include "rml/graph/graph.h"
+#include "rml/graph/shape_inference.h"
+#include "rml/linalg/matmul.h"
+
+namespace rml::graph {
+namespace {
+
+constexpr float kTol = 1e-6f;
+
+Json TypeJson(DType dtype, const Shape& shape) {
+  Json dims = Json::array();
+  for (std::int64_t d : shape.dims()) dims.push_back(d);
+  return {{"dtype", dtype == DType::kI32 ? "i32" : "f32"}, {"shape", dims}};
+}
+
+// A graph whose inputs feed one node; `out` is the recorded output type.
+Json OneOpJson(const std::string& op, const std::vector<Tensor>& inputs, DType out_dtype,
+               const Shape& out_shape, Json attrs = Json::object()) {
+  Json values = Json::array();
+  Json ids = Json::array();
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    values.push_back(TypeJson(inputs[i].dtype(), inputs[i].shape()));
+    ids.push_back(i);
+  }
+  values.push_back(TypeJson(out_dtype, out_shape));
+  const int out = static_cast<int>(inputs.size());
+  return {{"format", "rml-graph"},
+          {"version", 1},
+          {"values", values},
+          {"inputs", ids},
+          {"outputs", {out}},
+          {"nodes", {{{"op", op}, {"inputs", ids}, {"outputs", {out}}, {"attrs", attrs}}}}};
+}
+
+Expected<Executor> Build(const Json& j) {
+  RML_ASSIGN_OR_RETURN(Graph g, ParseGraph(j.dump(), nullptr));
+  return Executor::Create(std::move(g));
+}
+
+// Runs one op and returns its single output; fails the test if anything errs.
+Tensor RunOne(const std::string& op, const std::vector<Tensor>& inputs, DType out_dtype,
+              const Shape& out_shape, Json attrs = Json::object()) {
+  Expected<Executor> e = Build(OneOpJson(op, inputs, out_dtype, out_shape, std::move(attrs)));
+  EXPECT_TRUE(e.has_value()) << e.status().ToString();
+  if (!e) return Tensor();
+  Expected<std::vector<Tensor>> out = e->Run(inputs);
+  EXPECT_TRUE(out.has_value()) << out.status().ToString();
+  if (!out) return Tensor();
+  return (*out)[0];
+}
+
+void ExpectTensorNear(const Tensor& got, const Tensor& want, float tol = kTol) {
+  ASSERT_TRUE(got.defined());
+  ASSERT_EQ(got.shape(), want.shape());
+  ASSERT_EQ(got.dtype(), want.dtype());
+  const Tensor g = got.Contiguous();
+  const Tensor w = want.Contiguous();
+  for (std::int64_t i = 0; i < g.numel(); ++i) {
+    if (g.dtype() == DType::kI32) {
+      EXPECT_EQ(g.data<std::int32_t>()[i], w.data<std::int32_t>()[i]) << "element " << i;
+    } else {
+      EXPECT_NEAR(g.data<float>()[i], w.data<float>()[i], tol) << "element " << i;
+    }
+  }
+}
+
+Tensor Sample(const Shape& shape, float scale = 1.0f, float shift = 0.0f) {
+  Tensor t = Tensor::Empty(shape);
+  for (std::int64_t i = 0; i < t.numel(); ++i) {
+    t.data<float>()[i] = shift + scale * std::sin(0.7f * static_cast<float>(i) + 0.3f);
+  }
+  return t;
+}
+
+struct UnaryCase {
+  const char* op;
+  std::function<Tensor(const Tensor&)> reference;
+  bool positive_input;
+};
+
+class UnaryOpTest : public testing::TestWithParam<UnaryCase> {};
+
+TEST_P(UnaryOpTest, MatchesCoreOp) {
+  const UnaryCase& c = GetParam();
+  const Tensor x = c.positive_input ? Sample({2, 3}, 1.0f, 1.5f) : Sample({2, 3}, 2.0f);
+  ExpectTensorNear(RunOne(c.op, {x}, DType::kF32, x.shape()), c.reference(x));
+}
+
+Tensor ErfReference(const Tensor& x) {
+  Tensor out = Tensor::Empty(x.shape());
+  for (std::int64_t i = 0; i < x.numel(); ++i) out.data<float>()[i] = std::erf(x.data<float>()[i]);
+  return out;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Ops, UnaryOpTest,
+    testing::Values(UnaryCase{"neg", [](const Tensor& x) { return Neg(x); }, false},
+                    UnaryCase{"abs", [](const Tensor& x) { return Abs(x); }, false},
+                    UnaryCase{"exp", [](const Tensor& x) { return Exp(x); }, false},
+                    UnaryCase{"log", [](const Tensor& x) { return Log(x); }, true},
+                    UnaryCase{"sqrt", [](const Tensor& x) { return Sqrt(x); }, true},
+                    UnaryCase{"rsqrt", [](const Tensor& x) { return Rsqrt(x); }, true},
+                    UnaryCase{"tanh", [](const Tensor& x) { return Tanh(x); }, false},
+                    UnaryCase{"sigmoid", [](const Tensor& x) { return Sigmoid(x); }, false},
+                    UnaryCase{"relu", [](const Tensor& x) { return Relu(x); }, false},
+                    UnaryCase{"silu", [](const Tensor& x) { return Silu(x); }, false},
+                    UnaryCase{"erf", ErfReference, false}),
+    [](const testing::TestParamInfo<UnaryCase>& p) { return std::string(p.param.op); });
+
+struct BinaryCase {
+  const char* op;
+  Tensor (*reference)(const Tensor&, const Tensor&);
+};
+
+class BinaryOpTest : public testing::TestWithParam<BinaryCase> {};
+
+TEST_P(BinaryOpTest, BroadcastsLikeCoreOp) {
+  const BinaryCase& c = GetParam();
+  const Tensor a = Sample({2, 1, 3}, 2.0f);
+  const Tensor b = Sample({4, 3}, 1.0f, 2.5f);  // Positive so div is well defined.
+  ExpectTensorNear(RunOne(c.op, {a, b}, DType::kF32, Shape{2, 4, 3}), c.reference(a, b));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Ops, BinaryOpTest,
+    testing::Values(BinaryCase{"add", Add}, BinaryCase{"sub", Sub}, BinaryCase{"mul", Mul},
+                    BinaryCase{"div", Div}, BinaryCase{"maximum", Maximum},
+                    BinaryCase{"minimum", Minimum}, BinaryCase{"greater", Greater},
+                    BinaryCase{"greater_equal", GreaterEqual}, BinaryCase{"less", Less},
+                    BinaryCase{"less_equal", LessEqual}, BinaryCase{"equal", Equal}),
+    [](const testing::TestParamInfo<BinaryCase>& p) { return std::string(p.param.op); });
+
+TEST(ExecutorTest, GeluBothForms) {
+  const Tensor x = Tensor::FromValues(Shape{3}, {-1.0f, 0.5f, 2.0f});
+  ExpectTensorNear(RunOne("gelu", {x}, DType::kF32, x.shape(), {{"approximate", "tanh"}}), Gelu(x));
+  const Tensor exact = Tensor::FromValues(
+      Shape{3}, {-0.15865525393f, 0.34573123063f, 1.95449973610f});  // 0.5 x (1 + erf(x / sqrt 2))
+  ExpectTensorNear(RunOne("gelu", {x}, DType::kF32, x.shape(), {{"approximate", "none"}}), exact,
+                   1e-6f);
+}
+
+TEST(ExecutorTest, PowAndClamp) {
+  const Tensor x = Tensor::FromValues(Shape{3}, {0.5f, 2.0f, 3.0f});
+  ExpectTensorNear(RunOne("pow", {x}, DType::kF32, x.shape(), {{"exponent", 3.0}}),
+                   Tensor::FromValues(Shape{3}, {0.125f, 8.0f, 27.0f}));
+  ExpectTensorNear(RunOne("clamp", {x}, DType::kF32, x.shape(), {{"min", 1.0}, {"max", 2.5}}),
+                   Tensor::FromValues(Shape{3}, {1.0f, 2.0f, 2.5f}));
+  ExpectTensorNear(RunOne("clamp", {x}, DType::kF32, x.shape(), {{"min", 1.0}}),
+                   Tensor::FromValues(Shape{3}, {1.0f, 2.0f, 3.0f}));
+}
+
+TEST(ExecutorTest, WhereBroadcastsAllThree) {
+  const Tensor cond = Tensor::FromValues(Shape{2, 1}, {1.0f, 0.0f});
+  const Tensor a = Tensor::FromValues(Shape{3}, {1.0f, 2.0f, 3.0f});
+  const Tensor b = Tensor::Scalar(-1.0f);
+  ExpectTensorNear(RunOne("where", {cond, a, b}, DType::kF32, Shape{2, 3}),
+                   Tensor::FromValues(Shape{2, 3}, {1, 2, 3, -1, -1, -1}));
+}
+
+TEST(ExecutorTest, ReducesOverSeveralAxes) {
+  const Tensor x = Sample({2, 3, 4});
+  const Json axes = {0, -1};
+  ExpectTensorNear(RunOne("reduce_sum", {x}, DType::kF32, Shape{3}, {{"axes", axes}}),
+                   Sum(Sum(x, 2), 0), 1e-5f);
+  ExpectTensorNear(RunOne("reduce_mean", {x}, DType::kF32, Shape{1, 3, 1},
+                          {{"axes", axes}, {"keep_dims", true}}),
+                   Mean(Mean(x, 2, true), 0, true), 1e-6f);
+  ExpectTensorNear(RunOne("reduce_max", {x}, DType::kF32, Shape{3}, {{"axes", axes}}),
+                   Max(Max(x, 2), 0));
+  ExpectTensorNear(RunOne("reduce_min", {x}, DType::kF32, Shape{2, 4}, {{"axes", {1}}}), Min(x, 1));
+  ExpectTensorNear(RunOne("reduce_sum", {x}, DType::kF32, Shape{}, {{"axes", {0, 1, 2}}}),
+                   Tensor::Scalar(SumAll(x)), 1e-5f);
+}
+
+TEST(ExecutorTest, ArgMaxIsI32) {
+  const Tensor x = Tensor::FromValues(Shape{2, 3}, {1, 5, 2, 7, 0, 7});
+  ExpectTensorNear(RunOne("argmax", {x}, DType::kI32, Shape{2}, {{"axis", 1}}),
+                   Tensor::FromValues<std::int32_t>(Shape{2}, std::vector<std::int32_t>{1, 0}));
+}
+
+TEST(ExecutorTest, SoftmaxAndLogSoftmax) {
+  const Tensor x = Sample({2, 5}, 3.0f);
+  ExpectTensorNear(RunOne("softmax", {x}, DType::kF32, x.shape(), {{"axis", -1}}), Softmax(x, -1));
+  ExpectTensorNear(RunOne("log_softmax", {x}, DType::kF32, x.shape(), {{"axis", 0}}),
+                   LogSoftmax(x, 0));
+}
+
+TEST(ExecutorTest, MatMulBroadcastsBatchesAndVectors) {
+  const Tensor a = Sample({2, 3, 4});
+  const Tensor b = Sample({4, 5}, 0.5f);
+  ExpectTensorNear(RunOne("matmul", {a, b}, DType::kF32, Shape{2, 3, 5}), linalg::MatMulRef(a, b),
+                   1e-5f);
+  const Tensor v = Sample({4});
+  ExpectTensorNear(RunOne("matmul", {a, v}, DType::kF32, Shape{2, 3}), linalg::MatMulRef(a, v),
+                   1e-5f);
+  ExpectTensorNear(RunOne("matmul", {v, b}, DType::kF32, Shape{5}), linalg::MatMulRef(v, b), 1e-5f);
+}
+
+TEST(ExecutorTest, ShapeOps) {
+  const Tensor x = Tensor::Arange(6).Reshape({2, 3});
+  ExpectTensorNear(RunOne("reshape", {x}, DType::kF32, Shape{3, 2}, {{"shape", {3, 2}}}),
+                   x.Reshape({3, 2}));
+  ExpectTensorNear(RunOne("transpose", {x}, DType::kF32, Shape{3, 2}, {{"perm", {1, 0}}}),
+                   Tensor::FromValues(Shape{3, 2}, {0, 3, 1, 4, 2, 5}));
+  ExpectTensorNear(RunOne("broadcast_to", {x}, DType::kF32, Shape{2, 2, 3}, {{"shape", {2, 2, 3}}}),
+                   Tensor::FromValues(Shape{2, 2, 3}, {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5}));
+  ExpectTensorNear(RunOne("unsqueeze", {x}, DType::kF32, Shape{2, 1, 3}, {{"axis", 1}}),
+                   x.Reshape({2, 1, 3}));
+  ExpectTensorNear(
+      RunOne("squeeze", {x.Reshape({2, 1, 3})}, DType::kF32, Shape{2, 3}, {{"axis", 1}}), x);
+  ExpectTensorNear(RunOne("convert", {x}, DType::kI32, x.shape(), {{"dtype", "i32"}}),
+                   x.To(DType::kI32));
+}
+
+TEST(ExecutorTest, SliceFollowsPythonRules) {
+  const Tensor x = Tensor::Arange(20).Reshape({4, 5});
+  const Json attrs = {{"axes", {0, 1}},
+                      {"starts", {1, -4}},
+                      {"ends", {std::int64_t{9223372036854775807}, 5}},
+                      {"steps", {2, 2}}};
+  ExpectTensorNear(RunOne("slice", {x}, DType::kF32, Shape{2, 2}, attrs),
+                   Tensor::FromValues(Shape{2, 2}, {6, 8, 16, 18}));
+  const Json empty = {{"axes", {1}}, {"starts", {4}}, {"ends", {2}}, {"steps", {1}}};
+  EXPECT_EQ(RunOne("slice", {x}, DType::kF32, Shape{4, 0}, empty).shape(), (Shape{4, 0}));
+}
+
+TEST(ExecutorTest, ConcatJoinsParts) {
+  const Tensor a = Tensor::Arange(4).Reshape({2, 2});
+  const Tensor b = Tensor::FromValues(Shape{2, 1}, {9, 8});
+  ExpectTensorNear(RunOne("concat", {a, b}, DType::kF32, Shape{2, 3}, {{"axis", -1}}),
+                   Tensor::FromValues(Shape{2, 3}, {0, 1, 9, 2, 3, 8}));
+}
+
+TEST(ExecutorTest, IotaCountsAlongItsAxis) {
+  ExpectTensorNear(
+      RunOne("iota", {}, DType::kI32, Shape{2, 3},
+             {{"shape", {2, 3}}, {"axis", 1}, {"dtype", "i32"}}),
+      Tensor::FromValues<std::int32_t>(Shape{2, 3}, std::vector<std::int32_t>{0, 1, 2, 0, 1, 2}));
+  ExpectTensorNear(RunOne("iota", {}, DType::kF32, Shape{2, 3},
+                          {{"shape", {2, 3}}, {"axis", 0}, {"dtype", "f32"}}),
+                   Tensor::FromValues(Shape{2, 3}, {0, 0, 0, 1, 1, 1}));
+}
+
+// Two dense layers with a shared input and constants: exercises release of
+// intermediate values and reuse of a value by two readers.
+TEST(ExecutorTest, RunsAChainAndReleasesIntermediates) {
+  const Json j = {
+      {"format", "rml-graph"},
+      {"version", 1},
+      {"values",
+       {TypeJson(DType::kF32, {1, 2}), TypeJson(DType::kF32, {2, 2}), TypeJson(DType::kF32, {2}),
+        TypeJson(DType::kF32, {1, 2}), TypeJson(DType::kF32, {1, 2}), TypeJson(DType::kF32, {1, 2}),
+        TypeJson(DType::kF32, {1, 2})}},
+      {"inputs", {0}},
+      {"outputs", {6}},
+      {"constants", {{{"value", 1}, {"data", {1, 2, 3, 4}}}, {{"value", 2}, {"data", {-10, 1}}}}},
+      {"nodes",
+       {{{"op", "matmul"}, {"inputs", {0, 1}}, {"outputs", {3}}},
+        {{"op", "add"}, {"inputs", {3, 2}}, {"outputs", {4}}},
+        {{"op", "relu"}, {"inputs", {4}}, {"outputs", {5}}},
+        {{"op", "add"}, {"inputs", {5, 0}}, {"outputs", {6}}}}}};
+  Expected<Executor> e = Build(j);
+  ASSERT_TRUE(e.has_value()) << e.status().ToString();
+  const Tensor x = Tensor::FromValues(Shape{1, 2}, {1, 1});
+  for (int run = 0; run < 2; ++run) {
+    Expected<std::vector<Tensor>> out = e->Run({&x, 1});
+    ASSERT_TRUE(out.has_value()) << out.status().ToString();
+    // x W = [4, 6]; + b = [-6, 7]; relu = [0, 7]; + x = [1, 8].
+    ExpectTensorNear((*out)[0], Tensor::FromValues(Shape{1, 2}, {1, 8}));
+  }
+}
+
+TEST(ExecutorTest, InferTypesReturnsEveryValue) {
+  const Tensor x = Sample({2, 3});
+  Expected<Graph> g = ParseGraph(OneOpJson("exp", {x}, DType::kF32, x.shape()).dump(), nullptr);
+  ASSERT_TRUE(g.has_value());
+  Expected<std::vector<ValueInfo>> types = InferTypes(*g);
+  ASSERT_TRUE(types.has_value()) << types.status().ToString();
+  ASSERT_EQ(types->size(), 2u);
+  EXPECT_EQ((*types)[1].shape, (Shape{2, 3}));
+}
+
+struct CreateErrorCase {
+  const char* name;
+  std::function<Json()> graph;
+  StatusCode code;
+};
+
+class CreateErrorTest : public testing::TestWithParam<CreateErrorCase> {};
+
+TEST_P(CreateErrorTest, Rejects) {
+  const Expected<Executor> e = Build(GetParam().graph());
+  ASSERT_FALSE(e.has_value());
+  EXPECT_EQ(e.status().code(), GetParam().code) << e.status().ToString();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Cases, CreateErrorTest,
+    testing::Values(
+        CreateErrorCase{"UnknownOp",
+                        [] { return OneOpJson("frobnicate", {Sample({2})}, DType::kF32, {2}); },
+                        StatusCode::kUnsupported},
+        CreateErrorCase{"RecordedShapeDisagrees",
+                        [] { return OneOpJson("exp", {Sample({2})}, DType::kF32, {3}); },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"RecordedDTypeDisagrees",
+                        [] { return OneOpJson("exp", {Sample({2})}, DType::kI32, {2}); },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"WrongArity",
+                        [] { return OneOpJson("add", {Sample({2})}, DType::kF32, {2}); },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{
+            "I32IntoMath",
+            [] { return OneOpJson("exp", {Tensor::Zeros({2}, DType::kI32)}, DType::kF32, {2}); },
+            StatusCode::kInvalidArgument},
+        CreateErrorCase{
+            "NoBroadcast",
+            [] { return OneOpJson("add", {Sample({2}), Sample({3})}, DType::kF32, {3}); },
+            StatusCode::kInvalidArgument},
+        CreateErrorCase{"MissingAttr",
+                        [] { return OneOpJson("softmax", {Sample({2})}, DType::kF32, {2}); },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{
+            "AxisOutOfRange",
+            [] { return OneOpJson("softmax", {Sample({2})}, DType::kF32, {2}, {{"axis", 1}}); },
+            StatusCode::kInvalidArgument},
+        CreateErrorCase{"DuplicateReduceAxis",
+                        [] {
+                          return OneOpJson("reduce_sum", {Sample({2, 2})}, DType::kF32, {},
+                                           {{"axes", {0, -2}}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"MatMulInnerMismatch",
+                        [] {
+                          return OneOpJson("matmul", {Sample({2, 3}), Sample({2, 3})}, DType::kF32,
+                                           {2, 3});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"BadPerm",
+                        [] {
+                          return OneOpJson("transpose", {Sample({2, 3})}, DType::kF32, {2, 3},
+                                           {{"perm", {0, 0}}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"ReshapeCountDiffers",
+                        [] {
+                          return OneOpJson("reshape", {Sample({2, 3})}, DType::kF32, {4},
+                                           {{"shape", {4}}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{
+            "SqueezeNonUnitAxis",
+            [] { return OneOpJson("squeeze", {Sample({2, 3})}, DType::kF32, {3}, {{"axis", 0}}); },
+            StatusCode::kInvalidArgument},
+        CreateErrorCase{"ZeroSliceStep",
+                        [] {
+                          return OneOpJson(
+                              "slice", {Sample({4})}, DType::kF32, {4},
+                              {{"axes", {0}}, {"starts", {0}}, {"ends", {4}}, {"steps", {0}}});
+                        },
+                        StatusCode::kInvalidArgument},
+        CreateErrorCase{"ConcatOffAxisMismatch",
+                        [] {
+                          return OneOpJson("concat", {Sample({2, 2}), Sample({3, 1})}, DType::kF32,
+                                           {2, 3}, {{"axis", 1}});
+                        },
+                        StatusCode::kInvalidArgument}),
+    [](const testing::TestParamInfo<CreateErrorCase>& p) { return std::string(p.param.name); });
+
+TEST(ExecutorTest, RunRejectsInputsOfTheWrongType) {
+  Expected<Executor> e = Build(OneOpJson("exp", {Sample({2})}, DType::kF32, {2}));
+  ASSERT_TRUE(e.has_value());
+  const Tensor wrong = Sample({3});
+  EXPECT_EQ(e->Run({&wrong, 1}).status().code(), StatusCode::kInvalidArgument);
+  EXPECT_EQ(e->Run({}).status().code(), StatusCode::kInvalidArgument);
+}
+
+}  // namespace
+}  // namespace rml::graph

@@ -1,0 +1,45 @@
+#ifndef RML_GRAPH_EXECUTOR_H_
+#define RML_GRAPH_EXECUTOR_H_
+
+// Runs a loaded rml-graph: compiles every node once (checking its op,
+// attributes and the recorded shapes), then evaluates the nodes in order on
+// each call, releasing each value after its last reader.
+
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "rml/core/status.h"
+#include "rml/core/tensor.h"
+#include "rml/graph/graph.h"
+#include "rml/graph/ops.h"
+
+namespace rml::graph {
+
+class Executor {
+ public:
+  static Expected<Executor> Create(Graph graph);
+
+  // `inputs` follow graph().inputs and must match their recorded dtype and
+  // shape. Outputs are contiguous.
+  Expected<std::vector<Tensor>> Run(std::span<const Tensor> inputs) const;
+
+  const Graph& graph() const { return graph_; }
+
+ private:
+  struct Step {
+    Kernel kernel;
+    std::vector<int> inputs;
+    int output;
+    std::vector<int> release;  // Values whose last reader is this step.
+  };
+
+  Executor() = default;
+
+  Graph graph_;
+  std::vector<Step> steps_;
+};
+
+}  // namespace rml::graph
+
+#endif  // RML_GRAPH_EXECUTOR_H_

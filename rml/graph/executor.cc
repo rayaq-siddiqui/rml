@@ -1,0 +1,81 @@
+#include "rml/graph/executor.h"
+
+#include <cstddef>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "rml/core/status.h"
+#include "rml/core/tensor.h"
+#include "rml/graph/graph.h"
+#include "rml/graph/ops.h"
+#include "rml/graph/shape_inference.h"
+
+namespace rml::graph {
+
+Expected<Executor> Executor::Create(Graph graph) {
+  RML_RETURN_IF_ERROR(InferTypes(graph).status());
+  Executor e;
+  const std::size_t num_values = graph.values.size();
+  // Graph outputs and constants are never released.
+  std::vector<int> last_reader(num_values, -1);
+  std::vector<bool> pinned(num_values, false);
+  for (int id : graph.outputs) pinned[static_cast<std::size_t>(id)] = true;
+  for (const auto& [id, tensor] : graph.constants) pinned[static_cast<std::size_t>(id)] = true;
+
+  for (std::size_t n = 0; n < graph.nodes.size(); ++n) {
+    const Node& node = graph.nodes[n];
+    std::vector<ValueInfo> in;
+    for (int id : node.inputs) {
+      in.push_back(graph.values[static_cast<std::size_t>(id)]);
+      last_reader[static_cast<std::size_t>(id)] = static_cast<int>(n);
+    }
+    Expected<CompiledOp> op = CompileOp(node, in);
+    if (!op) return op.status();
+    e.steps_.push_back(Step{std::move(op->kernel), node.inputs, node.outputs[0], {}});
+  }
+  for (std::size_t id = 0; id < num_values; ++id) {
+    if (last_reader[id] >= 0 && !pinned[id]) {
+      e.steps_[static_cast<std::size_t>(last_reader[id])].release.push_back(static_cast<int>(id));
+    }
+  }
+  e.graph_ = std::move(graph);
+  return e;
+}
+
+Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) const {
+  if (inputs.size() != graph_.inputs.size()) {
+    return InvalidArgumentError("graph takes " + std::to_string(graph_.inputs.size()) +
+                                " inputs, got " + std::to_string(inputs.size()));
+  }
+  std::vector<Tensor> values(graph_.values.size());
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    const ValueInfo& info = graph_.values[static_cast<std::size_t>(graph_.inputs[i])];
+    if (inputs[i].dtype() != info.dtype || inputs[i].shape() != info.shape) {
+      return InvalidArgumentError("input " + info.name + " must be " +
+                                  TypeString(info.dtype, info.shape) + ", got " +
+                                  TypeString(inputs[i].dtype(), inputs[i].shape()));
+    }
+    values[static_cast<std::size_t>(graph_.inputs[i])] = inputs[i];
+  }
+  for (const auto& [id, tensor] : graph_.constants) values[static_cast<std::size_t>(id)] = tensor;
+
+  std::vector<Tensor> args;
+  for (const Step& step : steps_) {
+    args.clear();
+    for (int id : step.inputs) args.push_back(values[static_cast<std::size_t>(id)]);
+    Expected<Tensor> out = step.kernel(args);
+    if (!out) return out.status();
+    values[static_cast<std::size_t>(step.output)] = *std::move(out);
+    for (int id : step.release) values[static_cast<std::size_t>(id)] = Tensor();
+  }
+  args.clear();
+
+  std::vector<Tensor> outputs;
+  for (int id : graph_.outputs)
+    outputs.push_back(values[static_cast<std::size_t>(id)].Contiguous());
+  return outputs;
+}
+
+}  // namespace rml::graph
