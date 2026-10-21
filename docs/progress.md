@@ -132,6 +132,32 @@ decomposed. Not run here: Apple Silicon numbers (NEON / Accelerate), which need 
 Follow-ups are listed in `docs/bench/frameworks.md`: faster GEMM and matvec, threaded
 elementwise kernels with planned buffers, and export-time fusion.
 
+## Every neural model from PyTorch, JAX and TensorFlow, fast on CPU
+
+Extends the Python front ends to every neural model on https://rayaq.ca/ml-models.
+Each model is defined in all three frameworks (`tools/rml_export/zoo`), exported, checked
+against the framework, and benchmarked on CPU. Inference only. Classical ML and
+KV-cache decoding stay out. Sampling loops stay outside the graph: the exported network
+is one step, and noise is an input.
+
+- [ ] graph: nodes with several outputs
+- [ ] graph: `sin`, `cos`, `top_k`
+- [ ] tools: models with several inputs; golden_test discovers its fixtures
+- [ ] zoo: `vit`, `encoder`, `tiny_gpt`
+- [ ] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)
+- [ ] zoo: `autoencoder`, `vae`, `gan_generator`
+- [ ] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
+- [ ] zoo: `gcn`, `two_tower`, `clip`
+- [ ] zoo: `moe` (`top_k` routing)
+- [ ] fast CPU: packed SIMD GEMM (AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`
+- [ ] fast CPU: threaded, allocation-light elementwise / norm / softmax kernels
+- [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
+- [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten
+
+CI on GitHub has failed before any job starts since Oct 17 (job logs return 404), so
+these changes are verified only in the Linux container until the Actions account is
+fixed.
+
 ## Concept coverage
 
 Each page on https://rayaq.ca/ml-models maps to the module that implements it. Pages
