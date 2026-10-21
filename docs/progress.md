@@ -161,6 +161,38 @@ is one step, and noise is an input.
 - [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
 - [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten
 
+Cross-framework testing: every zoo model is checked at two levels.
+- `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
+  committed PyTorch, JAX and TensorFlow exports on identical inputs. All six results must
+  agree within 1e-5.
+- `tools/cross_framework_test.py` (unittest) runs the three frameworks live and lowers each
+  to rml, then asserts the same six-way agreement. It covers nine input cases per model
+  (several batch sizes, inputs scaled by 4 and 10, all zeros, extreme token ids), rml
+  determinism across runs and thread counts, and unsupported-op errors. The total is 180
+  tests with `RML_CROSS_BENCH=1`.
+- The suite found one real framework difference: `torch.topk` on CPU breaks ties
+  differently from JAX, TensorFlow and rml. It is recorded in `KNOWN_DIVERGENCE`.
+
+| Site page | Zoo model |
+|---|---|
+| neurons-and-layers, activation-functions | `mlp` |
+| cnns | `cnn` |
+| transformer, attention, layernorm-and-residuals | `transformer_block`, `layernorm_gelu` |
+| vision-transformer | `vit` |
+| encoder-only, embeddings, positional-encoding | `encoder` |
+| decoder-only-llm, autoregressive-models | `tiny_gpt` |
+| rnns-and-lstms | `rnn`, `lstm` |
+| state-space-models | `ssm` |
+| autoencoders | `autoencoder` |
+| variational-autoencoders | `vae` |
+| gans | `gan_generator` |
+| diffusion-models, flow-matching | `diffusion_mlp` |
+| diffusion-unet | `unet` |
+| graph-neural-networks | `gcn` |
+| two-tower-models | `two_tower` |
+| multimodal-models | `clip` |
+| mixture-of-experts | `moe` |
+
 CI on GitHub has failed before any job starts since Oct 17 (job logs return 404), so
 these changes are verified only in the Linux container until the Actions account is
 fixed.
