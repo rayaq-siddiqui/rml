@@ -74,6 +74,38 @@ def _tokens(cfg, p, tokens, causal):
     return _stack(cfg, p, x, causal) @ p["head.w"] + p["head.b"]
 
 
+def _recurrent(cfg, p, x, lstm):
+    h0 = jnp.zeros((x.shape[0], cfg["hidden"]), x.dtype)
+
+    def rnn_step(h, xt):
+        h = jnp.tanh(xt @ p["w_ih"] + p["b_ih"] + h @ p["w_hh"] + p["b_hh"])
+        return h, None
+
+    def lstm_step(carry, xt):
+        h, c = carry
+        i, f, g, o = jnp.split(xt @ p["w_ih"] + p["b_ih"] + h @ p["w_hh"] + p["b_hh"], 4, axis=-1)
+        c = jax.nn.sigmoid(f) * c + jax.nn.sigmoid(i) * jnp.tanh(g)
+        return (jax.nn.sigmoid(o) * jnp.tanh(c), c), None
+
+    xs = x.transpose(1, 0, 2)
+    if lstm:
+        (h, _), _ = jax.lax.scan(lstm_step, (h0, h0), xs)
+    else:
+        h, _ = jax.lax.scan(rnn_step, h0, xs)
+    return h @ p["head.w"] + p["head.b"]
+
+
+def ssm(cfg, p, x):
+    u = (x @ p["w_in"]).transpose(1, 0, 2)
+
+    def step(h, ut):
+        h = p["a"] * h + ut
+        return h, h
+
+    _, hs = jax.lax.scan(step, jnp.zeros_like(u[0]), u)
+    return hs.transpose(1, 0, 2) @ p["w_out"] + p["b_out"]
+
+
 _FUNCTIONS = {
     "mlp": mlp,
     "cnn": cnn,
@@ -82,6 +114,9 @@ _FUNCTIONS = {
     "vit": vit,
     "encoder": lambda cfg, p, x: _tokens(cfg, p, x, causal=False),
     "tiny_gpt": lambda cfg, p, x: _tokens(cfg, p, x, causal=True),
+    "rnn": lambda cfg, p, x: _recurrent(cfg, p, x, lstm=False),
+    "lstm": lambda cfg, p, x: _recurrent(cfg, p, x, lstm=True),
+    "ssm": ssm,
 }
 
 

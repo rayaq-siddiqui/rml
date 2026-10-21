@@ -100,6 +100,34 @@ class Model(tf.Module):
     def _tiny_gpt(self, tokens):
         return self._tokens(tokens, causal=True)
 
+    def _recurrent(self, x, lstm):
+        h = tf.zeros([x.shape[0], self.cfg["hidden"]])
+        c = h
+        for t in range(x.shape[1]):
+            z = tf.matmul(x[:, t], self.w("w_ih")) + self.w("b_ih") + tf.matmul(h, self.w("w_hh")) + self.w("b_hh")
+            if lstm:
+                i, f, g, o = tf.split(z, 4, axis=-1)
+                c = tf.sigmoid(f) * c + tf.sigmoid(i) * tf.tanh(g)
+                h = tf.sigmoid(o) * tf.tanh(c)
+            else:
+                h = tf.tanh(z)
+        return tf.matmul(h, self.w("head.w")) + self.w("head.b")
+
+    def _rnn(self, x):
+        return self._recurrent(x, lstm=False)
+
+    def _lstm(self, x):
+        return self._recurrent(x, lstm=True)
+
+    def _ssm(self, x):
+        u = tf.matmul(x, self.w("w_in"))
+        h = tf.zeros_like(u[:, 0])
+        ys = []
+        for t in range(u.shape[1]):
+            h = self.w("a") * h + u[:, t]
+            ys.append(h)
+        return tf.matmul(tf.stack(ys, axis=1), self.w("w_out")) + self.w("b_out")
+
     def _layernorm_gelu(self, x):
         y = tf.matmul(_layer_norm(x, self.w("ln.g"), self.w("ln.b")), self.w("fc.w")) + self.w("fc.b")
         return tf.nn.gelu(y, approximate=True)

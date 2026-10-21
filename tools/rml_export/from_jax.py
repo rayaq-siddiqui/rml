@@ -243,6 +243,8 @@ def _run(low, jaxpr, consts, args, env_names=None):
         if eqn.primitive.name in _CALLS:
             sub, sub_consts = _sub_jaxpr(eqn)
             outs = _run(low, sub, sub_consts, ins[len(ins) - len(sub.invars):])
+        elif eqn.primitive.name == "scan":
+            outs = _unroll_scan(low, eqn, ins)
         else:
             out = _lower(low, eqn, ins)
             outs = out if isinstance(out, tuple) else (out,)
@@ -253,6 +255,38 @@ def _run(low, jaxpr, consts, args, env_names=None):
                 raise ExportError(f"{eqn.primitive.name}: lowered to shape {b.shape(v)}, jax has {var.aval.shape}")
             env[var] = v
     return [read(v) for v in jaxpr.outvars]
+
+
+def _unroll_scan(low, eqn, ins):
+    """Inlines a scan's body once per step: the graph has static shapes, so the trip count is known."""
+    b = low.b
+    p = eqn.params
+    body, body_consts = p["jaxpr"].jaxpr, p["jaxpr"].consts
+    length = p["length"]
+    if "num_consts" in p:
+        n_consts, n_carry = p["num_consts"], p["num_carry"]
+    else:
+        # Newer jax groups the operands as a FlatTree of (consts, carry, xs).
+        n_consts, n_carry = (len(group) for group in p["ft_in"].elts[:2])
+    consts, carry, xs = ins[:n_consts], list(ins[n_consts : n_consts + n_carry]), ins[n_consts + n_carry :]
+    steps = range(length - 1, -1, -1) if p["reverse"] else range(length)
+    ys = []
+    for t in steps:
+        x_t = []
+        for x in xs:
+            rest = list(b.shape(x)[1:])
+            step = b.op("slice", [x], axes=[0], starts=[t], ends=[t + 1], steps=[1])
+            x_t.append(low.reshape(step, rest))
+        out = _run(low, body, body_consts, list(consts) + carry + x_t)
+        carry = out[:n_carry]
+        ys.append(out[n_carry:])
+    if p["reverse"]:
+        ys.reverse()
+    stacked = []
+    for i in range(len(eqn.outvars) - n_carry):
+        parts = [low.reshape(y[i], [1] + list(b.shape(y[i]))) for y in ys]
+        stacked.append(b.op("concat", parts, axis=0) if len(parts) > 1 else parts[0])
+    return carry + stacked
 
 
 def _key_name(path):

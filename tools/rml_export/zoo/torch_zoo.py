@@ -138,6 +138,44 @@ class TokenTransformer(_Stack):
         return self.head(self.trunk(self.tok(tokens) + self.pos))
 
 
+class Recurrent(nn.Module):
+    """nn.RNN (tanh) or nn.LSTM over [B, T, I], with a linear head on the last hidden state."""
+
+    def __init__(self, cfg, w, lstm):
+        super().__init__()
+        kind = nn.LSTM if lstm else nn.RNN
+        self.rnn = kind(cfg["input"], cfg["hidden"], batch_first=True)
+        with torch.no_grad():
+            self.rnn.weight_ih_l0.copy_(torch.from_numpy(w["w_ih"].T.copy()))
+            self.rnn.weight_hh_l0.copy_(torch.from_numpy(w["w_hh"].T.copy()))
+            self.rnn.bias_ih_l0.copy_(torch.from_numpy(w["b_ih"]))
+            self.rnn.bias_hh_l0.copy_(torch.from_numpy(w["b_hh"]))
+        self.head = _linear(w["head.w"], w["head.b"])
+
+    def forward(self, x):
+        y, _ = self.rnn(x)
+        return self.head(y[:, -1])
+
+
+class Ssm(nn.Module):
+    """Diagonal linear state-space layer: h_t = a h_{t-1} + x_t W_in, y_t = h_t W_out + b."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.a = _param(w["a"])
+        self.w_in = _param(w["w_in"])
+        self.out = _linear(w["w_out"], w["b_out"])
+
+    def forward(self, x):
+        u = x @ self.w_in
+        h = torch.zeros_like(u[:, 0])
+        ys = []
+        for t in range(u.shape[1]):
+            h = self.a * h + u[:, t]
+            ys.append(h)
+        return self.out(torch.stack(ys, dim=1))
+
+
 _CLASSES = {
     "mlp": Mlp,
     "cnn": Cnn,
@@ -146,6 +184,9 @@ _CLASSES = {
     "vit": Vit,
     "encoder": lambda cfg, w: TokenTransformer(cfg, w, causal=False),
     "tiny_gpt": lambda cfg, w: TokenTransformer(cfg, w, causal=True),
+    "rnn": lambda cfg, w: Recurrent(cfg, w, lstm=False),
+    "lstm": lambda cfg, w: Recurrent(cfg, w, lstm=True),
+    "ssm": Ssm,
 }
 
 

@@ -8,7 +8,7 @@ weights are [in, out] (y = x W + b) and conv weights [out, in, k, k].
 
 import numpy as np
 
-MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt"]
+MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn", "lstm", "ssm"]
 
 # Models whose input is int32 token ids rather than float features.
 TOKEN_MODELS = {"encoder", "tiny_gpt"}
@@ -42,6 +42,18 @@ CONFIGS = {
     "tiny_gpt": {
         "tiny": {"vocab": 11, "seq": 5, "dim": 8, "heads": 2, "hidden": 16, "layers": 2},
         "bench": {"vocab": 1024, "seq": 64, "dim": 256, "heads": 4, "hidden": 1024, "layers": 4},
+    },
+    "rnn": {
+        "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
+        "bench": {"seq": 64, "input": 64, "hidden": 256, "out": 10},
+    },
+    "lstm": {
+        "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
+        "bench": {"seq": 64, "input": 64, "hidden": 256, "out": 10},
+    },
+    "ssm": {
+        "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
+        "bench": {"seq": 256, "input": 64, "hidden": 256, "out": 64},
     },
 }
 
@@ -113,6 +125,18 @@ def weights(model, size):
         w["ln_f.b"] = (0.1 * rng.standard_normal(d)).astype(np.float32)
         out = cfg["classes"] if model == "vit" else cfg["vocab"]
         w["head.w"], w["head.b"] = _dense(rng, d, out)
+    elif model in ("rnn", "lstm"):
+        gates = 4 if model == "lstm" else 1
+        h = cfg["hidden"]
+        w["w_ih"], w["b_ih"] = _dense(rng, cfg["input"], gates * h)
+        w["w_hh"], w["b_hh"] = _dense(rng, h, gates * h)
+        w["head.w"], w["head.b"] = _dense(rng, h, cfg["out"])
+    elif model == "ssm":
+        h = cfg["hidden"]
+        # Decays spread over timescales of 2 to 100 steps.
+        w["a"] = np.exp(-1 / np.geomspace(2, 100, h)).astype(np.float32)
+        w["w_in"], _ = _dense(rng, cfg["input"], h)
+        w["w_out"], w["b_out"] = _dense(rng, h, cfg["out"])
     return w
 
 
@@ -128,6 +152,8 @@ def example_inputs(model, size, batch, seed=0):
         shapes = [(batch, cfg["channels"][0], cfg["image"], cfg["image"])]
     elif model == "vit":
         shapes = [(batch, cfg["channels"], cfg["image"], cfg["image"])]
+    elif model in ("rnn", "lstm", "ssm"):
+        shapes = [(batch, cfg["seq"], cfg["input"])]
     else:
         shapes = [(batch, cfg["seq"], cfg["dim"])]
     return [rng.standard_normal(shape).astype(np.float32) for shape in shapes]

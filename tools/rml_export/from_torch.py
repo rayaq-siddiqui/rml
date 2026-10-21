@@ -150,6 +150,10 @@ def _lower(low, node, args, kwargs):
             parts.append(b.op("slice", [a[0]], axes=[dim], starts=[start], ends=[end], steps=[1]))
             start = end
         return tuple(parts)
+    if target == aten.full_like.default:
+        # Only the shape of the input matters, so this is a broadcast constant.
+        value = b.scalar(float(a[1])) if kwargs.get("dtype") in (None, torch.float32) else b.scalar(int(a[1]), a[0])
+        return b.op("broadcast_to", [value], shape=list(b.shape(a[0])))
     if target == aten.cat.default:
         dim = a[1] if len(a) > 1 else 0
         return b.op("concat", list(a[0]), axis=dim % rank(a[0][0]))

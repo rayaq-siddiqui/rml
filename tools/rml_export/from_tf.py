@@ -201,6 +201,18 @@ def _lower(low, op, ins):
             steps.append(int(strides[i]))
         y = b.op("slice", [ins[0]], axes=axes, starts=starts, ends=ends, steps=steps)
         return b.op("reshape", [y], shape=out_shape)
+    if t == "Pack":
+        axis = _attr(op, "axis", 0) % (len(b.shape(ins[0])) + 1)
+        parts = [b.op("unsqueeze", [v], axis=axis) for v in ins]
+        return b.op("concat", parts, axis=axis) if len(parts) > 1 else parts[0]
+    if t == "Unpack":
+        axis = _attr(op, "axis", 0) % len(b.shape(ins[0]))
+        return tuple(
+            b.op("squeeze", [b.op("slice", [ins[0]], axes=[axis], starts=[i], ends=[i + 1], steps=[1])], axis=axis)
+            for i in range(b.shape(ins[0])[axis])
+        )
+    if t in ("ZerosLike", "OnesLike"):
+        return b.op("broadcast_to", [b.scalar(0.0 if t == "ZerosLike" else 1.0, ins[0])], shape=list(b.shape(ins[0])))
     if t == "ConcatV2":
         axis = int(low.const_value(ins[-1], "ConcatV2 axis"))
         return b.op("concat", list(ins[:-1]), axis=axis % len(b.shape(ins[0])))
