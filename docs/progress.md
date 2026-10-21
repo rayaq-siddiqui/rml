@@ -150,7 +150,7 @@ is one step, and noise is an input.
 - [x] tools: models with several inputs; golden_test discovers its fixtures
 - [x] zoo: `vit`, `encoder`, `tiny_gpt`
 - [x] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)
-- [ ] zoo: `autoencoder`, `vae`, `gan_generator`
+- [x] zoo: `autoencoder`, `vae`, `gan_generator`
 - [ ] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
 - [ ] zoo: `gcn`, `two_tower`, `clip`
 - [ ] zoo: `moe` (`top_k` routing)

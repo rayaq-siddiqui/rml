@@ -106,6 +106,22 @@ def ssm(cfg, p, x):
     return hs.transpose(1, 0, 2) @ p["w_out"] + p["b_out"]
 
 
+def _decode(p, z, gan):
+    h = jax.nn.relu(jax.nn.relu(z @ p["dec1.w"] + p["dec1.b"]) @ p["dec2.w"] + p["dec2.b"])
+    y = h @ p["dec3.w"] + p["dec3.b"]
+    return jnp.tanh(y) if gan else jax.nn.sigmoid(y)
+
+
+def _encode(p, x):
+    h = jax.nn.relu(x @ p["enc.w"] + p["enc.b"])
+    return h, h @ p["mu.w"] + p["mu.b"]
+
+
+def vae(cfg, p, x, eps):
+    h, mu = _encode(p, x)
+    return _decode(p, mu + jnp.exp(0.5 * (h @ p["logvar.w"] + p["logvar.b"])) * eps, gan=False)
+
+
 _FUNCTIONS = {
     "mlp": mlp,
     "cnn": cnn,
@@ -117,6 +133,9 @@ _FUNCTIONS = {
     "rnn": lambda cfg, p, x: _recurrent(cfg, p, x, lstm=False),
     "lstm": lambda cfg, p, x: _recurrent(cfg, p, x, lstm=True),
     "ssm": ssm,
+    "autoencoder": lambda cfg, p, x: _decode(p, _encode(p, x)[1], gan=False),
+    "vae": vae,
+    "gan_generator": lambda cfg, p, z: _decode(p, z, gan=True),
 }
 
 

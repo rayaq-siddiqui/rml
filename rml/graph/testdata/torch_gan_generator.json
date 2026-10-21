@@ -1,0 +1,44 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "torch",
+  "values": [
+    {"name": "layers.dec1.bias", "dtype": "f32", "shape": [8]},
+    {"name": "layers.dec2.bias", "dtype": "f32", "shape": [8]},
+    {"name": "layers.dec3.bias", "dtype": "f32", "shape": [12]},
+    {"name": "x", "dtype": "f32", "shape": [2, 3]},
+    {"name": "v7", "dtype": "f32", "shape": [3, 8]},
+    {"name": "v8", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v9", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v10", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v11", "dtype": "f32", "shape": [8, 8]},
+    {"name": "v12", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v13", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v14", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v15", "dtype": "f32", "shape": [8, 12]},
+    {"name": "v16", "dtype": "f32", "shape": [2, 12]},
+    {"name": "v17", "dtype": "f32", "shape": [2, 12]},
+    {"name": "v18", "dtype": "f32", "shape": [2, 12]}
+  ],
+  "inputs": [3],
+  "outputs": [15],
+  "constants": [
+    {"value": 0, "tensor": "layers.dec1.bias"},
+    {"value": 1, "tensor": "layers.dec2.bias"},
+    {"value": 2, "tensor": "layers.dec3.bias"},
+    {"value": 4, "tensor": "const.4"},
+    {"value": 8, "tensor": "const.8"},
+    {"value": 12, "tensor": "const.12"}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [3, 4], "outputs": [5], "attrs": {}},
+    {"op": "add", "inputs": [5, 0], "outputs": [6], "attrs": {}},
+    {"op": "relu", "inputs": [6], "outputs": [7], "attrs": {}},
+    {"op": "matmul", "inputs": [7, 8], "outputs": [9], "attrs": {}},
+    {"op": "add", "inputs": [9, 1], "outputs": [10], "attrs": {}},
+    {"op": "relu", "inputs": [10], "outputs": [11], "attrs": {}},
+    {"op": "matmul", "inputs": [11, 12], "outputs": [13], "attrs": {}},
+    {"op": "add", "inputs": [13, 2], "outputs": [14], "attrs": {}},
+    {"op": "tanh", "inputs": [14], "outputs": [15], "attrs": {}}
+  ]
+}

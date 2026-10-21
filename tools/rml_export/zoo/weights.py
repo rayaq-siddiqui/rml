@@ -8,7 +8,8 @@ weights are [in, out] (y = x W + b) and conv weights [out, in, k, k].
 
 import numpy as np
 
-MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn", "lstm", "ssm"]
+MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn", "lstm", "ssm",
+          "autoencoder", "vae", "gan_generator"]
 
 # Models whose input is int32 token ids rather than float features.
 TOKEN_MODELS = {"encoder", "tiny_gpt"}
@@ -51,6 +52,9 @@ CONFIGS = {
         "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
         "bench": {"seq": 64, "input": 64, "hidden": 256, "out": 10},
     },
+    "autoencoder": {"tiny": {"data": 12, "hidden": 8, "latent": 2}, "bench": {"data": 784, "hidden": 512, "latent": 32}},
+    "vae": {"tiny": {"data": 12, "hidden": 8, "latent": 2}, "bench": {"data": 784, "hidden": 512, "latent": 32}},
+    "gan_generator": {"tiny": {"data": 12, "hidden": 8, "latent": 3}, "bench": {"data": 784, "hidden": 512, "latent": 64}},
     "ssm": {
         "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
         "bench": {"seq": 256, "input": 64, "hidden": 256, "out": 64},
@@ -131,6 +135,16 @@ def weights(model, size):
         w["w_ih"], w["b_ih"] = _dense(rng, cfg["input"], gates * h)
         w["w_hh"], w["b_hh"] = _dense(rng, h, gates * h)
         w["head.w"], w["head.b"] = _dense(rng, h, cfg["out"])
+    elif model in ("autoencoder", "vae", "gan_generator"):
+        d, h, z = cfg["data"], cfg["hidden"], cfg["latent"]
+        if model != "gan_generator":
+            w["enc.w"], w["enc.b"] = _dense(rng, d, h)
+            w["mu.w"], w["mu.b"] = _dense(rng, h, z)
+        if model == "vae":
+            w["logvar.w"], w["logvar.b"] = _dense(rng, h, z)
+        w["dec1.w"], w["dec1.b"] = _dense(rng, z, h)
+        w["dec2.w"], w["dec2.b"] = _dense(rng, h, h)
+        w["dec3.w"], w["dec3.b"] = _dense(rng, h, d)
     elif model == "ssm":
         h = cfg["hidden"]
         # Decays spread over timescales of 2 to 100 steps.
@@ -154,6 +168,12 @@ def example_inputs(model, size, batch, seed=0):
         shapes = [(batch, cfg["channels"], cfg["image"], cfg["image"])]
     elif model in ("rnn", "lstm", "ssm"):
         shapes = [(batch, cfg["seq"], cfg["input"])]
+    elif model == "autoencoder":
+        shapes = [(batch, cfg["data"])]
+    elif model == "vae":
+        shapes = [(batch, cfg["data"]), (batch, cfg["latent"])]
+    elif model == "gan_generator":
+        shapes = [(batch, cfg["latent"])]
     else:
         shapes = [(batch, cfg["seq"], cfg["dim"])]
     return [rng.standard_normal(shape).astype(np.float32) for shape in shapes]

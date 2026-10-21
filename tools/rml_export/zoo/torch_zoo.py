@@ -176,6 +176,31 @@ class Ssm(nn.Module):
         return self.out(torch.stack(ys, dim=1))
 
 
+class Generative(nn.Module):
+    """The autoencoder, VAE (noise as a second input) and GAN generator: MLP encoder and decoder."""
+
+    def __init__(self, cfg, w, kind):
+        super().__init__()
+        self.kind = kind
+        names = ["dec1", "dec2", "dec3"] + ([] if kind == "gan_generator" else ["enc", "mu"])
+        names += ["logvar"] if kind == "vae" else []
+        self.layers = nn.ModuleDict({n: _linear(w[n + ".w"], w[n + ".b"]) for n in names})
+
+    def decode(self, z):
+        h = F.relu(self.layers["dec2"](F.relu(self.layers["dec1"](z))))
+        y = self.layers["dec3"](h)
+        return torch.tanh(y) if self.kind == "gan_generator" else torch.sigmoid(y)
+
+    def forward(self, x, eps=None):
+        if self.kind == "gan_generator":
+            return self.decode(x)
+        h = F.relu(self.layers["enc"](x))
+        z = self.layers["mu"](h)
+        if self.kind == "vae":
+            z = z + torch.exp(0.5 * self.layers["logvar"](h)) * eps
+        return self.decode(z)
+
+
 _CLASSES = {
     "mlp": Mlp,
     "cnn": Cnn,
@@ -187,6 +212,9 @@ _CLASSES = {
     "rnn": lambda cfg, w: Recurrent(cfg, w, lstm=False),
     "lstm": lambda cfg, w: Recurrent(cfg, w, lstm=True),
     "ssm": Ssm,
+    "autoencoder": lambda cfg, w: Generative(cfg, w, "autoencoder"),
+    "vae": lambda cfg, w: Generative(cfg, w, "vae"),
+    "gan_generator": lambda cfg, w: Generative(cfg, w, "gan_generator"),
 }
 
 

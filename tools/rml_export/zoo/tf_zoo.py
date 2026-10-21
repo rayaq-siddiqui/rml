@@ -128,6 +128,24 @@ class Model(tf.Module):
             ys.append(h)
         return tf.matmul(tf.stack(ys, axis=1), self.w("w_out")) + self.w("b_out")
 
+    def _dense(self, name, x):
+        return tf.matmul(x, self.w(name + ".w")) + self.w(name + ".b")
+
+    def _decode(self, z, gan):
+        y = self._dense("dec3", tf.nn.relu(self._dense("dec2", tf.nn.relu(self._dense("dec1", z)))))
+        return tf.tanh(y) if gan else tf.sigmoid(y)
+
+    def _autoencoder(self, x):
+        return self._decode(self._dense("mu", tf.nn.relu(self._dense("enc", x))), gan=False)
+
+    def _vae(self, x, eps):
+        h = tf.nn.relu(self._dense("enc", x))
+        z = self._dense("mu", h) + tf.exp(0.5 * self._dense("logvar", h)) * eps
+        return self._decode(z, gan=False)
+
+    def _gan_generator(self, z):
+        return self._decode(z, gan=True)
+
     def _layernorm_gelu(self, x):
         y = tf.matmul(_layer_norm(x, self.w("ln.g"), self.w("ln.b")), self.w("fc.w")) + self.w("fc.b")
         return tf.nn.gelu(y, approximate=True)
