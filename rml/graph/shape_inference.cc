@@ -21,11 +21,14 @@ Expected<std::vector<ValueInfo>> InferTypes(const Graph& graph) {
     if (!op) {
       return Status(op.status().code(), "node " + std::to_string(n) + ": " + op.status().message());
     }
-    ValueInfo& out = types[static_cast<std::size_t>(node.outputs[0])];
-    if (op->output.dtype != out.dtype || op->output.shape != out.shape) {
-      return InvalidArgumentError("node " + std::to_string(n) + " (" + node.op + ") produces " +
-                                  TypeString(op->output.dtype, op->output.shape) + " but " +
-                                  out.name + " is recorded as " + TypeString(out.dtype, out.shape));
+    for (std::size_t i = 0; i < node.outputs.size(); ++i) {
+      const ValueInfo& got = op->outputs[i];
+      const ValueInfo& out = types[static_cast<std::size_t>(node.outputs[i])];
+      if (got.dtype != out.dtype || got.shape != out.shape) {
+        return InvalidArgumentError("node " + std::to_string(n) + " (" + node.op + ") produces " +
+                                    TypeString(got.dtype, got.shape) + " but " + out.name +
+                                    " is recorded as " + TypeString(out.dtype, out.shape));
+      }
     }
   }
   return types;

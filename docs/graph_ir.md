@@ -51,7 +51,8 @@ time on a graph that loaded.
 ## Ops
 
 Binary ops broadcast with NumPy rules. Axes may be negative. Unless stated otherwise,
-inputs and outputs are f32.
+inputs and outputs are f32, and each op has one output. A node lists exactly as many
+outputs as its op produces.
 
 | Op | Inputs | Attributes | Notes |
 |---|---|---|---|

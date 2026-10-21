@@ -100,11 +100,19 @@ Status RequireF32(const Attrs& attrs, std::span<const ValueInfo> inputs) {
   return OkStatus();
 }
 
-CompiledOp Make(DType dtype, Shape shape, Kernel kernel) {
-  return CompiledOp{ValueInfo{"", dtype, std::move(shape)}, std::move(kernel)};
+// The kernel of a single-output op.
+using SingleKernel = std::function<Expected<Tensor>(std::span<const Tensor> inputs)>;
+
+CompiledOp Make(DType dtype, Shape shape, SingleKernel kernel) {
+  return CompiledOp{
+      {ValueInfo{"", dtype, std::move(shape)}},
+      [kernel = std::move(kernel)](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+        RML_ASSIGN_OR_RETURN(out[0], kernel(in));
+        return OkStatus();
+      }};
 }
 
-Kernel Wrap(UnaryFn fn) {
+SingleKernel Wrap(UnaryFn fn) {
   return [fn = std::move(fn)](std::span<const Tensor> in) -> Expected<Tensor> { return fn(in[0]); };
 }
 
@@ -749,9 +757,25 @@ bool IsKnownOp(std::string_view op) {
   return UnaryOps().contains(op) || BinaryOps().contains(op) || OtherOps().contains(op);
 }
 
+namespace {
+
+Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inputs);
+
+}  // namespace
+
 Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs) {
+  RML_ASSIGN_OR_RETURN(CompiledOp op, CompileAny(node, inputs));
+  if (op.outputs.size() != node.outputs.size()) {
+    return InvalidArgumentError(node.op + ": produces " + std::to_string(op.outputs.size()) +
+                                " outputs, the node lists " + std::to_string(node.outputs.size()));
+  }
+  return op;
+}
+
+namespace {
+
+Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inputs) {
   const Attrs attrs(node);
-  if (node.outputs.size() != 1) return attrs.Error("needs exactly one output");
   const auto arity = [&](std::size_t lo, std::size_t hi) -> Status {
     if (inputs.size() < lo || inputs.size() > hi) {
       return attrs.Error("got " + std::to_string(inputs.size()) + " inputs");
@@ -780,4 +804,5 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
   return spec.compile(attrs, node, inputs);
 }
 
+}  // namespace
 }  // namespace rml::graph

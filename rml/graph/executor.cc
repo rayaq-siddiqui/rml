@@ -33,7 +33,7 @@ Expected<Executor> Executor::Create(Graph graph) {
     }
     Expected<CompiledOp> op = CompileOp(node, in);
     if (!op) return op.status();
-    e.steps_.push_back(Step{std::move(op->kernel), node.inputs, node.outputs[0], {}});
+    e.steps_.push_back(Step{std::move(op->kernel), node.inputs, node.outputs, {}});
   }
   for (std::size_t id = 0; id < num_values; ++id) {
     if (last_reader[id] >= 0 && !pinned[id]) {
@@ -62,12 +62,15 @@ Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) cons
   for (const auto& [id, tensor] : graph_.constants) values[static_cast<std::size_t>(id)] = tensor;
 
   std::vector<Tensor> args;
+  std::vector<Tensor> outs;
   for (const Step& step : steps_) {
     args.clear();
     for (int id : step.inputs) args.push_back(values[static_cast<std::size_t>(id)]);
-    Expected<Tensor> out = step.kernel(args);
-    if (!out) return out.status();
-    values[static_cast<std::size_t>(step.output)] = *std::move(out);
+    outs.assign(step.outputs.size(), Tensor());
+    RML_RETURN_IF_ERROR(step.kernel(args, outs));
+    for (std::size_t i = 0; i < outs.size(); ++i) {
+      values[static_cast<std::size_t>(step.outputs[i])] = std::move(outs[i]);
+    }
     for (int id : step.release) values[static_cast<std::size_t>(id)] = Tensor();
   }
   args.clear();

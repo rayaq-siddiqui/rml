@@ -534,6 +534,21 @@ INSTANTIATE_TEST_SUITE_P(
                         StatusCode::kInvalidArgument}),
     [](const testing::TestParamInfo<CreateErrorCase>& p) { return std::string(p.param.name); });
 
+TEST(ExecutorTest, RejectsANodeListingTheWrongNumberOfOutputs) {
+  const Json j = {
+      {"format", "rml-graph"},
+      {"version", 1},
+      {"values",
+       {TypeJson(DType::kF32, {2}), TypeJson(DType::kF32, {2}), TypeJson(DType::kF32, {2})}},
+      {"inputs", {0}},
+      {"outputs", {1}},
+      {"nodes", {{{"op", "exp"}, {"inputs", {0}}, {"outputs", {1, 2}}}}}};
+  const Expected<Executor> e = Build(j);
+  ASSERT_FALSE(e.has_value());
+  EXPECT_NE(e.status().message().find("produces 1 outputs, the node lists 2"), std::string::npos)
+      << e.status().message();
+}
+
 TEST(ExecutorTest, RunRejectsInputsOfTheWrongType) {
   Expected<Executor> e = Build(OneOpJson("exp", {Sample({2})}, DType::kF32, {2}));
   ASSERT_TRUE(e.has_value());

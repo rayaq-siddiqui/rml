@@ -30,7 +30,7 @@ class Executor {
   struct Step {
     Kernel kernel;
     std::vector<int> inputs;
-    int output;
+    std::vector<int> outputs;
     std::vector<int> release;  // Values whose last reader is this step.
   };
 

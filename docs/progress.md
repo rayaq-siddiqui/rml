@@ -140,7 +140,7 @@ against the framework, and benchmarked on CPU. Inference only. Classical ML and
 KV-cache decoding stay out. Sampling loops stay outside the graph: the exported network
 is one step, and noise is an input.
 
-- [ ] graph: nodes with several outputs
+- [x] graph: nodes with several outputs
 - [ ] graph: `sin`, `cos`, `top_k`
 - [ ] tools: models with several inputs; golden_test discovers its fixtures
 - [ ] zoo: `vit`, `encoder`, `tiny_gpt`
