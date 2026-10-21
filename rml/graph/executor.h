@@ -24,6 +24,11 @@ class Executor {
   // shape. Outputs are contiguous.
   Expected<std::vector<Tensor>> Run(std::span<const Tensor> inputs) const;
 
+  // Run, adding each node's wall time in milliseconds to node_ms[i] (sized to
+  // the node count), for profiling.
+  Expected<std::vector<Tensor>> RunProfiled(std::span<const Tensor> inputs,
+                                            std::vector<double>& node_ms) const;
+
   const Graph& graph() const { return graph_; }
 
  private:
@@ -35,6 +40,8 @@ class Executor {
   };
 
   Executor() = default;
+  Expected<std::vector<Tensor>> RunImpl(std::span<const Tensor> inputs,
+                                        std::vector<double>* node_ms) const;
 
   Graph graph_;
   std::vector<Step> steps_;

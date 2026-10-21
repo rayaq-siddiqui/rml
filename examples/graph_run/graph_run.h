@@ -42,12 +42,22 @@ LatencyStats Summarize(std::vector<double> times_ms);
 Expected<LatencyStats> Time(const graph::Executor& executor, const std::vector<Tensor>& inputs,
                             int warmup, int iterations);
 
+// Total time per op type over `runs` runs, slowest first: (op, ms per run, nodes).
+struct OpTime {
+  std::string op;
+  double ms_per_run = 0;
+  int nodes = 0;
+};
+Expected<std::vector<OpTime>> ProfileOps(const graph::Executor& executor,
+                                         const std::vector<Tensor>& inputs, int runs);
+
 struct Report {
   std::string model;
   int threads = 0;
   double load_ms = 0;
   std::optional<float> max_abs_error;
   std::optional<LatencyStats> latency;
+  std::vector<OpTime> profile;
 };
 
 // One line of JSON.

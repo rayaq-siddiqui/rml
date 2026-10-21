@@ -1,5 +1,6 @@
 #include "rml/graph/executor.h"
 
+#include <chrono>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -45,6 +46,17 @@ Expected<Executor> Executor::Create(Graph graph) {
 }
 
 Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) const {
+  return RunImpl(inputs, nullptr);
+}
+
+Expected<std::vector<Tensor>> Executor::RunProfiled(std::span<const Tensor> inputs,
+                                                    std::vector<double>& node_ms) const {
+  node_ms.resize(steps_.size(), 0.0);
+  return RunImpl(inputs, &node_ms);
+}
+
+Expected<std::vector<Tensor>> Executor::RunImpl(std::span<const Tensor> inputs,
+                                                std::vector<double>* node_ms) const {
   if (inputs.size() != graph_.inputs.size()) {
     return InvalidArgumentError("graph takes " + std::to_string(graph_.inputs.size()) +
                                 " inputs, got " + std::to_string(inputs.size()));
@@ -63,7 +75,9 @@ Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) cons
 
   std::vector<Tensor> args;
   std::vector<Tensor> outs;
-  for (const Step& step : steps_) {
+  for (std::size_t n = 0; n < steps_.size(); ++n) {
+    const Step& step = steps_[n];
+    const auto start = std::chrono::steady_clock::now();
     args.clear();
     for (int id : step.inputs) args.push_back(values[static_cast<std::size_t>(id)]);
     outs.assign(step.outputs.size(), Tensor());
@@ -72,6 +86,11 @@ Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) cons
       values[static_cast<std::size_t>(step.outputs[i])] = std::move(outs[i]);
     }
     for (int id : step.release) values[static_cast<std::size_t>(id)] = Tensor();
+    if (node_ms != nullptr) {
+      const std::chrono::duration<double, std::milli> took =
+          std::chrono::steady_clock::now() - start;
+      (*node_ms)[n] += took.count();
+    }
   }
   args.clear();
 

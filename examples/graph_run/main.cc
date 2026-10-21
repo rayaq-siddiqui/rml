@@ -35,6 +35,7 @@ STEM names STEM.json and STEM.safetensors, as written by tools/rml_export.
   --bench N        time N runs after the warmup (default 0: run once)
   --warmup N       untimed runs before timing (default 10)
   --threads N      worker threads, counting the caller (default: all cores)
+  --profile N      time each op type over N runs (adds "profile" to the JSON)
 )";
 
 struct Flags {
@@ -45,6 +46,7 @@ struct Flags {
   int bench = 0;
   int warmup = 10;
   int threads = 0;
+  int profile = 0;
 };
 
 bool ParseInt(std::string_view text, int& out) {
@@ -73,6 +75,8 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
         ok = ParseInt(value, flags.bench) && flags.bench >= 0;
       } else if (arg == "--warmup") {
         ok = ParseInt(value, flags.warmup) && flags.warmup >= 0;
+      } else if (arg == "--profile") {
+        ok = ParseInt(value, flags.profile) && flags.profile >= 0;
       } else if (arg == "--threads") {
         ok = ParseInt(value, flags.threads) && flags.threads > 0;
       } else {
@@ -138,6 +142,12 @@ int main(int argc, char** argv) {
         rml::graph_run::Time(*executor, *inputs, flags->warmup, flags->bench);
     if (!stats) return Fail(stats.status());
     report.latency = *stats;
+  }
+  if (flags->profile > 0) {
+    rml::Expected<std::vector<rml::graph_run::OpTime>> profile =
+        rml::graph_run::ProfileOps(*executor, *inputs, flags->profile);
+    if (!profile) return Fail(profile.status());
+    report.profile = *std::move(profile);
   }
   std::printf("%s\n", rml::graph_run::ToJson(report).c_str());
   return 0;

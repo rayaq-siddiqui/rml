@@ -51,6 +51,23 @@ TEST(GraphRunTest, WrittenOutputsReadBackAsTheirOwnReference) {
   EXPECT_EQ(*error, 0.0f);
 }
 
+TEST(GraphRunTest, ProfileCoversEveryNode) {
+  const graph::Executor e = Load();
+  Expected<std::vector<Tensor>> inputs = LoadInputs(e, "");
+  ASSERT_TRUE(inputs.has_value());
+  Expected<std::vector<OpTime>> profile = ProfileOps(e, *inputs, 3);
+  ASSERT_TRUE(profile.has_value()) << profile.status().ToString();
+  int nodes = 0;
+  for (std::size_t i = 0; i < profile->size(); ++i) {
+    nodes += (*profile)[i].nodes;
+    EXPECT_GE((*profile)[i].ms_per_run, 0.0);
+    if (i > 0) {
+      EXPECT_LE((*profile)[i].ms_per_run, (*profile)[i - 1].ms_per_run);
+    }
+  }
+  EXPECT_EQ(nodes, static_cast<int>(e.graph().nodes.size()));
+}
+
 TEST(GraphRunTest, DefaultsToZeroInputs) {
   const graph::Executor e = Load();
   Expected<std::vector<Tensor>> inputs = LoadInputs(e, "");
@@ -85,14 +102,14 @@ TEST(GraphRunTest, TimesAndReportsJson) {
   ASSERT_TRUE(stats.has_value());
   EXPECT_EQ(stats->iterations, 3);
   EXPECT_LE(stats->min_ms, stats->median_ms);
-  Report report{"m", 2, 1.5, 0.25f, *stats};
+  Report report{"m", 2, 1.5, 0.25f, *stats, {}};
   const nlohmann::json j = nlohmann::json::parse(ToJson(report));
   EXPECT_EQ(j["model"], "m");
   EXPECT_EQ(j["threads"], 2);
   EXPECT_FLOAT_EQ(j["max_abs_error"].get<float>(), 0.25f);
   EXPECT_EQ(j["iterations"], 3);
   EXPECT_TRUE(j.contains("median_ms"));
-  EXPECT_FALSE(nlohmann::json::parse(ToJson(Report{"m", 1, 0, {}, {}})).contains("median_ms"));
+  EXPECT_FALSE(nlohmann::json::parse(ToJson(Report{"m", 1, 0, {}, {}, {}})).contains("median_ms"));
 }
 
 }  // namespace

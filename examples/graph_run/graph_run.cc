@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -98,6 +99,27 @@ Expected<LatencyStats> Time(const graph::Executor& executor, const std::vector<T
   return Summarize(std::move(times));
 }
 
+Expected<std::vector<OpTime>> ProfileOps(const graph::Executor& executor,
+                                         const std::vector<Tensor>& inputs, int runs) {
+  std::vector<double> node_ms;
+  for (int i = 0; i < runs; ++i) {
+    RML_RETURN_IF_ERROR(executor.RunProfiled(inputs, node_ms).status());
+  }
+  std::map<std::string, OpTime> by_op;
+  const std::vector<graph::Node>& nodes = executor.graph().nodes;
+  for (std::size_t n = 0; n < nodes.size(); ++n) {
+    OpTime& t = by_op[nodes[n].op];
+    t.op = nodes[n].op;
+    t.ms_per_run += node_ms[n] / std::max(runs, 1);
+    ++t.nodes;
+  }
+  std::vector<OpTime> out;
+  for (auto& [op, t] : by_op) out.push_back(t);
+  std::sort(out.begin(), out.end(),
+            [](const OpTime& a, const OpTime& b) { return a.ms_per_run > b.ms_per_run; });
+  return out;
+}
+
 std::string ToJson(const Report& report) {
   nlohmann::json j = {
       {"model", report.model}, {"threads", report.threads}, {"load_ms", report.load_ms}};
@@ -110,6 +132,13 @@ std::string ToJson(const Report& report) {
     j["p10_ms"] = s.p10_ms;
     j["median_ms"] = s.median_ms;
     j["p90_ms"] = s.p90_ms;
+  }
+  if (!report.profile.empty()) {
+    nlohmann::json ops = nlohmann::json::array();
+    for (const OpTime& t : report.profile) {
+      ops.push_back({{"op", t.op}, {"ms_per_run", t.ms_per_run}, {"nodes", t.nodes}});
+    }
+    j["profile"] = ops;
   }
   return j.dump();
 }
