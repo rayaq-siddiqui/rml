@@ -22,6 +22,7 @@ build:ubsan --copt=-fno-sanitize-recover=all
 
 build:tsan -c dbg
 build:tsan --copt=-fsanitize=thread --linkopt=-fsanitize=thread
+test:tsan --test_env=TSAN_OPTIONS=allocator_may_return_null=1
 
 # Mirror of the Bazel Central Registry for sandboxes that cannot reach bcr.bazel.build.
 common:cloud --registry=https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/main/
