@@ -56,5 +56,24 @@ BENCHMARK(BM_Gemm)
     ->UseRealTime()
     ->Unit(benchmark::kMicrosecond);
 
+// A single row times an n x n matrix, the decode-time shape. Args: n, threads.
+void BM_Gemv(benchmark::State& state) {
+  const std::int64_t n = state.range(0);
+  ThreadPool pool(static_cast<int>(state.range(1)));
+  Operands x(n);
+  for (auto _ : state) {
+    Gemm(RowMajor(x.a.data(), 1, n, n), RowMajor(x.b.data(), n, n, n), x.c.data(), n, 1.0f, 0.0f,
+         pool);
+    benchmark::DoNotOptimize(x.c.data());
+  }
+  state.counters["GB/s"] =
+      benchmark::Counter(4.0 * static_cast<double>(n * n) * static_cast<double>(state.iterations()),
+                         benchmark::Counter::kIsRate, benchmark::Counter::kIs1000);
+}
+BENCHMARK(BM_Gemv)
+    ->ArgsProduct({{1024, 4096}, {1, 4}})
+    ->UseRealTime()
+    ->Unit(benchmark::kMicrosecond);
+
 }  // namespace
 }  // namespace rml::linalg

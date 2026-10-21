@@ -60,11 +60,14 @@ TEST(GemmDeathTest, InnerDimensionsMustMatch) {
 
 // (m, n, k, transpose_a, transpose_b, threads)
 using GemmCase = std::tuple<int, int, int, bool, bool, int>;
+using internal::GemmKernel;
 
-class GemmMatchesReference : public ::testing::TestWithParam<GemmCase> {};
+class GemmMatchesReference : public ::testing::TestWithParam<std::tuple<GemmKernel, GemmCase>> {};
 
 TEST_P(GemmMatchesReference, WithinTolerance) {
-  const auto [m, n, k, trans_a, trans_b, threads] = GetParam();
+  const GemmKernel kernel = std::get<0>(GetParam());
+  if (!internal::GemmKernelSupported(kernel)) GTEST_SKIP() << "kernel not supported on this CPU";
+  const auto [m, n, k, trans_a, trans_b, threads] = std::get<1>(GetParam());
   std::mt19937 rng(1234);
   const std::vector<float> a = RandomMatrix(std::int64_t{m} * k, rng);
   const std::vector<float> b = RandomMatrix(std::int64_t{k} * n, rng);
@@ -80,7 +83,7 @@ TEST_P(GemmMatchesReference, WithinTolerance) {
 
   GemmRef(av, bv, expected.data(), ldc, 0.5f, -1.5f);
   ThreadPool pool(threads);
-  Gemm(av, bv, actual.data(), ldc, 0.5f, -1.5f, pool);
+  internal::GemmWithKernel(kernel, av, bv, actual.data(), ldc, 0.5f, -1.5f, pool);
 
   // f32 accumulation over k terms of magnitude <= 1 against a double reference.
   const float tolerance = 1e-6f * static_cast<float>(k + 1) * 4.0f;
@@ -98,14 +101,25 @@ TEST_P(GemmMatchesReference, WithinTolerance) {
 
 INSTANTIATE_TEST_SUITE_P(
     Shapes, GemmMatchesReference,
-    ::testing::Values(GemmCase{1, 1, 1, false, false, 1}, GemmCase{3, 5, 7, false, false, 1},
-                      GemmCase{0, 4, 4, false, false, 2}, GemmCase{4, 0, 4, false, false, 2},
-                      GemmCase{4, 4, 0, false, false, 2}, GemmCase{17, 33, 300, false, false, 4},
-                      GemmCase{17, 33, 300, true, false, 4}, GemmCase{17, 33, 300, false, true, 4},
-                      GemmCase{17, 33, 300, true, true, 4}, GemmCase{128, 96, 513, false, false, 8},
-                      GemmCase{1, 1000, 64, false, true, 4}, GemmCase{1000, 1, 64, false, false, 4},
-                      GemmCase{97, 193, 1, false, false, 3},
-                      GemmCase{200, 401, 257, true, true, 3}));
+    ::testing::Combine(
+        ::testing::Values(GemmKernel::kAuto, GemmKernel::kPortable, GemmKernel::kAvx2,
+                          GemmKernel::kAvx512),
+        ::testing::Values(
+            GemmCase{1, 1, 1, false, false, 1}, GemmCase{3, 5, 7, false, false, 1},
+            GemmCase{0, 4, 4, false, false, 2}, GemmCase{4, 0, 4, false, false, 2},
+            GemmCase{4, 4, 0, false, false, 2}, GemmCase{17, 33, 300, false, false, 4},
+            GemmCase{17, 33, 300, true, false, 4}, GemmCase{17, 33, 300, false, true, 4},
+            GemmCase{17, 33, 300, true, true, 4}, GemmCase{128, 96, 513, false, false, 8},
+            GemmCase{1, 1000, 64, false, true, 4}, GemmCase{1000, 1, 64, false, false, 4},
+            GemmCase{97, 193, 1, false, false, 3}, GemmCase{200, 401, 257, true, true, 3},
+            GemmCase{1, 3000, 700, false, false, 4}, GemmCase{1, 37, 5, true, false, 2},
+            GemmCase{2, 65, 129, false, false, 1}, GemmCase{13, 33, 17, false, false, 2},
+            GemmCase{25, 70, 600, false, true, 4})));
+
+TEST(GemmKernelTest, AutoPicksASupportedKernel) {
+  EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));
+  EXPECT_NE(internal::BestGemmKernel(), GemmKernel::kAuto);
+}
 
 }  // namespace
 }  // namespace rml::linalg

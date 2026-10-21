@@ -8,7 +8,8 @@
 // stride, so a transposed operand is just a view with its strides swapped and
 // costs nothing to form. GemmRef is the scalar reference every faster kernel
 // is tested against; Gemm packs its operands into panels and runs a
-// register-tiled micro-kernel, threaded.
+// register-tiled micro-kernel (AVX-512, AVX2 or portable, picked at run time),
+// threaded.
 
 #include <cstdint>
 
@@ -41,9 +42,25 @@ inline MatrixView RowMajor(const float* data, std::int64_t rows, std::int64_t co
 void GemmRef(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha = 1.0f,
              float beta = 0.0f);
 
-// Same contract as GemmRef. Splits the rows of C across `pool`.
+// Same contract as GemmRef, with the fastest micro-kernel this CPU supports.
+// Splits C across `pool`.
 void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha = 1.0f,
           float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
+
+namespace internal {
+
+// The micro-kernels behind Gemm. kAuto is the widest one the CPU supports;
+// tests run each supported kernel against GemmRef.
+enum class GemmKernel { kAuto, kPortable, kAvx2, kAvx512 };
+
+bool GemmKernelSupported(GemmKernel kernel);
+GemmKernel BestGemmKernel();
+
+// Gemm with a chosen kernel; RML_CHECKs that the CPU supports it.
+void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std::int64_t ldc,
+                    float alpha, float beta, ThreadPool& pool);
+
+}  // namespace internal
 
 }  // namespace rml::linalg
 

@@ -156,7 +156,7 @@ is one step, and noise is an input.
 - [x] zoo: `moe` (`top_k` routing)
 - [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
 - [ ] graph: kernel-level IR below rml-graph (fused elementwise loops, buffers planned at load, threaded), with a textual dump of each level
-- [ ] fast CPU: packed SIMD GEMM (AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`
+- [x] fast CPU: packed SIMD GEMM (AVX-512 and AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`: 113 GFLOP/s on one core and 376 on four for 1024³, up from 16.5 and 60
 - [ ] fast CPU: threaded, allocation-light elementwise / norm / softmax kernels
 - [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
 - [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten

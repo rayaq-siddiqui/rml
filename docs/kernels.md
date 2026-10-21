@@ -16,9 +16,18 @@ stride, so `A^T` is a view with swapped strides and costs no copy.
 makes its result close enough to exact that tolerances on faster kernels reflect only
 their own rounding.
 
-**Packed micro-kernel: `Gemm`.** The Goto/BLIS scheme, written once in GCC/Clang
-vector extensions (`float __attribute__((vector_size(16)))`), which lower to SSE on
-x86-64 and NEON on Apple Silicon.
+**Packed micro-kernel: `Gemm`.** The Goto/BLIS scheme with interchangeable
+micro-kernels, chosen at run time from the CPU's features:
+
+| Kernel | Tile (MR x NR) | Registers | Where |
+|---|---|---|---|
+| AVX-512 (`_mm512_fmadd_ps`) | 12 x 32 | 24 zmm accumulators, 2 B, 1 broadcast | x86-64 with AVX-512F |
+| AVX2 + FMA | 6 x 16 | 12 ymm accumulators, 2 B, 1 broadcast | x86-64 with AVX2 and FMA |
+| Portable (GCC/Clang vector extensions) | 6 x 8 SSE, 8 x 12 NEON | below | everywhere |
+
+The x86 kernels are compiled with `__attribute__((target(...)))`, so the baseline build
+still runs on any x86-64. `internal::GemmWithKernel` runs a chosen kernel for tests and
+benchmarks.
 
 - k is cut into 256-deep slices. For each slice, B is packed into `NR`-column panels
   (k-major, zero-padded at the right edge) and each 96-row block of A into `MR`-row
@@ -32,35 +41,43 @@ x86-64 and NEON on Apple Silicon.
   (24 accumulators, 3 B vectors, broadcasts). That tile does 24 multiply-adds per 3
   loads instead of 12 per 2.
 - Cache budget: a packed A block (96 x 256 floats, 96 KB) sits in L2, and one B panel
-  (256 x 12 floats, 12 KB) sits in L1 while the micro-kernel sweeps the A block.
+  (256 x NR floats, at most 32 KB) sits in L1 while the micro-kernel sweeps the A block.
+- A single-row A (matrix x vector, the decode step) skips packing. Each row of B is
+  added, scaled, into a chunk of C (a vectorized axpy per kernel's instruction set), so
+  B streams once in order. Chunks are split across threads.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
 - `alpha` and `beta` are applied when a tile is stored: `beta` on the first k slice
   (never reading C when it is 0), and plain accumulation on later slices.
 
-**Test:** `gemm_test` compares `Gemm` with `GemmRef` over these cases:
+**Test:** `gemm_test` compares every kernel the CPU supports (and `kAuto`) with
+`GemmRef` over these cases:
 
 - shapes from 1 x 1 x 1 to 200 x 401 x 257, ragged against every panel and block
   size, including k = 1;
 - empty dimensions and every transpose combination;
 - non-trivial `alpha` and `beta`;
 - a padded `ldc`, whose padding must be left untouched;
-- 1–8 threads.
+- 1–8 threads;
+- single-row products through the matrix-vector path, with and without a transposed B.
 
 The tolerance is an absolute `4e-6 * (k + 1)` for inputs in [-1, 1], because f32
 accumulation error grows with k. The suite also runs under ASan, UBSan and TSan. The
 8 x 12 NEON tile is compiled and tested only in CI on `macos-14`.
 
-| Linux x86_64 container (4 cores), GCC 13 `-O3`, SSE2 | 1 thread | 4 threads |
+| Linux x86_64 container (4 vCPUs, Xeon @ 2.8 GHz, AVX-512), GCC 13 `-O3` | 1 thread | 4 threads |
 |---|---|---|
-| `GemmRef` 256³ | 1.6 GFLOP/s | — |
-| `Gemm` 64³ | 20.3 GFLOP/s | 20.4 GFLOP/s |
-| `Gemm` 256³ | 22.3 GFLOP/s | 35.9 GFLOP/s |
-| `Gemm` 1024³ | 20.1 GFLOP/s | 61.7 GFLOP/s |
+| `GemmRef` 256³ | 1.5 GFLOP/s | — |
+| `Gemm` 64³ | 67 GFLOP/s | 67 GFLOP/s |
+| `Gemm` 256³ | 117 GFLOP/s | 152 GFLOP/s |
+| `Gemm` 1024³ | 113 GFLOP/s | 376 GFLOP/s |
+| `Gemm` 1 x 1024 x 1024 (matrix-vector) | 26 GB/s | 33 GB/s |
+| `Gemm` 1 x 4096 x 4096 (matrix-vector) | 19 GB/s | 60 GB/s |
 
-The axpy baseline this replaced ran at 8–10 GFLOP/s on one thread and 29 GFLOP/s on four
-for 1024³.
+The AVX-512 kernel is 6–7x the SSE-only portable kernel it replaced on this machine
+(16.5 and 60 GFLOP/s for 1024³ on 1 and 4 threads). The axpy baseline before that ran
+at 8–10 GFLOP/s on one thread.
 
 ## Quantized dot products — `rml/quant/dot.h`
 

@@ -59,7 +59,7 @@ Tensor BatchedMatMul(Tensor a, Tensor b, GemmFn gemm) {
   const float* b_data = b.data<float>();
   float* out_data = out.data<float>();
 
-  internal::ForEachRow<3>(*batch, strides,
+  rml::internal::ForEachRow<3>(*batch, strides,
                           [&](const std::array<std::int64_t, 3>& offsets, std::int64_t count,
                               const std::array<std::int64_t, 3>& step) {
                             for (std::int64_t i = 0; i < count; ++i) {
