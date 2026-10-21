@@ -31,6 +31,7 @@ STEM names STEM.json and STEM.safetensors, as written by tools/rml_export.
 
   --inputs FILE    safetensors holding input.0, input.1, ... (default: zeros)
   --check          compare outputs with output.0, ... in the --inputs file
+  --outputs FILE   write the outputs to FILE as output.0, output.1, ...
   --bench N        time N runs after the warmup (default 0: run once)
   --warmup N       untimed runs before timing (default 10)
   --threads N      worker threads, counting the caller (default: all cores)
@@ -39,6 +40,7 @@ STEM names STEM.json and STEM.safetensors, as written by tools/rml_export.
 struct Flags {
   std::string stem;
   std::string inputs;
+  std::string outputs;
   bool check = false;
   int bench = 0;
   int warmup = 10;
@@ -65,6 +67,8 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
       bool ok = true;
       if (arg == "--inputs") {
         flags.inputs = std::string(value);
+      } else if (arg == "--outputs") {
+        flags.outputs = std::string(value);
       } else if (arg == "--bench") {
         ok = ParseInt(value, flags.bench) && flags.bench >= 0;
       } else if (arg == "--warmup") {
@@ -114,6 +118,11 @@ int main(int argc, char** argv) {
   if (!inputs) return Fail(inputs.status());
   rml::Expected<std::vector<rml::Tensor>> outputs = executor->Run(*inputs);
   if (!outputs) return Fail(outputs.status());
+
+  if (!flags->outputs.empty()) {
+    const rml::Status written = rml::graph_run::WriteOutputs(*outputs, flags->outputs);
+    if (!written.ok()) return Fail(written);
+  }
 
   rml::graph_run::Report report;
   report.model = flags->stem;

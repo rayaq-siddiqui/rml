@@ -23,6 +23,9 @@ Expected<std::vector<Tensor>> LoadInputs(const graph::Executor& executor, const 
 // shape.
 Expected<float> MaxAbsError(const std::vector<Tensor>& outputs, const std::string& path);
 
+// Writes outputs as output.0, output.1, ... to a safetensors file.
+Status WriteOutputs(const std::vector<Tensor>& outputs, const std::string& path);
+
 struct LatencyStats {
   int iterations = 0;
   double mean_ms = 0;

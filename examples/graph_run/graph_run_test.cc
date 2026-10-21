@@ -37,6 +37,20 @@ TEST(GraphRunTest, ChecksAgainstTheGoldenOutputs) {
   EXPECT_LT(*error, 1e-5f);
 }
 
+TEST(GraphRunTest, WrittenOutputsReadBackAsTheirOwnReference) {
+  const graph::Executor e = Load();
+  const std::string golden = std::string(kStem) + ".golden.safetensors";
+  Expected<std::vector<Tensor>> inputs = LoadInputs(e, golden);
+  ASSERT_TRUE(inputs.has_value());
+  Expected<std::vector<Tensor>> outputs = e.Run(*inputs);
+  ASSERT_TRUE(outputs.has_value());
+  const std::string path = testing::TempDir() + "/graph_run_outputs.safetensors";
+  ASSERT_TRUE(WriteOutputs(*outputs, path).ok());
+  Expected<float> error = MaxAbsError(*outputs, path);
+  ASSERT_TRUE(error.has_value()) << error.status().ToString();
+  EXPECT_EQ(*error, 0.0f);
+}
+
 TEST(GraphRunTest, DefaultsToZeroInputs) {
   const graph::Executor e = Load();
   Expected<std::vector<Tensor>> inputs = LoadInputs(e, "");

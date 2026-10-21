@@ -56,6 +56,14 @@ Expected<float> MaxAbsError(const std::vector<Tensor>& outputs, const std::strin
   return worst;
 }
 
+Status WriteOutputs(const std::vector<Tensor>& outputs, const std::string& path) {
+  io::NamedTensors named;
+  for (std::size_t i = 0; i < outputs.size(); ++i) {
+    named.emplace_back("output." + std::to_string(i), outputs[i]);
+  }
+  return io::WriteSafetensors(path, named);
+}
+
 LatencyStats Summarize(std::vector<double> times_ms) {
   LatencyStats s;
   if (times_ms.empty()) return s;
