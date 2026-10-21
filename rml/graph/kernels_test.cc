@@ -209,5 +209,59 @@ INSTANTIATE_TEST_SUITE_P(Shapes, RowKernelTest,
                                           testing::Values(1, 3, 16, 17, 1000, 4099),
                                           testing::Values(1, 4)));
 
+TEST(Im2ColTest, MatchesItsDefinition) {
+  for (const auto& [k, stride, pad] :
+       {std::tuple<std::int64_t, std::int64_t, std::int64_t>{3, 1, 1},
+        {3, 2, 1},
+        {1, 1, 0},
+        {2, 2, 0},
+        {5, 3, 2}}) {
+    const std::int64_t c = 3, h = 7, w = 6;
+    const std::vector<float> x = Uniform(c * h * w, -1, 1, 31);
+    const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (w + 2 * pad - k) / stride + 1;
+    std::vector<float> cols(static_cast<std::size_t>(c * k * k * oh * ow), NAN);
+    Im2Col(x.data(), c, h, w, k, stride, pad, cols.data());
+    for (std::int64_t ch = 0; ch < c; ++ch) {
+      for (std::int64_t i = 0; i < k; ++i) {
+        for (std::int64_t j = 0; j < k; ++j) {
+          for (std::int64_t oy = 0; oy < oh; ++oy) {
+            for (std::int64_t ox = 0; ox < ow; ++ox) {
+              const std::int64_t iy = oy * stride + i - pad, ix = ox * stride + j - pad;
+              const float want = iy >= 0 && iy < h && ix >= 0 && ix < w
+                                     ? x[static_cast<std::size_t>((ch * h + iy) * w + ix)]
+                                     : 0.0f;
+              ASSERT_EQ(
+                  cols[static_cast<std::size_t>(((ch * k + i) * k + j) * oh * ow + oy * ow + ox)],
+                  want);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(Pool2dTest, MaxAndAverageMatchReference) {
+  for (const auto& [k, stride] :
+       {std::pair<std::int64_t, std::int64_t>{2, 2}, {3, 1}, {3, 2}, {1, 1}}) {
+    const std::int64_t planes = 37, h = 9, w = 11;
+    std::vector<float> x = Uniform(planes * h * w, -5, 5, 41);
+    x[5] = NAN;  // In plane 0's first windows: max must return NaN there.
+    const std::int64_t oh = (h - k) / stride + 1, ow = (w - k) / stride + 1;
+    for (bool max : {true, false}) {
+      std::vector<float> want(static_cast<std::size_t>(planes * oh * ow)), got(want.size());
+      Pool2dRef(x.data(), planes, h, w, k, stride, max, want.data());
+      for (int threads : {1, 4}) {
+        ThreadPool pool(threads);
+        Pool2dFast(x.data(), planes, h, w, k, stride, max, got.data(), pool);
+        for (std::size_t i = 0; i < want.size(); ++i) {
+          ExpectClose(got[i], want[i], 1e-6f, 1e-6f, (max ? "max " : "avg ") + std::to_string(i));
+          if (testing::Test::HasFailure()) return;
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace rml::graph::kernels

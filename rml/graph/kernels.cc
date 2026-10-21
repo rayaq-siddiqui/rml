@@ -409,7 +409,83 @@ float At(const float* p, Operand layout, std::int64_t r, std::int64_t j, std::in
   return 0;
 }
 
+// One output row of a k x k window reduction over a plane.
+RML_CLONES void PoolRow(const float* x, std::int64_t w, std::int64_t k, std::int64_t stride,
+                        std::int64_t oy, std::int64_t ow, bool max, float* y) {
+  const float scale = 1.0f / static_cast<float>(k * k);
+  for (std::int64_t ox = 0; ox < ow; ++ox) {
+    const float* window = x + oy * stride * w + ox * stride;
+    float acc = max ? window[0] : 0.0f;
+    for (std::int64_t i = 0; i < k; ++i) {
+      for (std::int64_t j = 0; j < k; ++j) {
+        const float v = window[i * w + j];
+        acc = max ? (v > acc || v != v ? v : acc) : acc + v;
+      }
+    }
+    y[ox] = max ? acc : acc * scale;
+  }
+}
+
 }  // namespace
+
+void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
+            std::int64_t k, std::int64_t stride, std::int64_t pad, float* cols) {
+  const std::int64_t oh = (h + 2 * pad - k) / stride + 1;
+  const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
+  for (std::int64_t c = 0; c < channels; ++c) {
+    for (std::int64_t i = 0; i < k; ++i) {
+      for (std::int64_t j = 0; j < k; ++j) {
+        float* row = cols + ((c * k + i) * k + j) * oh * ow;
+        for (std::int64_t oy = 0; oy < oh; ++oy) {
+          const std::int64_t iy = oy * stride + i - pad;
+          float* out = row + oy * ow;
+          if (iy < 0 || iy >= h) {
+            std::fill(out, out + ow, 0.0f);
+            continue;
+          }
+          const float* in = x + (c * h + iy) * w;
+          for (std::int64_t ox = 0; ox < ow; ++ox) {
+            const std::int64_t ix = ox * stride + j - pad;
+            out[ox] = ix >= 0 && ix < w ? in[ix] : 0.0f;
+          }
+        }
+      }
+    }
+  }
+}
+
+void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
+               std::int64_t k, std::int64_t stride, bool max, float* y) {
+  const std::int64_t oh = (h - k) / stride + 1;
+  const std::int64_t ow = (w - k) / stride + 1;
+  for (std::int64_t p = 0; p < planes; ++p) {
+    for (std::int64_t oy = 0; oy < oh; ++oy) {
+      for (std::int64_t ox = 0; ox < ow; ++ox) {
+        double acc = max ? -INFINITY : 0.0;
+        bool nan = false;
+        for (std::int64_t i = 0; i < k; ++i) {
+          for (std::int64_t j = 0; j < k; ++j) {
+            const float v = x[(p * h + oy * stride + i) * w + ox * stride + j];
+            nan = nan || std::isnan(v);
+            acc = max ? std::max(acc, static_cast<double>(v)) : acc + v;
+          }
+        }
+        y[(p * oh + oy) * ow + ox] =
+            nan ? NAN : static_cast<float>(max ? acc : acc / static_cast<double>(k * k));
+      }
+    }
+  }
+}
+
+void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
+                std::int64_t k, std::int64_t stride, bool max, float* y, ThreadPool& pool) {
+  const std::int64_t oh = (h - k) / stride + 1;
+  const std::int64_t ow = (w - k) / stride + 1;
+  RowChunked(planes * oh, ow * k * k, pool, [&](std::int64_t r) {
+    const std::int64_t p = r / oh;
+    PoolRow(x + p * h * w, w, k, stride, r % oh, ow, max, y + r * ow);
+  });
+}
 
 float FastExp(float x) { return ExpApprox(x); }
 float FastTanh(float x) { return TanhApprox(x); }

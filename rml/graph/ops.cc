@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "rml/autograd/variable.h"
 #include "rml/core/dtype.h"
 #include "rml/core/ops.h"
 #include "rml/core/shape.h"
@@ -24,7 +23,6 @@
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
 #include "rml/linalg/matmul.h"
-#include "rml/nn/conv.h"
 
 namespace rml::graph {
 namespace {
@@ -169,6 +167,55 @@ const std::map<std::string_view, kernels::Binary>& FastBinaryOps() {
       {"maximum", kernels::Binary::kMax}, {"minimum", kernels::Binary::kMin},
   };
   return *ops;
+}
+
+// NCHW convolution as one matrix product per image: the filters [O, C k k]
+// times the image's patch columns [C k k, OH OW] gives [O, OH OW], already in
+// NCHW order. Images run in parallel through the batched matmul.
+Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, std::int64_t stride,
+                  std::int64_t padding, const Shape& out_shape) {
+  const Tensor x = x_in.Contiguous();
+  const Tensor w = w_in.Contiguous();
+  const std::int64_t n = x.dim(0), c = x.dim(1), h = x.dim(2), wd = x.dim(3);
+  const std::int64_t o = w.dim(0), k = w.dim(2);
+  const std::int64_t positions = out_shape[2] * out_shape[3];
+  const std::int64_t patch = c * k * k;
+  Tensor cols = x;
+  if (k != 1 || stride != 1 || padding != 0) {
+    cols = Tensor::Empty(Shape{n, patch, positions});
+    const float* src = x.data<float>();
+    float* dst = cols.data<float>();
+    ThreadPool::Default().ParallelFor(0, n, 1, [&](std::int64_t begin, std::int64_t end) {
+      for (std::int64_t i = begin; i < end; ++i) {
+        kernels::Im2Col(src + i * c * h * wd, c, h, wd, k, stride, padding,
+                        dst + i * patch * positions);
+      }
+    });
+  }
+  Tensor y = linalg::MatMul(w.View({o, patch}), cols.View({n, patch, positions}));
+  if (bias != nullptr) {
+    const Tensor b = bias->Contiguous();
+    const float* bv = b.data<float>();
+    float* yv = y.data<float>();
+    ThreadPool::Default().ParallelFor(0, n * o, 1, [&](std::int64_t begin, std::int64_t end) {
+      for (std::int64_t r = begin; r < end; ++r) {
+        const float add = bv[r % o];
+        float* row = yv + r * positions;
+        for (std::int64_t i = 0; i < positions; ++i) row[i] += add;
+      }
+    });
+  }
+  return y.View(out_shape);
+}
+
+Tensor FastPool2d(const Tensor& x_in, std::int64_t kernel, std::int64_t stride, bool max) {
+  const Tensor x = x_in.Contiguous();
+  const std::int64_t h = x.dim(2), w = x.dim(3);
+  Tensor y = Tensor::Empty(
+      Shape{x.dim(0), x.dim(1), (h - kernel) / stride + 1, (w - kernel) / stride + 1});
+  kernels::Pool2dFast(x.data<float>(), x.dim(0) * x.dim(1), h, w, kernel, stride, max,
+                      y.data<float>(), ThreadPool::Default());
+  return y;
 }
 
 const std::map<std::string_view, UnaryFn>& UnaryOps() {
@@ -592,15 +639,11 @@ Expected<CompiledOp> CompileConv2d(const Attrs& attrs, const Node&, std::span<co
   }
   const std::int64_t oh = (x[2] + 2 * padding - w[2]) / stride + 1;
   const std::int64_t ow = (x[3] + 2 * padding - w[2]) / stride + 1;
-  return Make(DType::kF32, Shape{x[0], w[0], oh, ow},
-              [stride, padding](std::span<const Tensor> t) -> Expected<Tensor> {
-                autograd::NoGradGuard no_grad;
-                const autograd::Variable bias =
-                    t.size() == 3 ? autograd::Variable(t[2]) : autograd::Variable();
-                return nn::Conv2dFunctional(autograd::Variable(t[0]), autograd::Variable(t[1]),
-                                            bias, stride, padding)
-                    .value();
-              });
+  const Shape out{x[0], w[0], oh, ow};
+  return Make(
+      DType::kF32, out, [stride, padding, out](std::span<const Tensor> t) -> Expected<Tensor> {
+        return FastConv2d(t[0], t[1], t.size() == 3 ? &t[2] : nullptr, stride, padding, out);
+      });
 }
 
 Expected<CompiledOp> CompileMaxPool2d(const Attrs& attrs, const Node&,
@@ -615,8 +658,7 @@ Expected<CompiledOp> CompileMaxPool2d(const Attrs& attrs, const Node&,
   return Make(DType::kF32,
               Shape{x[0], x[1], (x[2] - kernel) / stride + 1, (x[3] - kernel) / stride + 1},
               [kernel, stride](std::span<const Tensor> t) -> Expected<Tensor> {
-                autograd::NoGradGuard no_grad;
-                return nn::MaxPool2dFunctional(autograd::Variable(t[0]), kernel, stride).value();
+                return FastPool2d(t[0], kernel, stride, /*max=*/true);
               });
 }
 
@@ -686,31 +728,9 @@ Expected<CompiledOp> CompileAvgPool2d(const Attrs& attrs, const Node&,
     return attrs.Error("needs 1 <= kernel <= H, W and stride >= 1");
   }
   const Shape out{x[0], x[1], (x[2] - kernel) / stride + 1, (x[3] - kernel) / stride + 1};
-  return Make(DType::kF32, out,
-              [kernel, stride, out](std::span<const Tensor> t) -> Expected<Tensor> {
-                const Tensor xc = t[0].Contiguous();
-                const std::int64_t h = xc.dim(2);
-                const std::int64_t w = xc.dim(3);
-                Tensor y = Tensor::Empty(out);
-                const float* src = xc.data<float>();
-                float* dst = y.data<float>();
-                const float scale = 1.0f / static_cast<float>(kernel * kernel);
-                for (std::int64_t plane = 0; plane < out[0] * out[1]; ++plane) {
-                  const float* image = src + plane * h * w;
-                  for (std::int64_t oy = 0; oy < out[2]; ++oy) {
-                    for (std::int64_t ox = 0; ox < out[3]; ++ox) {
-                      float sum = 0;
-                      for (std::int64_t i = 0; i < kernel; ++i) {
-                        for (std::int64_t j = 0; j < kernel; ++j) {
-                          sum += image[(oy * stride + i) * w + ox * stride + j];
-                        }
-                      }
-                      *dst++ = sum * scale;
-                    }
-                  }
-                }
-                return y;
-              });
+  return Make(DType::kF32, out, [kernel, stride](std::span<const Tensor> t) -> Expected<Tensor> {
+    return FastPool2d(t[0], kernel, stride, /*max=*/false);
+  });
 }
 
 // softmax(q k^T scale + mask) v over the last two axes; leading axes broadcast
