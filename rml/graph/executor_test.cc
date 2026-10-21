@@ -1,8 +1,10 @@
 #include "rml/graph/executor.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <vector>
@@ -101,6 +103,14 @@ TEST_P(UnaryOpTest, MatchesCoreOp) {
   ExpectTensorNear(RunOne(c.op, {x}, DType::kF32, x.shape()), c.reference(x));
 }
 
+Tensor MapRef(const Tensor& x, double (*fn)(double)) {
+  Tensor out = Tensor::Empty(x.shape());
+  for (std::int64_t i = 0; i < x.numel(); ++i) {
+    out.data<float>()[i] = static_cast<float>(fn(x.data<float>()[i]));
+  }
+  return out;
+}
+
 Tensor ErfReference(const Tensor& x) {
   Tensor out = Tensor::Empty(x.shape());
   for (std::int64_t i = 0; i < x.numel(); ++i) out.data<float>()[i] = std::erf(x.data<float>()[i]);
@@ -119,7 +129,9 @@ INSTANTIATE_TEST_SUITE_P(
                     UnaryCase{"sigmoid", [](const Tensor& x) { return Sigmoid(x); }, false},
                     UnaryCase{"relu", [](const Tensor& x) { return Relu(x); }, false},
                     UnaryCase{"silu", [](const Tensor& x) { return Silu(x); }, false},
-                    UnaryCase{"erf", ErfReference, false}),
+                    UnaryCase{"erf", ErfReference, false},
+                    UnaryCase{"sin", [](const Tensor& x) { return MapRef(x, std::sin); }, false},
+                    UnaryCase{"cos", [](const Tensor& x) { return MapRef(x, std::cos); }, false}),
     [](const testing::TestParamInfo<UnaryCase>& p) { return std::string(p.param.op); });
 
 struct BinaryCase {
@@ -533,6 +545,51 @@ INSTANTIATE_TEST_SUITE_P(
                         },
                         StatusCode::kInvalidArgument}),
     [](const testing::TestParamInfo<CreateErrorCase>& p) { return std::string(p.param.name); });
+
+// A graph whose one node is top_k with both outputs as graph outputs.
+Json TopKJson(const Shape& in, std::int64_t k) {
+  std::vector<std::int64_t> dims(in.dims().begin(), in.dims().end());
+  dims.back() = k;
+  const Shape out{std::span<const std::int64_t>(dims)};
+  return {
+      {"format", "rml-graph"},
+      {"version", 1},
+      {"values",
+       {TypeJson(DType::kF32, in), TypeJson(DType::kF32, out), TypeJson(DType::kI32, out)}},
+      {"inputs", {0}},
+      {"outputs", {1, 2}},
+      {"nodes", {{{"op", "top_k"}, {"inputs", {0}}, {"outputs", {1, 2}}, {"attrs", {{"k", k}}}}}}};
+}
+
+TEST(ExecutorTest, TopKMatchesAStableSort) {
+  // Few distinct values, so ties are common.
+  Tensor x = Tensor::Empty({3, 7});
+  for (std::int64_t i = 0; i < x.numel(); ++i) {
+    x.data<float>()[i] = static_cast<float>((i * 5) % 4);
+  }
+  for (std::int64_t k : {0, 1, 3, 7}) {
+    Expected<Executor> e = Build(TopKJson(x.shape(), k));
+    ASSERT_TRUE(e.has_value()) << e.status().ToString();
+    Expected<std::vector<Tensor>> out = e->Run({&x, 1});
+    ASSERT_TRUE(out.has_value()) << out.status().ToString();
+    for (std::int64_t r = 0; r < 3; ++r) {
+      std::vector<std::int32_t> order(7);
+      std::iota(order.begin(), order.end(), 0);
+      std::stable_sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+        return x.At<float>({r, a}) > x.At<float>({r, b});
+      });
+      for (std::int64_t i = 0; i < k; ++i) {
+        const std::int32_t j = order[static_cast<std::size_t>(i)];
+        EXPECT_EQ((*out)[1].At<std::int32_t>({r, i}), j) << "k " << k << " row " << r;
+        EXPECT_FLOAT_EQ((*out)[0].At<float>({r, i}), x.At<float>({r, j}));
+      }
+    }
+  }
+}
+
+TEST(ExecutorTest, TopKRejectsKLargerThanTheAxis) {
+  EXPECT_FALSE(Build(TopKJson(Shape{2, 3}, 4)).has_value());
+}
 
 TEST(ExecutorTest, RejectsANodeListingTheWrongNumberOfOutputs) {
   const Json j = {

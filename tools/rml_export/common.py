@@ -151,6 +151,11 @@ def _gather(x, index, axis):
     return np.take(x, index, axis=axis)
 
 
+def _top_k(x, k):
+    order = np.argsort(-x, axis=-1, kind="stable")[..., :k]
+    return np.take_along_axis(x, order, axis=-1), order.astype(np.int32)
+
+
 def _mask(x):
     return x.astype(np.float32)
 
@@ -167,6 +172,8 @@ REFERENCE = {
     "relu": lambda x: np.maximum(x, np.float32(0)),
     "silu": lambda x: _f32(x / (1 + np.exp(-x.astype(np.float64)))),
     "erf": _erf,
+    "sin": lambda x: _f32(np.sin(x.astype(np.float64))),
+    "cos": lambda x: _f32(np.cos(x.astype(np.float64))),
     "gelu": lambda x, approximate: _gelu(x, approximate),
     "pow": lambda x, exponent: _f32(np.power(x.astype(np.float64), exponent)),
     "clamp": lambda x, min=-np.inf, max=np.inf: _f32(np.clip(x, min, max)),
@@ -211,6 +218,7 @@ REFERENCE = {
     "unsqueeze": lambda x, axis: np.expand_dims(x, axis),
     "gather": _gather,
     "iota": _iota,
+    "top_k": _top_k,
     "convert": lambda x, dtype: x.astype(np.float32 if dtype == "f32" else np.int32),
 }
 

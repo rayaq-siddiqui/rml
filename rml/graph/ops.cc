@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -127,6 +128,8 @@ Tensor MapF32(const Tensor& x, float (*fn)(float)) {
 }
 
 float Erf(float x) { return std::erf(x); }
+float Sin(float x) { return std::sin(x); }
+float Cos(float x) { return std::cos(x); }
 float GeluErf(float x) { return 0.5f * x * (1.0f + std::erf(x * 0.70710678118654752f)); }
 
 const std::map<std::string_view, UnaryFn>& UnaryOps() {
@@ -142,6 +145,8 @@ const std::map<std::string_view, UnaryFn>& UnaryOps() {
       {"relu", [](const Tensor& x) { return Relu(x); }},
       {"silu", [](const Tensor& x) { return Silu(x); }},
       {"erf", [](const Tensor& x) { return MapF32(x, Erf); }},
+      {"sin", [](const Tensor& x) { return MapF32(x, Sin); }},
+      {"cos", [](const Tensor& x) { return MapF32(x, Cos); }},
   };
   return *ops;
 }
@@ -701,6 +706,45 @@ Expected<CompiledOp> CompileSdpa(const Attrs& attrs, const Node&, std::span<cons
               });
 }
 
+// The k largest entries of each row along the last axis, in descending order,
+// with their i32 indices; ties go to the lower index.
+Expected<CompiledOp> CompileTopK(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
+  RML_ASSIGN_OR_RETURN(const std::int64_t k, attrs.Int("k"));
+  const Shape& shape = in[0].shape;
+  if (shape.rank() == 0) return attrs.Error("needs rank >= 1");
+  const std::int64_t n = shape[shape.rank() - 1];
+  if (k < 0 || k > n) return attrs.Error("k must be in [0, " + std::to_string(n) + "]");
+  std::vector<std::int64_t> dims = Dims(shape);
+  dims.back() = k;
+  const Shape out = MakeShape(dims);
+  CompiledOp op;
+  op.outputs = {ValueInfo{"", DType::kF32, out}, ValueInfo{"", DType::kI32, out}};
+  op.kernel = [k, n, out](std::span<const Tensor> x, std::span<Tensor> y) -> Status {
+    const Tensor xc = x[0].Contiguous();
+    Tensor values = Tensor::Empty(out);
+    Tensor indices = Tensor::Empty(out, DType::kI32);
+    const std::int64_t rows = n == 0 ? 0 : xc.numel() / n;
+    std::vector<std::int32_t> order(static_cast<std::size_t>(n));
+    for (std::int64_t r = 0; r < rows; ++r) {
+      const float* row = xc.data<float>() + r * n;
+      std::iota(order.begin(), order.end(), 0);
+      std::partial_sort(order.begin(), order.begin() + k, order.end(),
+                        [row](std::int32_t a, std::int32_t b) {
+                          return row[a] > row[b] || (row[a] == row[b] && a < b);
+                        });
+      for (std::int64_t i = 0; i < k; ++i) {
+        const std::int32_t j = order[static_cast<std::size_t>(i)];
+        values.data<float>()[r * k + i] = row[j];
+        indices.data<std::int32_t>()[r * k + i] = j;
+      }
+    }
+    y[0] = std::move(values);
+    y[1] = std::move(indices);
+    return OkStatus();
+  };
+  return op;
+}
+
 Expected<CompiledOp> CompileConvert(const Attrs& attrs, const Node&,
                                     std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::string name, attrs.String("dtype"));
@@ -739,6 +783,7 @@ const std::map<std::string_view, OpSpec>& OtherOps() {
       {"squeeze", {CompileSqueeze, 1, 1, false}},
       {"unsqueeze", {CompileUnsqueeze, 1, 1, false}},
       {"iota", {CompileIota, 0, 0, false}},
+      {"top_k", {CompileTopK, 1, 1, true}},
       {"convert", {CompileConvert, 1, 1, false}},
       {"layer_norm", {CompileLayerNorm, 1, 3, true}},
       {"rms_norm", {CompileRmsNorm, 1, 2, true}},

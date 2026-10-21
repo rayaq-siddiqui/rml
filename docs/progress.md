@@ -141,7 +141,7 @@ KV-cache decoding stay out. Sampling loops stay outside the graph: the exported 
 is one step, and noise is an input.
 
 - [x] graph: nodes with several outputs
-- [ ] graph: `sin`, `cos`, `top_k`
+- [x] graph: `sin`, `cos`, `top_k`
 - [ ] tools: models with several inputs; golden_test discovers its fixtures
 - [ ] zoo: `vit`, `encoder`, `tiny_gpt`
 - [ ] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)

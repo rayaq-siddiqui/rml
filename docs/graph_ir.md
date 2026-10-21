@@ -56,7 +56,7 @@ outputs as its op produces.
 
 | Op | Inputs | Attributes | Notes |
 |---|---|---|---|
-| `neg` `abs` `exp` `log` `sqrt` `rsqrt` `tanh` `sigmoid` `relu` `silu` `erf` | x | — | elementwise |
+| `neg` `abs` `exp` `log` `sqrt` `rsqrt` `tanh` `sigmoid` `relu` `silu` `erf` `sin` `cos` | x | — | elementwise |
 | `gelu` | x | `approximate`: `"tanh"` or `"none"` | `"none"` is the erf form |
 | `pow` | x | `exponent`: float | scalar exponent only |
 | `clamp` | x | `min`, `max`: float | |
@@ -64,6 +64,7 @@ outputs as its op produces.
 | `greater` `greater_equal` `less` `less_equal` `equal` | a, b | — | f32 mask |
 | `where` | cond, a, b | — | a where cond ≠ 0 |
 | `reduce_sum` `reduce_mean` `reduce_max` `reduce_min` | x | `axes`: [int], `keep_dims`: bool | |
+| `top_k` | x | `k`: int | two outputs: the k largest values along the last axis (descending) and their i32 indices; ties go to the lower index |
 | `argmax` | x | `axis`: int, `keep_dims`: bool | i32 out |
 | `softmax` `log_softmax` | x | `axis`: int | |
 | `layer_norm` | x, [weight, bias] | `num_axes`: int, `eps`: float | normalizes the last `num_axes` axes |
