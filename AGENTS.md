@@ -78,6 +78,7 @@ ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
 ~/.venvs/rml-export/bin/python tools/bench_frameworks.py     # framework vs rml timings -> docs/bench/frameworks.md
 ~/.venvs/rml-export/bin/python tools/rml_infer_example.py    # end to end: PyTorch / JAX / TF model -> rml inference
+~/.venvs/rml-export/bin/python tools/cross_framework_test.py # every zoo model: PyTorch, JAX, TF and rml agree (RML_CROSS_BENCH=1 adds bench sizes)
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 

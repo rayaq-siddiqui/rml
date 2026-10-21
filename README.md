@@ -266,6 +266,7 @@ python3 -m venv ~/.venvs/rml-export
 ~/.venvs/rml-export/bin/pip install -r tools/requirements-export.txt
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py   # re-export rml/graph/testdata
 bazel test //rml/graph:golden_test
+~/.venvs/rml-export/bin/python tools/cross_framework_test.py  # PyTorch, JAX, TF and rml agree on every zoo model
 ~/.venvs/rml-export/bin/python tools/rml_infer_example.py     # one model in all three frameworks; asserts every lowered output agrees
 bazel run --config=opt //examples/graph_run:rml-graph-run -- \
   $PWD/rml/graph/testdata/torch_cnn --inputs $PWD/rml/graph/testdata/torch_cnn.golden.safetensors \
