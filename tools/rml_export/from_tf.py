@@ -186,14 +186,20 @@ def _lower(low, op, ins):
             start += s
         return tuple(parts)
     if t == "StridedSlice":
-        if _attr(op, "ellipsis_mask", 0):
-            raise ExportError("StridedSlice with an ellipsis")
         begin, end, strides = (low.const_value(v, "StridedSlice bounds").reshape(-1) for v in ins[1:4])
         shape = b.shape(ins[0])
-        bm, em, sm, nm = (_attr(op, m, 0) for m in ("begin_mask", "end_mask", "shrink_axis_mask", "new_axis_mask"))
+        bm, em, sm, nm, el = (
+            _attr(op, m, 0) for m in ("begin_mask", "end_mask", "shrink_axis_mask", "new_axis_mask", "ellipsis_mask")
+        )
+        if bin(el).count("1") > 1:
+            raise ExportError("StridedSlice with several ellipses")
+        consumed = sum(1 for i in range(len(begin)) if not (nm >> i & 1) and not (el >> i & 1))
         axes, starts, ends, steps = [], [], [], []
         dim = 0  # The input axis the next spec entry applies to; new axes consume none.
         for i in range(len(begin)):
+            if el >> i & 1:
+                dim += len(shape) - consumed  # The ellipsis keeps these axes whole.
+                continue
             if nm >> i & 1:
                 continue
             if strides[i] < 1:
@@ -217,6 +223,14 @@ def _lower(low, op, ins):
             raise ExportError("ResizeNearestNeighbor other than one integer scale without align_corners")
         y = upsample_nearest(b, low.transpose(ins[0], _TO_NCHW), size[0] // h)
         return low.transpose(y, _TO_NHWC)
+    if t == "Range":
+        start, limit, delta = (low.const_value(v, "Range bounds").reshape(()) for v in ins)
+        return b.const(np.arange(start, limit, delta).astype(_attr(op, "Tidx").as_numpy_dtype))
+    if t == "TopKV2":
+        if not _attr(op, "sorted", True):
+            raise ExportError("TopKV2 with sorted=False")
+        k = int(low.const_value(ins[1], "TopKV2 k"))
+        return tuple(b.op_multi("top_k", [ins[0]], 2, k=k))
     if t == "Pack":
         axis = _attr(op, "axis", 0) % (len(b.shape(ins[0])) + 1)
         parts = [b.op("unsqueeze", [v], axis=axis) for v in ins]

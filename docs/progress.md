@@ -152,8 +152,8 @@ is one step, and noise is an input.
 - [x] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)
 - [x] zoo: `autoencoder`, `vae`, `gan_generator`
 - [x] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
-- [ ] zoo: `gcn`, `two_tower`, `clip`
-- [ ] zoo: `moe` (`top_k` routing)
+- [x] zoo: `gcn`, `two_tower`, `clip`
+- [x] zoo: `moe` (`top_k` routing)
 - [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
 - [ ] graph: kernel-level IR below rml-graph (fused elementwise loops, buffers planned at load, threaded), with a textual dump of each level
 - [ ] fast CPU: packed SIMD GEMM (AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`

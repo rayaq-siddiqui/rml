@@ -170,6 +170,37 @@ class Model(tf.Module):
         y = self._conv("out", tf.nn.relu(self._conv("up", tf.concat([u, e1], axis=-1))))
         return tf.transpose(y, [0, 3, 1, 2])
 
+    def _gcn(self, x, a_hat):
+        h = tf.nn.relu(self._dense("gc1", tf.matmul(a_hat, x)))
+        return self._dense("gc2", tf.matmul(a_hat, h))
+
+    def _two_tower(self, user, item):
+        u = self._dense("user2", tf.nn.relu(self._dense("user1", user)))
+        v = self._dense("item2", tf.nn.relu(self._dense("item1", item)))
+        return tf.reduce_sum(u * v, axis=-1)
+
+    def _clip(self, image, tokens):
+        x = tf.transpose(image, [0, 2, 3, 1])
+        x = tf.nn.max_pool2d(tf.nn.relu(self._conv("conv", x)), 2, 2, "VALID")
+        x = tf.reshape(tf.transpose(x, [0, 3, 1, 2]), [x.shape[0], -1])
+        i = self._dense("img", x)
+        t = self._dense("txt", tf.reduce_sum(tf.gather(self.w("tok"), tokens), axis=1))
+        i = i / tf.sqrt(tf.reduce_sum(i * i, axis=-1, keepdims=True))
+        t = t / tf.sqrt(tf.reduce_sum(t * t, axis=-1, keepdims=True))
+        return 10.0 * tf.matmul(i, t, transpose_b=True)
+
+    def _moe(self, x):
+        probs = tf.nn.softmax(tf.matmul(x, self.w("router.w")), axis=-1)
+        top, index = tf.math.top_k(probs, self.cfg["k"])
+        gates = top / tf.reduce_sum(top, axis=-1, keepdims=True)
+        experts = tf.range(self.cfg["experts"], dtype=index.dtype)
+        combine = tf.reduce_sum(gates[..., None] * tf.cast(index[..., None] == experts, x.dtype), axis=-2)
+        out = tf.zeros_like(x)
+        for e in range(self.cfg["experts"]):
+            h = tf.matmul(tf.nn.relu(tf.matmul(x, self.w(f"expert{e}.w1")) + self.w(f"expert{e}.b1")), self.w(f"expert{e}.w2"))
+            out = out + combine[..., e : e + 1] * (h + self.w(f"expert{e}.b2"))
+        return out
+
     def _layernorm_gelu(self, x):
         y = tf.matmul(_layer_norm(x, self.w("ln.g"), self.w("ln.b")), self.w("fc.w")) + self.w("fc.b")
         return tf.nn.gelu(y, approximate=True)

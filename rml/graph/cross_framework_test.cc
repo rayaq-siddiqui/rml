@@ -135,7 +135,7 @@ TEST(CrossFrameworkModelsTest, EveryFixtureHasAllThreeFrameworks) {
     EXPECT_NE(std::find(complete.begin(), complete.end(), model), complete.end())
         << model << " is missing a framework";
   }
-  EXPECT_GE(complete.size(), 15u);
+  EXPECT_GE(complete.size(), 19u);
 }
 
 }  // namespace

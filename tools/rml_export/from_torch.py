@@ -159,6 +159,16 @@ def _lower(low, node, args, kwargs):
         if scales is None or scales[0] != scales[1] or scales[0] != int(scales[0]):
             raise ExportError("upsample_nearest2d other than one integer scale")
         return upsample_nearest(b, x, int(scales[0]))
+    if target == aten._assert_tensor_metadata.default:
+        return None  # A trace-time check with no output.
+    if target == aten.topk.default:
+        k = a[1]
+        dim = (a[2] if len(a) > 2 else -1) % rank(a[0])
+        largest = a[3] if len(a) > 3 else True
+        if dim != rank(a[0]) - 1 or not largest:
+            raise ExportError("topk other than the largest k along the last axis")
+        values, index = b.op_multi("top_k", [a[0]], 2, k=int(k))
+        return (values, index)
     if target == aten.full_like.default:
         # Only the shape of the input matters, so this is a broadcast constant.
         value = b.scalar(float(a[1])) if kwargs.get("dtype") in (None, torch.float32) else b.scalar(int(a[1]), a[0])

@@ -290,6 +290,19 @@ class Builder:
         self.nodes.append({"op": op, "inputs": list(inputs), "outputs": [v], "attrs": attrs})
         return v
 
+    def op_multi(self, op, inputs, count, **attrs):
+        """Like op() for an op with `count` outputs; returns their ids."""
+        if op not in REFERENCE:
+            raise ExportError(f"rml-graph has no op {op}")
+        examples = REFERENCE[op](*[self.example(v) for v in inputs], **attrs)
+        if len(examples) != count:
+            raise ExportError(f"{op} produces {len(examples)} outputs, not {count}")
+        if all(self.is_const(v) for v in inputs):
+            return [self.const(e) for e in examples]
+        outs = [self._new(e) for e in examples]
+        self.nodes.append({"op": op, "inputs": list(inputs), "outputs": outs, "attrs": attrs})
+        return outs
+
     def output(self, v):
         if v in self.constants or v in self.inputs:
             # Outputs must be produced by nodes or be inputs; route constants
@@ -308,7 +321,10 @@ class Builder:
         for v, (a, _) in self.constants.items():
             env[v] = a
         for n in self.nodes:
-            env[n["outputs"][0]] = REFERENCE[n["op"]](*[env[i] for i in n["inputs"]], **n["attrs"])
+            out = REFERENCE[n["op"]](*[env[i] for i in n["inputs"]], **n["attrs"])
+            outs = out if len(n["outputs"]) > 1 else (out,)
+            for v, a in zip(n["outputs"], outs):
+                env[v] = a
         return [env[v] for v in self.outputs]
 
     def write(self, stem):

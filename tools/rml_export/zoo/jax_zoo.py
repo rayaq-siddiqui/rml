@@ -149,6 +149,39 @@ def unet(cfg, p, x, t):
     return _conv(p, "out", jax.nn.relu(_conv(p, "up", jnp.concatenate([u, e1], axis=1))), padding=0)
 
 
+def gcn(cfg, p, x, a_hat):
+    h = jax.nn.relu(a_hat @ x @ p["gc1.w"] + p["gc1.b"])
+    return a_hat @ h @ p["gc2.w"] + p["gc2.b"]
+
+
+def two_tower(cfg, p, user, item):
+    u = jax.nn.relu(user @ p["user1.w"] + p["user1.b"]) @ p["user2.w"] + p["user2.b"]
+    v = jax.nn.relu(item @ p["item1.w"] + p["item1.b"]) @ p["item2.w"] + p["item2.b"]
+    return (u * v).sum(-1)
+
+
+def clip(cfg, p, image, tokens):
+    x = jax.nn.relu(_conv(p, "conv", image))
+    x = jax.lax.reduce_window(x, -jnp.inf, jax.lax.max, (1, 1, 2, 2), (1, 1, 2, 2), "VALID")
+    i = x.reshape(x.shape[0], -1) @ p["img.w"] + p["img.b"]
+    t = p["tok"][tokens].sum(1) @ p["txt.w"] + p["txt.b"]
+    i = i / jnp.sqrt((i * i).sum(-1, keepdims=True))
+    t = t / jnp.sqrt((t * t).sum(-1, keepdims=True))
+    return 10.0 * i @ t.T
+
+
+def moe(cfg, p, x):
+    probs = jax.nn.softmax(x @ p["router.w"], axis=-1)
+    top, index = jax.lax.top_k(probs, cfg["k"])
+    gates = top / top.sum(-1, keepdims=True)
+    combine = (gates[..., None] * (index[..., None] == jnp.arange(cfg["experts"])).astype(x.dtype)).sum(-2)
+    out = jnp.zeros_like(x)
+    for e in range(cfg["experts"]):
+        h = jax.nn.relu(x @ p[f"expert{e}.w1"] + p[f"expert{e}.b1"]) @ p[f"expert{e}.w2"] + p[f"expert{e}.b2"]
+        out = out + combine[..., e : e + 1] * h
+    return out
+
+
 _FUNCTIONS = {
     "mlp": mlp,
     "cnn": cnn,
@@ -165,6 +198,10 @@ _FUNCTIONS = {
     "gan_generator": lambda cfg, p, z: _decode(p, z, gan=True),
     "diffusion_mlp": diffusion_mlp,
     "unet": unet,
+    "gcn": gcn,
+    "two_tower": two_tower,
+    "clip": clip,
+    "moe": moe,
 }
 
 

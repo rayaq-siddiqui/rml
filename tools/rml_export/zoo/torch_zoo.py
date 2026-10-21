@@ -249,6 +249,74 @@ class UNet(nn.Module):
         return self.out(F.relu(self.up(torch.cat([u, e1], dim=1))))
 
 
+class Gcn(nn.Module):
+    """Two graph convolutions, H' = A_hat H W + b, with a dense normalized adjacency input."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.gc1 = _linear(w["gc1.w"], w["gc1.b"])
+        self.gc2 = _linear(w["gc2.w"], w["gc2.b"])
+
+    def forward(self, x, a_hat):
+        h = F.relu(self.gc1(a_hat @ x))
+        return self.gc2(a_hat @ h)
+
+
+class TwoTower(nn.Module):
+    """User and item MLP towers; the score is the dot product of their embeddings."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.layers = nn.ModuleDict({n: _linear(w[n + ".w"], w[n + ".b"]) for n in ("user1", "user2", "item1", "item2")})
+
+    def forward(self, user, item):
+        u = self.layers["user2"](F.relu(self.layers["user1"](user)))
+        v = self.layers["item2"](F.relu(self.layers["item1"](item)))
+        return (u * v).sum(-1)
+
+
+class Clip(nn.Module):
+    """CNN image tower and embedding-bag text tower, L2-normalized; logits are image x text similarities."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.conv = _conv(w["conv.w"], w["conv.b"])
+        self.img = _linear(w["img.w"], w["img.b"])
+        self.tok = nn.Embedding.from_pretrained(torch.from_numpy(w["tok"]), freeze=True)
+        self.txt = _linear(w["txt.w"], w["txt.b"])
+
+    def forward(self, image, tokens):
+        i = self.img(torch.flatten(F.max_pool2d(F.relu(self.conv(image)), 2), 1))
+        t = self.txt(self.tok(tokens).sum(1))
+        i = i / torch.sqrt((i * i).sum(-1, keepdim=True))
+        t = t / torch.sqrt((t * t).sum(-1, keepdim=True))
+        return 10.0 * i @ t.T
+
+
+class Moe(nn.Module):
+    """Mixture of experts: softmax router, top-k experts per token with renormalized gates, dense experts."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.k = cfg["k"]
+        self.router = _param(w["router.w"])
+        self.experts = nn.ModuleList(
+            nn.ModuleList([_linear(w[f"expert{e}.w1"], w[f"expert{e}.b1"]), _linear(w[f"expert{e}.w2"], w[f"expert{e}.b2"])])
+            for e in range(cfg["experts"])
+        )
+
+    def forward(self, x):
+        probs = F.softmax(x @ self.router, dim=-1)
+        top, index = torch.topk(probs, self.k, dim=-1)
+        gates = top / top.sum(-1, keepdim=True)
+        experts = torch.arange(len(self.experts), dtype=index.dtype)
+        combine = (gates[..., None] * (index[..., None] == experts).to(x.dtype)).sum(-2)
+        out = torch.zeros_like(x)
+        for e, (fc1, fc2) in enumerate(self.experts):
+            out = out + combine[..., e : e + 1] * fc2(F.relu(fc1(x)))
+        return out
+
+
 _CLASSES = {
     "mlp": Mlp,
     "cnn": Cnn,
@@ -265,6 +333,10 @@ _CLASSES = {
     "gan_generator": lambda cfg, w: Generative(cfg, w, "gan_generator"),
     "diffusion_mlp": DiffusionMlp,
     "unet": UNet,
+    "gcn": Gcn,
+    "two_tower": TwoTower,
+    "clip": Clip,
+    "moe": Moe,
 }
 
 

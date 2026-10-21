@@ -1,0 +1,53 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "torch",
+  "values": [
+    {"name": "gc1.bias", "dtype": "f32", "shape": [4]},
+    {"name": "gc2.bias", "dtype": "f32", "shape": [2]},
+    {"name": "x", "dtype": "f32", "shape": [2, 6, 3]},
+    {"name": "a_hat", "dtype": "f32", "shape": [2, 6, 6]},
+    {"name": "v6", "dtype": "f32", "shape": [2, 6, 6]},
+    {"name": "v8", "dtype": "f32", "shape": [2, 6, 3]},
+    {"name": "v10", "dtype": "f32", "shape": [2, 6, 3]},
+    {"name": "v12", "dtype": "f32", "shape": [12, 3]},
+    {"name": "v13", "dtype": "f32", "shape": [3, 4]},
+    {"name": "v14", "dtype": "f32", "shape": [12, 4]},
+    {"name": "v15", "dtype": "f32", "shape": [12, 4]},
+    {"name": "v16", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v17", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v18", "dtype": "f32", "shape": [2, 6, 6]},
+    {"name": "v20", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v22", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v24", "dtype": "f32", "shape": [12, 4]},
+    {"name": "v25", "dtype": "f32", "shape": [4, 2]},
+    {"name": "v26", "dtype": "f32", "shape": [12, 2]},
+    {"name": "v27", "dtype": "f32", "shape": [12, 2]},
+    {"name": "v28", "dtype": "f32", "shape": [2, 6, 2]}
+  ],
+  "inputs": [2, 3],
+  "outputs": [20],
+  "constants": [
+    {"value": 0, "tensor": "gc1.bias"},
+    {"value": 1, "tensor": "gc2.bias"},
+    {"value": 8, "data": [-0.5744460821151733, -0.22387389838695526, 0.06208033114671707, 0.5566589832305908, -0.5100513100624084, 0.4389813244342804, 0.07475929707288742, 0.07952160388231277, -0.35559287667274475, -0.2938898801803589, -0.10892635583877563, -0.17955893278121948]},
+    {"value": 17, "data": [-0.31577834486961365, 0.04965096339583397, 0.10900557786226273, 0.02746739238500595, -0.3120664358139038, 0.11546717584133148, 0.48644381761550903, 0.47483766078948975]}
+  ],
+  "nodes": [
+    {"op": "broadcast_to", "inputs": [3], "outputs": [4], "attrs": {"shape": [2, 6, 6]}},
+    {"op": "broadcast_to", "inputs": [2], "outputs": [5], "attrs": {"shape": [2, 6, 3]}},
+    {"op": "matmul", "inputs": [4, 5], "outputs": [6], "attrs": {}},
+    {"op": "reshape", "inputs": [6], "outputs": [7], "attrs": {"shape": [12, 3]}},
+    {"op": "matmul", "inputs": [7, 8], "outputs": [9], "attrs": {}},
+    {"op": "add", "inputs": [9, 0], "outputs": [10], "attrs": {}},
+    {"op": "reshape", "inputs": [10], "outputs": [11], "attrs": {"shape": [2, 6, 4]}},
+    {"op": "relu", "inputs": [11], "outputs": [12], "attrs": {}},
+    {"op": "broadcast_to", "inputs": [3], "outputs": [13], "attrs": {"shape": [2, 6, 6]}},
+    {"op": "broadcast_to", "inputs": [12], "outputs": [14], "attrs": {"shape": [2, 6, 4]}},
+    {"op": "matmul", "inputs": [13, 14], "outputs": [15], "attrs": {}},
+    {"op": "reshape", "inputs": [15], "outputs": [16], "attrs": {"shape": [12, 4]}},
+    {"op": "matmul", "inputs": [16, 17], "outputs": [18], "attrs": {}},
+    {"op": "add", "inputs": [18, 1], "outputs": [19], "attrs": {}},
+    {"op": "reshape", "inputs": [19], "outputs": [20], "attrs": {"shape": [2, 6, 2]}}
+  ]
+}

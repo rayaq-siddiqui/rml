@@ -72,7 +72,8 @@ TEST(GoldenFixturesTest, CoverEveryFrameworkAndModel) {
   for (const char* framework : {"torch", "jax", "tf"}) {
     for (const char* model :
          {"mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn",
-          "lstm", "ssm", "autoencoder", "vae", "gan_generator", "diffusion_mlp", "unet"}) {
+          "lstm", "ssm", "autoencoder", "vae", "gan_generator", "diffusion_mlp", "unet", "gcn",
+          "two_tower", "clip", "moe"}) {
       const std::string stem = std::string(framework) + "_" + model;
       EXPECT_NE(std::find(stems.begin(), stems.end(), stem), stems.end()) << stem;
     }

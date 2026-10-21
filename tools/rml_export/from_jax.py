@@ -202,6 +202,10 @@ def _lower(low, eqn, ins):
         return low.conv(ins[0], ins[1], p)
     if name in ("reduce_window_max", "reduce_window_sum"):
         return low.pool(ins[0], p, name)
+    if name == "top_k":
+        if p.get("axis", -1) not in (-1, len(b.shape(ins[0])) - 1):
+            raise ExportError("top_k other than along the last axis")
+        return tuple(b.op_multi("top_k", [ins[0]], 2, k=int(p["k"])))
     if name == "gather":
         return _gather(low, ins, p)
     raise ExportError(f"no rml-graph lowering for jax primitive {name}")

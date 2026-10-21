@@ -32,7 +32,7 @@ def _replace_uses(b, old, new):
 
 def simplify_shape_ops(b):
     """Folds identity and stacked reshape / transpose nodes. Returns True if it changed anything."""
-    producer = {n["outputs"][0]: n for n in b.nodes}
+    producer = {o: n for n in b.nodes for o in n["outputs"]}
     changed = False
     for n in list(b.nodes):
         if n not in b.nodes or n["op"] not in ("reshape", "transpose"):
@@ -68,7 +68,7 @@ def sink_transposes(b):
     to match. Only transposes with a single reader move, so nothing is
     duplicated. Returns True if it changed anything.
     """
-    producer = {n["outputs"][0]: n for n in b.nodes}
+    producer = {o: n for n in b.nodes for o in n["outputs"]}
     readers = _readers(b)
     for n in b.nodes:
         if n["op"] in _ELEMENTWISE_UNARY:
@@ -109,7 +109,7 @@ def eliminate_dead_code(b):
     changed = True
     while changed:
         readers = _readers(b)
-        keep = [n for n in b.nodes if readers.get(n["outputs"][0], 0) > 0]
+        keep = [n for n in b.nodes if any(readers.get(o, 0) > 0 for o in n["outputs"])]
         changed = len(keep) != len(b.nodes)
         b.nodes = keep
     readers = _readers(b)

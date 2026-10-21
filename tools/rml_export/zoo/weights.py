@@ -9,7 +9,8 @@ weights are [in, out] (y = x W + b) and conv weights [out, in, k, k].
 import numpy as np
 
 MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn", "lstm", "ssm",
-          "autoencoder", "vae", "gan_generator", "diffusion_mlp", "unet"]
+          "autoencoder", "vae", "gan_generator", "diffusion_mlp", "unet",
+          "gcn", "two_tower", "clip", "moe"]
 
 # Models whose input is int32 token ids rather than float features.
 TOKEN_MODELS = {"encoder", "tiny_gpt"}
@@ -60,6 +61,14 @@ CONFIGS = {
         "tiny": {"image": 8, "channels": 1, "c1": 2, "c2": 4, "freqs": 4},
         "bench": {"image": 32, "channels": 3, "c1": 32, "c2": 64, "freqs": 64},
     },
+    "gcn": {"tiny": {"nodes": 6, "features": 3, "hidden": 4, "classes": 2},
+            "bench": {"nodes": 256, "features": 64, "hidden": 128, "classes": 8}},
+    "two_tower": {"tiny": {"user": 5, "item": 4, "hidden": 8, "embed": 3},
+                  "bench": {"user": 128, "item": 128, "hidden": 256, "embed": 64}},
+    "clip": {"tiny": {"image": 8, "channels": 2, "vocab": 11, "seq": 4, "embed": 3},
+             "bench": {"image": 28, "channels": 16, "vocab": 1024, "seq": 16, "embed": 64}},
+    "moe": {"tiny": {"seq": 3, "dim": 4, "experts": 4, "hidden": 6, "k": 2},
+            "bench": {"seq": 64, "dim": 256, "experts": 8, "hidden": 512, "k": 2}},
     "ssm": {
         "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
         "bench": {"seq": 256, "input": 64, "hidden": 256, "out": 64},
@@ -163,6 +172,27 @@ def weights(model, size):
             w[name + ".w"] = rng.uniform(-bound, bound, (cout, cin, k, k)).astype(np.float32)
             w[name + ".b"] = rng.uniform(-bound, bound, cout).astype(np.float32)
         w["time.w"], w["time.b"] = _dense(rng, cfg["freqs"], c1)
+    elif model == "gcn":
+        w["gc1.w"], w["gc1.b"] = _dense(rng, cfg["features"], cfg["hidden"])
+        w["gc2.w"], w["gc2.b"] = _dense(rng, cfg["hidden"], cfg["classes"])
+    elif model == "two_tower":
+        for tower in ("user", "item"):
+            w[f"{tower}1.w"], w[f"{tower}1.b"] = _dense(rng, cfg[tower], cfg["hidden"])
+            w[f"{tower}2.w"], w[f"{tower}2.b"] = _dense(rng, cfg["hidden"], cfg["embed"])
+    elif model == "clip":
+        c, side = cfg["channels"], cfg["image"] // 2
+        bound = 1 / np.sqrt(9)
+        w["conv.w"] = rng.uniform(-bound, bound, (c, 1, 3, 3)).astype(np.float32)
+        w["conv.b"] = rng.uniform(-bound, bound, c).astype(np.float32)
+        w["img.w"], w["img.b"] = _dense(rng, c * side * side, cfg["embed"])
+        w["tok"] = (0.5 * rng.standard_normal((cfg["vocab"], cfg["embed"]))).astype(np.float32)
+        w["txt.w"], w["txt.b"] = _dense(rng, cfg["embed"], cfg["embed"])
+    elif model == "moe":
+        d, h = cfg["dim"], cfg["hidden"]
+        w["router.w"], _ = _dense(rng, d, cfg["experts"])
+        for e in range(cfg["experts"]):
+            w[f"expert{e}.w1"], w[f"expert{e}.b1"] = _dense(rng, d, h)
+            w[f"expert{e}.w2"], w[f"expert{e}.b2"] = _dense(rng, h, d)
     elif model == "ssm":
         h = cfg["hidden"]
         # Decays spread over timescales of 2 to 100 steps.
@@ -170,6 +200,14 @@ def weights(model, size):
         w["w_in"], _ = _dense(rng, cfg["input"], h)
         w["w_out"], w["b_out"] = _dense(rng, h, cfg["out"])
     return w
+
+
+def normalized_adjacency(rng, batch, n):
+    """D^-1/2 (A + I) D^-1/2 for random undirected graphs, one per batch entry (the GCN page's A_hat)."""
+    a = (rng.uniform(size=(batch, n, n)) < 0.3).astype(np.float32)
+    a = np.maximum(a, a.transpose(0, 2, 1)) * (1 - np.eye(n, dtype=np.float32)) + np.eye(n, dtype=np.float32)
+    d = 1 / np.sqrt(a.sum(-1))
+    return (a * d[:, :, None] * d[:, None, :]).astype(np.float32)
 
 
 def time_frequencies(n):
@@ -197,6 +235,16 @@ def example_inputs(model, size, batch, seed=0):
         shapes = [(batch, cfg["data"]), (batch, cfg["latent"])]
     elif model == "gan_generator":
         shapes = [(batch, cfg["latent"])]
+    elif model == "gcn":
+        return [rng.standard_normal((batch, cfg["nodes"], cfg["features"])).astype(np.float32),
+                normalized_adjacency(rng, batch, cfg["nodes"])]
+    elif model == "two_tower":
+        shapes = [(batch, cfg["user"]), (batch, cfg["item"])]
+    elif model == "clip":
+        return [rng.standard_normal((batch, 1, cfg["image"], cfg["image"])).astype(np.float32),
+                rng.integers(0, cfg["vocab"], (batch, cfg["seq"]), dtype=np.int32)]
+    elif model == "moe":
+        shapes = [(batch, cfg["seq"], cfg["dim"])]
     elif model in ("diffusion_mlp", "unet"):
         x_shape = (batch, cfg["data"]) if model == "diffusion_mlp" else (batch, cfg["channels"], cfg["image"], cfg["image"])
         t = rng.uniform(0, 100, batch).astype(np.float32)
