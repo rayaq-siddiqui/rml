@@ -77,6 +77,7 @@ ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py  # re-export rml/graph/testdata (venv from tools/requirements-export.txt)
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
 ~/.venvs/rml-export/bin/python tools/bench_frameworks.py     # framework vs rml timings -> docs/bench/frameworks.md
+~/.venvs/rml-export/bin/python tools/rml_infer_example.py    # end to end: PyTorch / JAX / TF model -> rml inference
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 
