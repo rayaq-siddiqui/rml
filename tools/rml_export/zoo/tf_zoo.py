@@ -12,7 +12,7 @@ import math
 import numpy as np
 import tensorflow as tf
 
-from weights import CONFIGS, weights
+from weights import CONFIGS, time_frequencies, weights
 
 
 def _layer_norm(x, g, b, eps=1e-5):
@@ -145,6 +145,30 @@ class Model(tf.Module):
 
     def _gan_generator(self, z):
         return self._decode(z, gan=True)
+
+    def _time_features(self, t):
+        angles = t[:, None] * time_frequencies(self.cfg["freqs"])
+        return tf.concat([tf.sin(angles), tf.cos(angles)], axis=-1)
+
+    def _diffusion_mlp(self, x, t):
+        h = tf.concat([x, self._time_features(t)], axis=-1)
+        return self._dense("fc3", tf.nn.relu(self._dense("fc2", tf.nn.relu(self._dense("fc1", h)))))
+
+    def _conv(self, name, x, stride=1):
+        kernel = tf.transpose(self.w(name + ".w"), [2, 3, 1, 0])
+        # Explicit symmetric padding: SAME pads a stride-2 conv asymmetrically, unlike the other frameworks.
+        pad = kernel.shape[0] // 2
+        padding = [[0, 0], [pad, pad], [pad, pad], [0, 0]]
+        return tf.nn.bias_add(tf.nn.conv2d(x, kernel, strides=stride, padding=padding), self.w(name + ".b"))
+
+    def _unet(self, x, t):
+        temb = self._dense("time", self._time_features(t))
+        x = tf.transpose(x, [0, 2, 3, 1])  # NHWC for TensorFlow's CPU convolutions.
+        e1 = tf.nn.relu(self._conv("in", x)) + temb[:, None, None, :]
+        m = tf.nn.relu(self._conv("mid", tf.nn.relu(self._conv("down", e1, stride=2))))
+        u = tf.image.resize(m, [m.shape[1] * 2, m.shape[2] * 2], method="nearest")
+        y = self._conv("out", tf.nn.relu(self._conv("up", tf.concat([u, e1], axis=-1))))
+        return tf.transpose(y, [0, 3, 1, 2])
 
     def _layernorm_gelu(self, x):
         y = tf.matmul(_layer_norm(x, self.w("ln.g"), self.w("ln.b")), self.w("fc.w")) + self.w("fc.b")

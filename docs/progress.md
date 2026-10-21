@@ -151,7 +151,7 @@ is one step, and noise is an input.
 - [x] zoo: `vit`, `encoder`, `tiny_gpt`
 - [x] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)
 - [x] zoo: `autoencoder`, `vae`, `gan_generator`
-- [ ] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
+- [x] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
 - [ ] zoo: `gcn`, `two_tower`, `clip`
 - [ ] zoo: `moe` (`top_k` routing)
 - [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes

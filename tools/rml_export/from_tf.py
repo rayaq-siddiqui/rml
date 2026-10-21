@@ -13,11 +13,11 @@ import tensorflow as tf
 from tensorflow.python.framework import tensor_util
 from tensorflow.python.framework.convert_to_constants import convert_variables_to_constants_v2
 
-from common import INLINE_LIMIT, Builder, ExportError, canonical
+from common import INLINE_LIMIT, Builder, ExportError, canonical, upsample_nearest
 
 _UNARY = {
     "Neg": "neg", "Abs": "abs", "Exp": "exp", "Log": "log", "Sqrt": "sqrt", "Rsqrt": "rsqrt",
-    "Tanh": "tanh", "Sigmoid": "sigmoid", "Relu": "relu", "Erf": "erf",
+    "Tanh": "tanh", "Sigmoid": "sigmoid", "Relu": "relu", "Erf": "erf", "Sin": "sin", "Cos": "cos",
 }
 _BINARY = {
     "Add": "add", "AddV2": "add", "Sub": "sub", "Mul": "mul", "RealDiv": "div", "Div": "div",
@@ -83,6 +83,11 @@ class _Lowering:
             pad = self.same_padding(h, kh, strides[1], "Conv2D")
             if pad != self.same_padding(self.b.shape(x)[2], kw, strides[2], "Conv2D"):
                 raise ExportError("Conv2D with different SAME padding per axis")
+        elif padding == "EXPLICIT":
+            pads = list(_attr(op, "explicit_paddings"))
+            if pads[:2] != [0, 0] or pads[6:] != [0, 0] or len(set(pads[2:6])) != 1:
+                raise ExportError("Conv2D with explicit padding that is not equal on every side")
+            pad = pads[2]
         else:
             raise ExportError(f"Conv2D with padding {padding}")
         y = self.b.op("conv2d", [self.transpose(x, _TO_NCHW), self.transpose(w, [3, 2, 0, 1])], stride=int(strides[1]), padding=pad)
@@ -181,26 +186,37 @@ def _lower(low, op, ins):
             start += s
         return tuple(parts)
     if t == "StridedSlice":
-        if _attr(op, "ellipsis_mask", 0) or _attr(op, "new_axis_mask", 0):
-            raise ExportError("StridedSlice with ellipsis or new axes")
+        if _attr(op, "ellipsis_mask", 0):
+            raise ExportError("StridedSlice with an ellipsis")
         begin, end, strides = (low.const_value(v, "StridedSlice bounds").reshape(-1) for v in ins[1:4])
         shape = b.shape(ins[0])
-        bm, em, sm = (_attr(op, m, 0) for m in ("begin_mask", "end_mask", "shrink_axis_mask"))
+        bm, em, sm, nm = (_attr(op, m, 0) for m in ("begin_mask", "end_mask", "shrink_axis_mask", "new_axis_mask"))
         axes, starts, ends, steps = [], [], [], []
+        dim = 0  # The input axis the next spec entry applies to; new axes consume none.
         for i in range(len(begin)):
+            if nm >> i & 1:
+                continue
             if strides[i] < 1:
                 raise ExportError("StridedSlice with a non-positive stride")
             start = 0 if bm >> i & 1 else int(begin[i])
-            stop = shape[i] if em >> i & 1 else int(end[i])
+            stop = shape[dim] if em >> i & 1 else int(end[i])
             if sm >> i & 1:
-                start = start % shape[i]
+                start = start % shape[dim]
                 stop = start + 1
-            axes.append(i)
+            axes.append(dim)
             starts.append(start)
             ends.append(stop)
             steps.append(int(strides[i]))
-        y = b.op("slice", [ins[0]], axes=axes, starts=starts, ends=ends, steps=steps)
+            dim += 1
+        y = b.op("slice", [ins[0]], axes=axes, starts=starts, ends=ends, steps=steps) if axes else ins[0]
         return b.op("reshape", [y], shape=out_shape)
+    if t == "ResizeNearestNeighbor":
+        size = [int(v) for v in low.const_value(ins[1], "ResizeNearestNeighbor size")]
+        _, h, w, _ = b.shape(ins[0])
+        if size[0] % h or size[1] % w or size[0] // h != size[1] // w or _attr(op, "align_corners", False):
+            raise ExportError("ResizeNearestNeighbor other than one integer scale without align_corners")
+        y = upsample_nearest(b, low.transpose(ins[0], _TO_NCHW), size[0] // h)
+        return low.transpose(y, _TO_NHWC)
     if t == "Pack":
         axis = _attr(op, "axis", 0) % (len(b.shape(ins[0])) + 1)
         parts = [b.op("unsqueeze", [v], axis=axis) for v in ins]

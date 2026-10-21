@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 
-from weights import CONFIGS, weights
+from weights import CONFIGS, time_frequencies, weights
 
 
 def _layer_norm(x, g, b, eps=1e-5):
@@ -122,6 +122,33 @@ def vae(cfg, p, x, eps):
     return _decode(p, mu + jnp.exp(0.5 * (h @ p["logvar.w"] + p["logvar.b"])) * eps, gan=False)
 
 
+def _time_features(cfg, t):
+    angles = t[:, None] * time_frequencies(cfg["freqs"])
+    return jnp.concatenate([jnp.sin(angles), jnp.cos(angles)], axis=-1)
+
+
+def diffusion_mlp(cfg, p, x, t):
+    h = jnp.concatenate([x, _time_features(cfg, t)], axis=-1)
+    h = jax.nn.relu(jax.nn.relu(h @ p["fc1.w"] + p["fc1.b"]) @ p["fc2.w"] + p["fc2.b"])
+    return h @ p["fc3.w"] + p["fc3.b"]
+
+
+def _conv(p, name, x, stride=1, padding=1):
+    y = jax.lax.conv_general_dilated(
+        x, p[name + ".w"], (stride, stride), ((padding, padding), (padding, padding)),
+        dimension_numbers=("NCHW", "OIHW", "NCHW"),
+    )
+    return y + p[name + ".b"][None, :, None, None]
+
+
+def unet(cfg, p, x, t):
+    temb = _time_features(cfg, t) @ p["time.w"] + p["time.b"]
+    e1 = jax.nn.relu(_conv(p, "in", x)) + temb[:, :, None, None]
+    m = jax.nn.relu(_conv(p, "mid", jax.nn.relu(_conv(p, "down", e1, stride=2))))
+    u = jnp.repeat(jnp.repeat(m, 2, axis=2), 2, axis=3)
+    return _conv(p, "out", jax.nn.relu(_conv(p, "up", jnp.concatenate([u, e1], axis=1))), padding=0)
+
+
 _FUNCTIONS = {
     "mlp": mlp,
     "cnn": cnn,
@@ -136,6 +163,8 @@ _FUNCTIONS = {
     "autoencoder": lambda cfg, p, x: _decode(p, _encode(p, x)[1], gan=False),
     "vae": vae,
     "gan_generator": lambda cfg, p, z: _decode(p, z, gan=True),
+    "diffusion_mlp": diffusion_mlp,
+    "unet": unet,
 }
 
 

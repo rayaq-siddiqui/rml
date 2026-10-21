@@ -365,6 +365,14 @@ class Builder:
             weights.unlink()
 
 
+def upsample_nearest(b, x, scale):
+    """Nearest-neighbour upsampling of NCHW x by an integer factor, as reshape + broadcast + reshape."""
+    n, c, h, w = b.shape(x)
+    y = b.op("reshape", [x], shape=[n, c, h, 1, w, 1])
+    y = b.op("broadcast_to", [y], shape=[n, c, h, scale, w, scale])
+    return b.op("reshape", [y], shape=[n, c, h * scale, w * scale])
+
+
 def dump_json(graph):
     """One node or value per line: readable diffs, small files."""
     lines = ["{"]

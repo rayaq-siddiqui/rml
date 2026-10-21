@@ -10,11 +10,11 @@ ExportError naming it.
 import numpy as np
 import torch
 
-from common import Builder, ExportError, canonical
+from common import Builder, ExportError, canonical, upsample_nearest
 
 aten = torch.ops.aten
 
-_KEEP = [aten.scaled_dot_product_attention.default]
+_KEEP = [aten.scaled_dot_product_attention.default, aten.upsample_nearest2d.vec]
 
 
 class Value(int):
@@ -73,7 +73,8 @@ def _lower(low, node, args, kwargs):
         aten.neg.default: "neg", aten.abs.default: "abs", aten.exp.default: "exp",
         aten.log.default: "log", aten.sqrt.default: "sqrt", aten.rsqrt.default: "rsqrt",
         aten.tanh.default: "tanh", aten.sigmoid.default: "sigmoid", aten.relu.default: "relu",
-        aten.silu.default: "silu", aten.erf.default: "erf",
+        aten.silu.default: "silu", aten.erf.default: "erf", aten.sin.default: "sin",
+        aten.cos.default: "cos",
     }
     if target in unary:
         return b.op(unary[target], [low.f32(a[0])])
@@ -150,6 +151,14 @@ def _lower(low, node, args, kwargs):
             parts.append(b.op("slice", [a[0]], axes=[dim], starts=[start], ends=[end], steps=[1]))
             start = end
         return tuple(parts)
+    if target == aten.upsample_nearest2d.vec:
+        x, size, scales = a[0], a[1], a[2] if len(a) > 2 else None
+        h, w = b.shape(x)[2:]
+        if size is not None:
+            scales = [size[0] / h, size[1] / w]
+        if scales is None or scales[0] != scales[1] or scales[0] != int(scales[0]):
+            raise ExportError("upsample_nearest2d other than one integer scale")
+        return upsample_nearest(b, x, int(scales[0]))
     if target == aten.full_like.default:
         # Only the shape of the input matters, so this is a broadcast constant.
         value = b.scalar(float(a[1])) if kwargs.get("dtype") in (None, torch.float32) else b.scalar(int(a[1]), a[0])

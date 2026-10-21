@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from weights import CONFIGS, weights
+from weights import CONFIGS, time_frequencies, weights
 
 
 def _linear(w, b):
@@ -201,6 +201,54 @@ class Generative(nn.Module):
         return self.decode(z)
 
 
+def _time_features(t, freqs):
+    angles = t[:, None] * freqs
+    return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
+
+
+def _conv(w, b, stride=1, padding=1):
+    conv = nn.Conv2d(w.shape[1], w.shape[0], w.shape[2], stride=stride, padding=padding)
+    with torch.no_grad():
+        conv.weight.copy_(torch.from_numpy(w))
+        conv.bias.copy_(torch.from_numpy(b))
+    return conv
+
+
+class DiffusionMlp(nn.Module):
+    """Noise (or velocity) predictor eps(x, t): sinusoidal features of t, concatenated with x, into an MLP."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.register_buffer("freqs", torch.from_numpy(time_frequencies(cfg["freqs"])))
+        self.fc1 = _linear(w["fc1.w"], w["fc1.b"])
+        self.fc2 = _linear(w["fc2.w"], w["fc2.b"])
+        self.fc3 = _linear(w["fc3.w"], w["fc3.b"])
+
+    def forward(self, x, t):
+        h = torch.cat([x, _time_features(t, self.freqs)], dim=-1)
+        return self.fc3(F.relu(self.fc2(F.relu(self.fc1(h)))))
+
+
+class UNet(nn.Module):
+    """One-level U-Net: conv, strided conv down, conv, nearest upsample, skip concat, conv, 1x1 out."""
+
+    def __init__(self, cfg, w):
+        super().__init__()
+        self.register_buffer("freqs", torch.from_numpy(time_frequencies(cfg["freqs"])))
+        self.inc = _conv(w["in.w"], w["in.b"])
+        self.down = _conv(w["down.w"], w["down.b"], stride=2)
+        self.mid = _conv(w["mid.w"], w["mid.b"])
+        self.up = _conv(w["up.w"], w["up.b"])
+        self.out = _conv(w["out.w"], w["out.b"], padding=0)
+        self.time = _linear(w["time.w"], w["time.b"])
+
+    def forward(self, x, t):
+        e1 = F.relu(self.inc(x)) + self.time(_time_features(t, self.freqs))[:, :, None, None]
+        m = F.relu(self.mid(F.relu(self.down(e1))))
+        u = F.interpolate(m, scale_factor=2, mode="nearest")
+        return self.out(F.relu(self.up(torch.cat([u, e1], dim=1))))
+
+
 _CLASSES = {
     "mlp": Mlp,
     "cnn": Cnn,
@@ -215,6 +263,8 @@ _CLASSES = {
     "autoencoder": lambda cfg, w: Generative(cfg, w, "autoencoder"),
     "vae": lambda cfg, w: Generative(cfg, w, "vae"),
     "gan_generator": lambda cfg, w: Generative(cfg, w, "gan_generator"),
+    "diffusion_mlp": DiffusionMlp,
+    "unet": UNet,
 }
 
 

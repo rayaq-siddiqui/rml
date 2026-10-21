@@ -17,7 +17,7 @@ from common import Builder, ExportError, canonical
 
 _UNARY = {
     "neg": "neg", "abs": "abs", "exp": "exp", "log": "log", "sqrt": "sqrt", "rsqrt": "rsqrt",
-    "tanh": "tanh", "logistic": "sigmoid", "erf": "erf",
+    "tanh": "tanh", "logistic": "sigmoid", "erf": "erf", "sin": "sin", "cos": "cos",
 }
 _BINARY = {
     "add": "add", "sub": "sub", "mul": "mul", "div": "div", "max": "maximum", "min": "minimum",

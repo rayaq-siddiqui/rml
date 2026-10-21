@@ -9,7 +9,7 @@ weights are [in, out] (y = x W + b) and conv weights [out, in, k, k].
 import numpy as np
 
 MODELS = ["mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt", "rnn", "lstm", "ssm",
-          "autoencoder", "vae", "gan_generator"]
+          "autoencoder", "vae", "gan_generator", "diffusion_mlp", "unet"]
 
 # Models whose input is int32 token ids rather than float features.
 TOKEN_MODELS = {"encoder", "tiny_gpt"}
@@ -55,6 +55,11 @@ CONFIGS = {
     "autoencoder": {"tiny": {"data": 12, "hidden": 8, "latent": 2}, "bench": {"data": 784, "hidden": 512, "latent": 32}},
     "vae": {"tiny": {"data": 12, "hidden": 8, "latent": 2}, "bench": {"data": 784, "hidden": 512, "latent": 32}},
     "gan_generator": {"tiny": {"data": 12, "hidden": 8, "latent": 3}, "bench": {"data": 784, "hidden": 512, "latent": 64}},
+    "diffusion_mlp": {"tiny": {"data": 2, "freqs": 4, "hidden": 8}, "bench": {"data": 64, "freqs": 64, "hidden": 512}},
+    "unet": {
+        "tiny": {"image": 8, "channels": 1, "c1": 2, "c2": 4, "freqs": 4},
+        "bench": {"image": 32, "channels": 3, "c1": 32, "c2": 64, "freqs": 64},
+    },
     "ssm": {
         "tiny": {"seq": 5, "input": 3, "hidden": 4, "out": 2},
         "bench": {"seq": 256, "input": 64, "hidden": 256, "out": 64},
@@ -145,6 +150,19 @@ def weights(model, size):
         w["dec1.w"], w["dec1.b"] = _dense(rng, z, h)
         w["dec2.w"], w["dec2.b"] = _dense(rng, h, h)
         w["dec3.w"], w["dec3.b"] = _dense(rng, h, d)
+    elif model == "diffusion_mlp":
+        d, h = cfg["data"], cfg["hidden"]
+        w["fc1.w"], w["fc1.b"] = _dense(rng, d + cfg["freqs"], h)
+        w["fc2.w"], w["fc2.b"] = _dense(rng, h, h)
+        w["fc3.w"], w["fc3.b"] = _dense(rng, h, d)
+    elif model == "unet":
+        c, c1, c2 = cfg["channels"], cfg["c1"], cfg["c2"]
+        for name, cin, cout, k in [("in", c, c1, 3), ("down", c1, c2, 3), ("mid", c2, c2, 3),
+                                   ("up", c2 + c1, c1, 3), ("out", c1, c, 1)]:
+            bound = 1 / np.sqrt(cin * k * k)
+            w[name + ".w"] = rng.uniform(-bound, bound, (cout, cin, k, k)).astype(np.float32)
+            w[name + ".b"] = rng.uniform(-bound, bound, cout).astype(np.float32)
+        w["time.w"], w["time.b"] = _dense(rng, cfg["freqs"], c1)
     elif model == "ssm":
         h = cfg["hidden"]
         # Decays spread over timescales of 2 to 100 steps.
@@ -152,6 +170,11 @@ def weights(model, size):
         w["w_in"], _ = _dense(rng, cfg["input"], h)
         w["w_out"], w["b_out"] = _dense(rng, h, cfg["out"])
     return w
+
+
+def time_frequencies(n):
+    """The n / 2 frequencies of the sinusoidal timestep features, 1 down to 1e-4."""
+    return np.exp(-np.log(10000.0) * np.arange(n // 2) / (n // 2)).astype(np.float32)
 
 
 def example_inputs(model, size, batch, seed=0):
@@ -174,6 +197,10 @@ def example_inputs(model, size, batch, seed=0):
         shapes = [(batch, cfg["data"]), (batch, cfg["latent"])]
     elif model == "gan_generator":
         shapes = [(batch, cfg["latent"])]
+    elif model in ("diffusion_mlp", "unet"):
+        x_shape = (batch, cfg["data"]) if model == "diffusion_mlp" else (batch, cfg["channels"], cfg["image"], cfg["image"])
+        t = rng.uniform(0, 100, batch).astype(np.float32)
+        return [rng.standard_normal(x_shape).astype(np.float32), t]
     else:
         shapes = [(batch, cfg["seq"], cfg["dim"])]
     return [rng.standard_normal(shape).astype(np.float32) for shape in shapes]
