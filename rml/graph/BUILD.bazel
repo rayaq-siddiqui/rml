@@ -42,6 +42,22 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "kernels",
+    srcs = ["kernels.cc"],
+    hdrs = ["kernels.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//rml/core:thread_pool"],
+)
+
+rml_cc_test(
+    name = "kernels_test",
+    deps = [
+        ":kernels",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
     name = "ops",
     srcs = ["ops.cc"],
     hdrs = ["ops.h"],
@@ -132,5 +148,13 @@ rml_cc_test(
         "//rml/core:status",
         "//rml/core:tensor",
         "//rml/io:safetensors",
+    ],
+)
+
+rml_cc_benchmark(
+    name = "kernels_benchmark",
+    deps = [
+        ":kernels",
+        "//rml/core:thread_pool",
     ],
 )
