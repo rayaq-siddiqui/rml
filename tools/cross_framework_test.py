@@ -41,10 +41,10 @@ sys.path[:0] = [str(ROOT / "tools/rml_export"), str(ROOT / "tools/rml_export/zoo
 
 import numpy as np  # noqa: E402
 
-from common import read_safetensors, write_safetensors  # noqa: E402
+from common import read_safetensors, rml_graph_run_binary, write_safetensors  # noqa: E402
 from weights import CONFIGS, MODELS, TOKEN_MODELS, example_inputs  # noqa: E402
 
-RML_GRAPH_RUN = ROOT / ".bazel/bin/examples/graph_run/rml-graph-run"
+RML_GRAPH_RUN = None  # Resolved by rml_graph_run_binary() at run time: the opt build.
 ATOL = 1e-5
 RTOL = 1e-5
 
@@ -138,6 +138,8 @@ def run_in_rml(builder, xs, workdir, name, threads=None, write=True):
 class CrossFrameworkTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        global RML_GRAPH_RUN  # noqa: PLW0603
+        RML_GRAPH_RUN = rml_graph_run_binary(ROOT)
         if not RML_GRAPH_RUN.exists():
             raise unittest.SkipTest(f"build {RML_GRAPH_RUN} first: bazel build --config=opt //examples/graph_run:rml-graph-run")
         cls.tmp = tempfile.TemporaryDirectory()

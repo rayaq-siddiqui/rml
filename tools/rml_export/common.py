@@ -389,6 +389,35 @@ def upsample_nearest(b, x, scale):
     return b.op("reshape", [y], shape=[n, c, h * scale, w * scale])
 
 
+def rml_graph_run_binary(root):
+    """The --config=opt rml-graph-run, building it if needed.
+
+    .bazel/bin points at whichever configuration built last, which may be a
+    debug or sanitizer build, so the path is asked of Bazel for the opt
+    configuration. RML_GRAPH_RUN overrides it. Without bazel or bazelisk on
+    PATH the .bazel/bin binary is used as is.
+    """
+    import os  # noqa: PLC0415
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    if os.environ.get("RML_GRAPH_RUN"):
+        return pathlib.Path(os.environ["RML_GRAPH_RUN"])
+    target = "//examples/graph_run:rml-graph-run"
+    bazel = shutil.which("bazel") or shutil.which("bazelisk")
+    if bazel is None:
+        return pathlib.Path(root) / ".bazel/bin/examples/graph_run/rml-graph-run"
+    subprocess.run([bazel, "build", "--config=opt", target], cwd=root, check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def ask(*cmd):
+        return subprocess.run([bazel, *cmd], cwd=root, check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True).stdout.strip().splitlines()[-1]
+
+    # cquery paths are relative to the execution root.
+    return pathlib.Path(ask("info", "--config=opt", "execution_root")) / ask(
+        "cquery", "--config=opt", "--output=files", target)
+
+
 def dump_json(graph):
     """One node or value per line: readable diffs, small files."""
     lines = ["{"]

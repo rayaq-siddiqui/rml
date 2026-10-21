@@ -39,7 +39,7 @@ from weights import MODELS, example_inputs  # noqa: E402
 
 FRAMEWORKS = ["torch", "jax", "tf"]
 GRAPH_DIR = ROOT / "models/graphs"
-RML_BIN = ROOT / ".bazel/bin/examples/graph_run/rml-graph-run"
+RML_BIN = None  # Resolved by rml_graph_run_binary() at run time: the opt build.
 MODE_NAMES = {
     "torch": ("torch eager", "torch.compile"),
     "jax": ("JAX op-by-op", "jax.jit"),
@@ -328,6 +328,10 @@ def main():
         run_worker(fw, os.cpu_count(), args, export=True)
     if args.export_only:
         return None
+    if args.rml_bin is None:
+        from common import rml_graph_run_binary  # noqa: PLC0415
+
+        args.rml_bin = rml_graph_run_binary(ROOT)
     if not args.rml_bin.exists():
         raise SystemExit(f"{args.rml_bin} not found: bazel build --config=opt //examples/graph_run:rml-graph-run")
     rows, rml = [], {}
