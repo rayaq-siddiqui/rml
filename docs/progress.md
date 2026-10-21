@@ -142,7 +142,7 @@ is one step, and noise is an input.
 
 - [x] graph: nodes with several outputs
 - [x] graph: `sin`, `cos`, `top_k`
-- [ ] tools: models with several inputs; golden_test discovers its fixtures
+- [x] tools: models with several inputs; golden_test discovers its fixtures
 - [ ] zoo: `vit`, `encoder`, `tiny_gpt`
 - [ ] zoo: `rnn`, `lstm`, `ssm` (JAX `scan`, torch RNN modules unrolled)
 - [ ] zoo: `autoencoder`, `vae`, `gan_generator`

@@ -19,14 +19,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools/rml_export"), str(ROOT / "tools/rml_export/zoo")]
 
 from common import check_close, write_golden  # noqa: E402
-from weights import MODELS, example_input  # noqa: E402
+from weights import MODELS, example_inputs  # noqa: E402
 
 OUT = ROOT / "rml/graph/testdata"
 FRAMEWORKS = ["torch", "jax", "tf"]
 BATCH = 2
 
 
-def export_torch(model, x):
+def export_torch(model, xs):
     import torch  # noqa: PLC0415
 
     import from_torch  # noqa: PLC0415
@@ -34,24 +34,24 @@ def export_torch(model, x):
 
     torch.manual_seed(0)
     module = torch_zoo.build(model, "tiny")
-    args = (torch.from_numpy(x),)
+    args = tuple(torch.from_numpy(x) for x in xs)
     return from_torch.export(module, args, producer="torch"), from_torch.run(module, args)
 
 
-def export_jax(model, x):
+def export_jax(model, xs):
     import from_jax  # noqa: PLC0415
     import jax_zoo  # noqa: PLC0415
 
     fn, params = jax_zoo.build(model, "tiny")
-    return from_jax.export(fn, params, [x], producer="jax"), from_jax.run(fn, params, [x])
+    return from_jax.export(fn, params, xs, producer="jax"), from_jax.run(fn, params, xs)
 
 
-def export_tf(model, x):
+def export_tf(model, xs):
     import from_tf  # noqa: PLC0415
     import tf_zoo  # noqa: PLC0415
 
     module = tf_zoo.build(model, "tiny")
-    return from_tf.export(module, [x], producer="tensorflow"), from_tf.run(module, [x])
+    return from_tf.export(module, xs, producer="tensorflow"), from_tf.run(module, xs)
 
 
 EXPORTERS = {"torch": export_torch, "jax": export_jax, "tf": export_tf}
@@ -60,15 +60,17 @@ EXPORTERS = {"torch": export_torch, "jax": export_jax, "tf": export_tf}
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--frameworks", default=",".join(FRAMEWORKS))
+    parser.add_argument("--models", default=",".join(MODELS))
     args = parser.parse_args()
     for framework in args.frameworks.split(","):
-        for model in MODELS:
-            x = example_input(model, "tiny", BATCH)
-            graph, want = EXPORTERS[framework](model, x)
+        for model in args.models.split(","):
+            xs = example_inputs(model, "tiny", BATCH)
+            graph, want = EXPORTERS[framework](model, xs)
             stem = OUT / f"{framework}_{model}"
             graph.write(stem)
-            check_close(f"{framework}_{model}", graph.evaluate([x])[0], want[0])
-            write_golden(stem, [x], want)
+            for i, (got, w) in enumerate(zip(graph.evaluate(xs), want)):
+                check_close(f"{framework}_{model} output {i}", got, w)
+            write_golden(stem, xs, want)
             print(f"wrote {stem.relative_to(ROOT)}: {len(graph.nodes)} nodes")
 
 

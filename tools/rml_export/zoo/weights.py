@@ -73,14 +73,14 @@ def weights(model, size):
     return w
 
 
-def example_input(model, size, batch, seed=0):
-    """A float32 input batch: [B, features], [B, 1, H, W] or [B, T, D]."""
+def example_inputs(model, size, batch, seed=0):
+    """The model's input arrays for one batch: float32 features, or int32 token ids."""
     cfg = CONFIGS[model][size]
     rng = np.random.default_rng(seed)
     if model == "mlp":
-        shape = (batch, cfg["sizes"][0])
+        shapes = [(batch, cfg["sizes"][0])]
     elif model == "cnn":
-        shape = (batch, cfg["channels"][0], cfg["image"], cfg["image"])
+        shapes = [(batch, cfg["channels"][0], cfg["image"], cfg["image"])]
     else:
-        shape = (batch, cfg["seq"], cfg["dim"])
-    return rng.standard_normal(shape).astype(np.float32)
+        shapes = [(batch, cfg["seq"], cfg["dim"])]
+    return [rng.standard_normal(shape).astype(np.float32) for shape in shapes]

@@ -1,7 +1,9 @@
 // Runs the zoo models exported by tools/make_graph_fixtures.py and compares
 // rml's outputs with the outputs the source framework computed.
 
+#include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -51,17 +53,29 @@ TEST_P(GoldenTest, MatchesTheFramework) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(Torch, GoldenTest,
-                         testing::Values("torch_mlp", "torch_cnn", "torch_transformer_block",
-                                         "torch_layernorm_gelu"));
+// Every <stem>.json in testdata, so a new fixture is tested without editing
+// this file.
+std::vector<std::string> FixtureStems() {
+  std::vector<std::string> stems;
+  for (const auto& entry : std::filesystem::directory_iterator(kDir)) {
+    if (entry.path().extension() == ".json") stems.push_back(entry.path().stem().string());
+  }
+  std::sort(stems.begin(), stems.end());
+  return stems;
+}
 
-INSTANTIATE_TEST_SUITE_P(Jax, GoldenTest,
-                         testing::Values("jax_mlp", "jax_cnn", "jax_transformer_block",
-                                         "jax_layernorm_gelu"));
+INSTANTIATE_TEST_SUITE_P(Fixtures, GoldenTest, testing::ValuesIn(FixtureStems()),
+                         [](const testing::TestParamInfo<std::string>& p) { return p.param; });
 
-INSTANTIATE_TEST_SUITE_P(TensorFlow, GoldenTest,
-                         testing::Values("tf_mlp", "tf_cnn", "tf_transformer_block",
-                                         "tf_layernorm_gelu"));
+TEST(GoldenFixturesTest, CoverEveryFrameworkAndModel) {
+  const std::vector<std::string> stems = FixtureStems();
+  for (const char* framework : {"torch", "jax", "tf"}) {
+    for (const char* model : {"mlp", "cnn", "transformer_block", "layernorm_gelu"}) {
+      const std::string stem = std::string(framework) + "_" + model;
+      EXPECT_NE(std::find(stems.begin(), stems.end(), stem), stems.end()) << stem;
+    }
+  }
+}
 
 }  // namespace
 }  // namespace rml::graph

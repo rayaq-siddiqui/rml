@@ -35,7 +35,7 @@ sys.path[:0] = [str(ROOT / "tools/rml_export"), str(ROOT / "tools/rml_export/zoo
 
 import numpy as np  # noqa: E402
 
-from weights import MODELS, example_input  # noqa: E402
+from weights import MODELS, example_inputs  # noqa: E402
 
 FRAMEWORKS = ["torch", "jax", "tf"]
 GRAPH_DIR = ROOT / "models/graphs"
@@ -91,24 +91,24 @@ def pin_threads(framework, threads):
         tf.config.threading.set_inter_op_parallelism_threads(1)
 
 
-def framework_fns(framework, model, x):
-    """(eager, compiled, sync): callables computing the model on x."""
+def framework_fns(framework, model, xs):
+    """(eager, compiled, sync): callables computing the model on the inputs xs."""
     if framework == "torch":
         import torch  # noqa: PLC0415
 
         import torch_zoo  # noqa: PLC0415
 
         module = torch_zoo.build(model, "bench")
-        xt = torch.from_numpy(x)
+        xt = [torch.from_numpy(x) for x in xs]
         compiled = torch.compile(module)
 
         def eager():
             with torch.no_grad():
-                return module(xt)
+                return module(*xt)
 
         def comp():
             with torch.no_grad():
-                return compiled(xt)
+                return compiled(*xt)
 
         return eager, comp, lambda y: y.numpy()
     if framework == "jax":
@@ -117,25 +117,25 @@ def framework_fns(framework, model, x):
         import jax_zoo  # noqa: PLC0415
 
         fn, params = jax_zoo.build(model, "bench")
-        xj = jax.device_put(x)
+        xj = [jax.device_put(x) for x in xs]
         jitted = jax.jit(fn)
 
         def eager():
             with jax.disable_jit():
-                return fn(params, xj)
+                return fn(params, *xj)
 
-        return eager, lambda: jitted(params, xj), lambda y: np.asarray(y.block_until_ready())
+        return eager, lambda: jitted(params, *xj), lambda y: np.asarray(y.block_until_ready())
     import tensorflow as tf  # noqa: PLC0415
 
     import tf_zoo  # noqa: PLC0415
 
     module = tf_zoo.build(model, "bench")
-    xt = tf.constant(x)
+    xt = [tf.constant(x) for x in xs]
     xla = tf.function(module, jit_compile=True)
-    return (lambda: module(xt)), (lambda: xla(xt)), lambda y: y.numpy()
+    return (lambda: module(*xt)), (lambda: xla(*xt)), lambda y: y.numpy()
 
 
-def export(framework, model, x, stem):
+def export(framework, model, xs, stem):
     from common import write_golden  # noqa: PLC0415
 
     if framework == "torch":
@@ -145,22 +145,22 @@ def export(framework, model, x, stem):
         import torch_zoo  # noqa: PLC0415
 
         module = torch_zoo.build(model, "bench")
-        args = (torch.from_numpy(x),)
+        args = tuple(torch.from_numpy(x) for x in xs)
         graph, want = from_torch.export(module, args), from_torch.run(module, args)
     elif framework == "jax":
         import from_jax  # noqa: PLC0415
         import jax_zoo  # noqa: PLC0415
 
         fn, params = jax_zoo.build(model, "bench")
-        graph, want = from_jax.export(fn, params, [x]), from_jax.run(fn, params, [x])
+        graph, want = from_jax.export(fn, params, xs), from_jax.run(fn, params, xs)
     else:
         import from_tf  # noqa: PLC0415
         import tf_zoo  # noqa: PLC0415
 
         module = tf_zoo.build(model, "bench")
-        graph, want = from_tf.export(module, [x]), from_tf.run(module, [x])
+        graph, want = from_tf.export(module, xs), from_tf.run(module, xs)
     graph.write(stem)
-    write_golden(stem, [x], want)
+    write_golden(stem, xs, want)
     return want[0]
 
 
@@ -170,12 +170,12 @@ def worker(args):
     results = []
     for model in args.models.split(","):
         for batch in [int(b) for b in args.batches.split(",")]:
-            x = example_input(model, "bench", batch, seed=1)
+            xs = example_inputs(model, "bench", batch, seed=1)
             stem = GRAPH_DIR / f"{framework}_{model}_b{batch}"
             if args.export:
-                export(framework, model, x, stem)
+                export(framework, model, xs, stem)
                 continue
-            eager, compiled, sync = framework_fns(framework, model, x)
+            eager, compiled, sync = framework_fns(framework, model, xs)
             want = sync(eager())
             compiled_error = gate(f"{framework} {model} b{batch} compiled", sync(compiled()), want)
             row = {"framework": framework, "model": model, "batch": batch, "threads": threads,
