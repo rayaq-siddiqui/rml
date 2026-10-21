@@ -135,6 +135,11 @@ elementwise kernels with planned buffers, and export-time fusion.
 ## Every neural model from PyTorch, JAX and TensorFlow, fast on CPU
 
 Extends the Python front ends to every neural model on https://rayaq.ca/ml-models.
+The IR is layered in the MLIR style. Frameworks hand over StableHLO through their own
+production exporters, which is what an MLIR pipeline consumes. `tools/` lowers it to
+rml-graph. Inside rml, rml-graph lowers to a kernel-level plan that runs fused, threaded
+kernels. The direct per-framework exporters stay as a second route, and the two are
+checked against each other.
 Each model is defined in all three frameworks (`tools/rml_export/zoo`), exported, checked
 against the framework, and benchmarked on CPU. Inference only. Classical ML and
 KV-cache decoding stay out. Sampling loops stay outside the graph: the exported network
@@ -149,6 +154,8 @@ is one step, and noise is an input.
 - [ ] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
 - [ ] zoo: `gcn`, `two_tower`, `clip`
 - [ ] zoo: `moe` (`top_k` routing)
+- [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
+- [ ] graph: kernel-level IR below rml-graph (fused elementwise loops, buffers planned at load, threaded), with a textual dump of each level
 - [ ] fast CPU: packed SIMD GEMM (AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`
 - [ ] fast CPU: threaded, allocation-light elementwise / norm / softmax kernels
 - [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
