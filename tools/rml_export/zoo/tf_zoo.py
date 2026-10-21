@@ -30,8 +30,8 @@ class Model(tf.Module):
     def w(self, name):
         return self.p[name.replace(".", "_")]
 
-    def __call__(self, x):
-        return getattr(self, "_" + self.model)(x)
+    def __call__(self, *xs):
+        return getattr(self, "_" + self.model)(*xs)
 
     def _mlp(self, x):
         n = len(self.cfg["sizes"]) - 1
@@ -52,10 +52,11 @@ class Model(tf.Module):
         x = tf.reshape(x, [x.shape[0], -1])
         return tf.nn.log_softmax(tf.matmul(x, self.w("fc.w")) + self.w("fc.b"), axis=-1)
 
-    def _transformer_block(self, x):
+    def _transformer_block(self, x, prefix="", causal=True):
         b, t, d = x.shape
         h = self.cfg["heads"]
-        qkv = tf.matmul(_layer_norm(x, self.w("ln1.g"), self.w("ln1.b")), self.w("qkv.w")) + self.w("qkv.b")
+        w = lambda name: self.w(prefix + name)  # noqa: E731
+        qkv = tf.matmul(_layer_norm(x, w("ln1.g"), w("ln1.b")), w("qkv.w")) + w("qkv.b")
         q, k, v = tf.split(qkv, 3, axis=-1)
 
         def heads(y):
@@ -63,16 +64,41 @@ class Model(tf.Module):
 
         q, k, v = heads(q), heads(k), heads(v)
         scores = tf.matmul(q, k, transpose_b=True) / math.sqrt(d // h)
-        causal = tf.constant(np.tril(np.ones((t, t), dtype=bool)))
-        scores = tf.where(causal, scores, tf.fill(scores.shape, float("-inf")))
+        if causal:
+            mask = tf.constant(np.tril(np.ones((t, t), dtype=bool)))
+            scores = tf.where(mask, scores, tf.fill(scores.shape, float("-inf")))
         a = tf.matmul(tf.nn.softmax(scores, axis=-1), v)
         a = tf.reshape(tf.transpose(a, [0, 2, 1, 3]), [b, t, d])
-        x = x + tf.matmul(a, self.w("proj.w")) + self.w("proj.b")
+        x = x + tf.matmul(a, w("proj.w")) + w("proj.b")
         hidden = tf.nn.gelu(
-            tf.matmul(_layer_norm(x, self.w("ln2.g"), self.w("ln2.b")), self.w("fc1.w")) + self.w("fc1.b"),
+            tf.matmul(_layer_norm(x, w("ln2.g"), w("ln2.b")), w("fc1.w")) + w("fc1.b"),
             approximate=True,
         )
-        return x + tf.matmul(hidden, self.w("fc2.w")) + self.w("fc2.b")
+        return x + tf.matmul(hidden, w("fc2.w")) + w("fc2.b")
+
+    def _stack(self, x, causal):
+        for i in range(self.cfg["layers"]):
+            x = self._transformer_block(x, f"blocks.{i}.", causal)
+        return _layer_norm(x, self.w("ln_f.g"), self.w("ln_f.b"))
+
+    def _vit(self, x):
+        b, c, h, wd = x.shape
+        s = self.cfg["patch"]
+        d = self.cfg["dim"]
+        patches = tf.reshape(tf.transpose(tf.reshape(x, [b, c, h // s, s, wd // s, s]), [0, 2, 4, 1, 3, 5]), [b, -1, c * s * s])
+        x = tf.concat([tf.broadcast_to(self.w("cls"), [b, 1, d]), tf.matmul(patches, self.w("patch.w")) + self.w("patch.b")], axis=1)
+        x = self._stack(x + self.w("pos"), causal=False)
+        return tf.matmul(x[:, 0], self.w("head.w")) + self.w("head.b")
+
+    def _tokens(self, tokens, causal):
+        x = tf.gather(self.w("tok"), tokens) + self.w("pos")
+        return tf.matmul(self._stack(x, causal), self.w("head.w")) + self.w("head.b")
+
+    def _encoder(self, tokens):
+        return self._tokens(tokens, causal=False)
+
+    def _tiny_gpt(self, tokens):
+        return self._tokens(tokens, causal=True)
 
     def _layernorm_gelu(self, x):
         y = tf.matmul(_layer_norm(x, self.w("ln.g"), self.w("ln.b")), self.w("fc.w")) + self.w("fc.b")

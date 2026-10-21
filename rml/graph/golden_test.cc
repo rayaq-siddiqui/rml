@@ -70,7 +70,8 @@ INSTANTIATE_TEST_SUITE_P(Fixtures, GoldenTest, testing::ValuesIn(FixtureStems())
 TEST(GoldenFixturesTest, CoverEveryFrameworkAndModel) {
   const std::vector<std::string> stems = FixtureStems();
   for (const char* framework : {"torch", "jax", "tf"}) {
-    for (const char* model : {"mlp", "cnn", "transformer_block", "layernorm_gelu"}) {
+    for (const char* model :
+         {"mlp", "cnn", "transformer_block", "layernorm_gelu", "vit", "encoder", "tiny_gpt"}) {
       const std::string stem = std::string(framework) + "_" + model;
       EXPECT_NE(std::find(stems.begin(), stems.end(), stem), stems.end()) << stem;
     }

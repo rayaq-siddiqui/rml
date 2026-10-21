@@ -57,23 +57,24 @@ class Cnn(nn.Module):
 
 
 class TransformerBlock(nn.Module):
-    """Pre-norm GPT block: causal multi-head attention and a tanh-GELU MLP."""
+    """Pre-norm block: multi-head attention (causal or not) and a tanh-GELU MLP."""
 
-    def __init__(self, cfg, w):
+    def __init__(self, cfg, w, prefix="", causal=True):
         super().__init__()
         self.heads = cfg["heads"]
-        self.ln1 = _layer_norm(w["ln1.g"], w["ln1.b"])
-        self.ln2 = _layer_norm(w["ln2.g"], w["ln2.b"])
-        self.qkv = _linear(w["qkv.w"], w["qkv.b"])
-        self.proj = _linear(w["proj.w"], w["proj.b"])
-        self.fc1 = _linear(w["fc1.w"], w["fc1.b"])
-        self.fc2 = _linear(w["fc2.w"], w["fc2.b"])
+        self.causal = causal
+        self.ln1 = _layer_norm(w[prefix + "ln1.g"], w[prefix + "ln1.b"])
+        self.ln2 = _layer_norm(w[prefix + "ln2.g"], w[prefix + "ln2.b"])
+        self.qkv = _linear(w[prefix + "qkv.w"], w[prefix + "qkv.b"])
+        self.proj = _linear(w[prefix + "proj.w"], w[prefix + "proj.b"])
+        self.fc1 = _linear(w[prefix + "fc1.w"], w[prefix + "fc1.b"])
+        self.fc2 = _linear(w[prefix + "fc2.w"], w[prefix + "fc2.b"])
 
     def forward(self, x):
         b, t, d = x.shape
         q, k, v = self.qkv(self.ln1(x)).split(d, dim=-1)
         heads = lambda y: y.view(b, t, self.heads, d // self.heads).transpose(1, 2)  # noqa: E731
-        a = F.scaled_dot_product_attention(heads(q), heads(k), heads(v), is_causal=True)
+        a = F.scaled_dot_product_attention(heads(q), heads(k), heads(v), is_causal=self.causal)
         x = x + self.proj(a.transpose(1, 2).reshape(b, t, d))
         return x + self.fc2(F.gelu(self.fc1(self.ln2(x)), approximate="tanh"))
 
@@ -88,7 +89,64 @@ class LayerNormGelu(nn.Module):
         return F.gelu(self.fc(self.ln(x)), approximate="tanh")
 
 
-_CLASSES = {"mlp": Mlp, "cnn": Cnn, "transformer_block": TransformerBlock, "layernorm_gelu": LayerNormGelu}
+def _param(a):
+    return nn.Parameter(torch.from_numpy(a.copy()))
+
+
+class _Stack(nn.Module):
+    """Blocks, a final layer norm and a linear head, shared by the three transformers."""
+
+    def __init__(self, cfg, w, causal):
+        super().__init__()
+        self.blocks = nn.ModuleList(
+            TransformerBlock(cfg, w, f"blocks.{i}.", causal) for i in range(cfg["layers"])
+        )
+        self.ln_f = _layer_norm(w["ln_f.g"], w["ln_f.b"])
+        self.head = _linear(w["head.w"], w["head.b"])
+
+    def trunk(self, x):
+        for block in self.blocks:
+            x = block(x)
+        return self.ln_f(x)
+
+
+class Vit(_Stack):
+    def __init__(self, cfg, w):
+        super().__init__(cfg, w, causal=False)
+        self.patch = cfg["patch"]
+        self.embed = _linear(w["patch.w"], w["patch.b"])
+        self.cls = _param(w["cls"])
+        self.pos = _param(w["pos"])
+
+    def forward(self, x):
+        b, c, h, wd = x.shape
+        p = self.patch
+        patches = x.reshape(b, c, h // p, p, wd // p, p).permute(0, 2, 4, 1, 3, 5).reshape(b, -1, c * p * p)
+        x = torch.cat([self.cls.expand(b, -1, -1), self.embed(patches)], dim=1) + self.pos
+        return self.head(self.trunk(x)[:, 0])
+
+
+class TokenTransformer(_Stack):
+    """Token and position embeddings into the stack; encoder (bidirectional) or GPT (causal)."""
+
+    def __init__(self, cfg, w, causal):
+        super().__init__(cfg, w, causal)
+        self.tok = nn.Embedding.from_pretrained(torch.from_numpy(w["tok"]), freeze=True)
+        self.pos = _param(w["pos"])
+
+    def forward(self, tokens):
+        return self.head(self.trunk(self.tok(tokens) + self.pos))
+
+
+_CLASSES = {
+    "mlp": Mlp,
+    "cnn": Cnn,
+    "transformer_block": TransformerBlock,
+    "layernorm_gelu": LayerNormGelu,
+    "vit": Vit,
+    "encoder": lambda cfg, w: TokenTransformer(cfg, w, causal=False),
+    "tiny_gpt": lambda cfg, w: TokenTransformer(cfg, w, causal=True),
+}
 
 
 def build(model, size):

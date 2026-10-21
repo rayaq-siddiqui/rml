@@ -3,7 +3,7 @@
   "version": 1,
   "producer": "tensorflow",
   "values": [
-    {"name": "x", "dtype": "f32", "shape": [2, 5, 8]},
+    {"name": "input0", "dtype": "f32", "shape": [2, 5, 8]},
     {"name": "v1", "dtype": "f32", "shape": []},
     {"name": "Const", "dtype": "f32", "shape": [5, 5]},
     {"name": "v6", "dtype": "f32", "shape": []},

@@ -180,6 +180,27 @@ def _lower(low, op, ins):
             parts.append(b.op("slice", [ins[0]], axes=[axis], starts=[start], ends=[start + s], steps=[1]))
             start += s
         return tuple(parts)
+    if t == "StridedSlice":
+        if _attr(op, "ellipsis_mask", 0) or _attr(op, "new_axis_mask", 0):
+            raise ExportError("StridedSlice with ellipsis or new axes")
+        begin, end, strides = (low.const_value(v, "StridedSlice bounds").reshape(-1) for v in ins[1:4])
+        shape = b.shape(ins[0])
+        bm, em, sm = (_attr(op, m, 0) for m in ("begin_mask", "end_mask", "shrink_axis_mask"))
+        axes, starts, ends, steps = [], [], [], []
+        for i in range(len(begin)):
+            if strides[i] < 1:
+                raise ExportError("StridedSlice with a non-positive stride")
+            start = 0 if bm >> i & 1 else int(begin[i])
+            stop = shape[i] if em >> i & 1 else int(end[i])
+            if sm >> i & 1:
+                start = start % shape[i]
+                stop = start + 1
+            axes.append(i)
+            starts.append(start)
+            ends.append(stop)
+            steps.append(int(strides[i]))
+        y = b.op("slice", [ins[0]], axes=axes, starts=starts, ends=ends, steps=steps)
+        return b.op("reshape", [y], shape=out_shape)
     if t == "ConcatV2":
         axis = int(low.const_value(ins[-1], "ConcatV2 axis"))
         return b.op("concat", list(ins[:-1]), axis=axis % len(b.shape(ins[0])))
@@ -222,13 +243,14 @@ def export(fn, input_examples, producer=None):
     b = Builder(producer or f"tensorflow {tf.__version__}")
     low = _Lowering(b)
     env = {}
-    placeholders = iter(input_examples)
+    placeholders = iter(enumerate(input_examples))
     outputs = {t.name for t in frozen.outputs}
     for op in _topological(frozen.graph.get_operations()):
         if op.type == "NoOp":
             continue
         if op.type == "Placeholder":
-            env[op.outputs[0].name] = b.input(canonical(np.asarray(next(placeholders))), op.name)
+            i, example = next(placeholders)
+            env[op.outputs[0].name] = b.input(canonical(np.asarray(example)), f"input{i}")
             continue
         if op.type == "Const":
             value = tensor_util.MakeNdarray(op.get_attr("value"))

@@ -3,7 +3,7 @@
   "version": 1,
   "producer": "tensorflow",
   "values": [
-    {"name": "x", "dtype": "f32", "shape": [2, 12]},
+    {"name": "input0", "dtype": "f32", "shape": [2, 12]},
     {"name": "MatMul/ReadVariableOp/resource", "dtype": "f32", "shape": [12, 16]},
     {"name": "v2", "dtype": "f32", "shape": [16]},
     {"name": "MatMul_1/ReadVariableOp/resource", "dtype": "f32", "shape": [16, 16]},
