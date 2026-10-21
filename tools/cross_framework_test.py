@@ -11,7 +11,11 @@ inputs (seeds, batch sizes, scaled-up values), this test:
   3. asserts that all six results (3 frameworks, 3 rml runs) agree pairwise
      to |a - b| <= ATOL + RTOL |b|, with equal shapes and no NaNs.
 
-It uses only the standard library's unittest. Build the runner, then run from
+Cases per model: batch 1, 2, 5 and 7, inputs scaled by 4 and 10, all-zero
+inputs, the smallest and largest token ids for token models, and a check that
+rml is bit-for-bit repeatable on one thread and agrees across thread counts.
+UnsupportedOpTest checks that an op rml-graph lacks fails the export by name
+in every framework. It uses only the standard library's unittest. Build the runner, then run from
 the repo root in the export virtualenv:
 
     bazel build --config=opt //examples/graph_run:rml-graph-run
@@ -38,7 +42,7 @@ sys.path[:0] = [str(ROOT / "tools/rml_export"), str(ROOT / "tools/rml_export/zoo
 import numpy as np  # noqa: E402
 
 from common import read_safetensors, write_safetensors  # noqa: E402
-from weights import MODELS, example_inputs  # noqa: E402
+from weights import CONFIGS, MODELS, TOKEN_MODELS, example_inputs  # noqa: E402
 
 RML_GRAPH_RUN = ROOT / ".bazel/bin/examples/graph_run/rml-graph-run"
 ATOL = 1e-5
@@ -50,17 +54,39 @@ CASES = [
     ("b1", "tiny", 1, 11, 1.0),
     ("b2", "tiny", 2, 12, 1.0),
     ("b5", "tiny", 5, 13, 1.0),
+    ("b7", "tiny", 7, 15, 1.0),
     ("x4", "tiny", 3, 14, 4.0),
+    ("x10", "tiny", 2, 16, 10.0),
+    ("zeros", "tiny", 2, 17, 0.0),
+    ("token_min", "tiny", 2, 18, 1.0),
+    ("token_max", "tiny", 2, 19, 1.0),
 ]
 BENCH_CASES = [("bench_b2", "bench", 2, 21, 1.0)]
+# Results a framework itself leaves unspecified, excluded from the comparison
+# with the reason. Everything else in the case, including rml run on that
+# framework's export, must still agree.
+KNOWN_DIVERGENCE = {
+    # All-zero input makes every router probability equal, so all experts tie
+    # in top-k. torch.topk on CPU does not specify which tied index wins (it
+    # returns 2, 4 for five ties); JAX, TensorFlow and rml take the lowest.
+    ("moe", "zeros"): {"PyTorch"},
+}
 # Bench-size models accumulate over thousands of terms, so rounding differences grow.
 BENCH_ATOL = 1e-4
 BENCH_RTOL = 1e-4
 
 
-def inputs_for(model, size, batch, seed, scale):
+def inputs_for(model, size, batch, seed, scale, name=""):
+    """Float inputs scaled by `scale`. The token_min / token_max cases set every token id to 0 / vocab - 1."""
     xs = example_inputs(model, size, batch, seed=seed)
-    return [x * np.float32(scale) if x.dtype == np.float32 else x for x in xs]
+    out = []
+    for x in xs:
+        if x.dtype == np.int32 and name in ("token_min", "token_max"):
+            x = np.full_like(x, 0 if name == "token_min" else CONFIGS[model][size]["vocab"] - 1)
+        elif x.dtype == np.float32 and not (model == "gcn" and x.ndim == 3 and x.shape[1] == x.shape[2]):
+            x = x * np.float32(scale)  # The GCN adjacency stays a valid normalized adjacency.
+        out.append(x)
+    return out
 
 
 def torch_version(model, size, xs):
@@ -93,16 +119,17 @@ def tf_version(model, size, xs):
 FRAMEWORKS = {"PyTorch": torch_version, "JAX": jax_version, "TensorFlow": tf_version}
 
 
-def run_in_rml(builder, xs, workdir, name):
+def run_in_rml(builder, xs, workdir, name, threads=None, write=True):
     stem = workdir / name
-    builder.write(stem)
+    if write:
+        builder.write(stem)
     inputs = workdir / f"{name}.in.safetensors"
-    outputs = workdir / f"{name}.out.safetensors"
+    outputs = workdir / f"{name}.out.{threads}.safetensors"
     write_safetensors(inputs, [(f"input.{i}", x) for i, x in enumerate(xs)])
-    report = subprocess.run(
-        [str(RML_GRAPH_RUN), str(stem), "--inputs", str(inputs), "--outputs", str(outputs)],
-        check=True, stdout=subprocess.PIPE, text=True,
-    ).stdout
+    cmd = [str(RML_GRAPH_RUN), str(stem), "--inputs", str(inputs), "--outputs", str(outputs)]
+    if threads:
+        cmd += ["--threads", str(threads)]
+    report = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout
     json.loads(report)
     out = read_safetensors(outputs)
     return [out[f"output.{i}"] for i in range(len(out))]
@@ -122,14 +149,14 @@ class CrossFrameworkTest(unittest.TestCase):
 
     def check(self, model, case, atol, rtol):
         name, size, batch, seed, scale = case
-        xs = inputs_for(model, size, batch, seed, scale)
+        xs = inputs_for(model, size, batch, seed, scale, name)
         results = {}
         for framework, version in FRAMEWORKS.items():
             builder, want = version(model, size, [x.copy() for x in xs])
             got = run_in_rml(builder, xs, self.workdir, f"{framework}_{model}_{name}")
             results[framework] = want
             results[f"rml <- {framework}"] = got
-        names = list(results)
+        names = [n for n in results if n not in KNOWN_DIVERGENCE.get((model, name), set())]
         for a in names:
             for b in names:
                 if a >= b:
@@ -147,10 +174,65 @@ class CrossFrameworkTest(unittest.TestCase):
                     )
 
 
+    def check_rml_determinism(self, model):
+        """rml repeats itself bit for bit at a fixed thread count, and agrees across thread counts."""
+        xs = inputs_for(model, "tiny", 4, 31, 1.0)
+        builder, _ = torch_version(model, "tiny", [x.copy() for x in xs])
+        name = f"determinism_{model}"
+        one = run_in_rml(builder, xs, self.workdir, name, threads=1)
+        again = run_in_rml(builder, xs, self.workdir, name, threads=1, write=False)
+        four = run_in_rml(builder, xs, self.workdir, name, threads=4, write=False)
+        for i, (a, b, c) in enumerate(zip(one, again, four)):
+            self.assertTrue(np.array_equal(a, b), f"{model} output {i}: two 1-thread runs differ")
+            self.assertTrue(np.allclose(a, c, rtol=RTOL, atol=ATOL), f"{model} output {i}: 1 vs 4 threads")
+
+
+class UnsupportedOpTest(unittest.TestCase):
+    """An op rml-graph cannot express must fail the export and name the op, in every framework."""
+
+    def test_pytorch(self):
+        import torch  # noqa: PLC0415
+
+        import from_torch  # noqa: PLC0415
+        from common import ExportError  # noqa: PLC0415
+
+        class Cumsum(torch.nn.Module):
+            def forward(self, x):
+                return torch.cumsum(x, dim=-1)
+
+        with self.assertRaisesRegex(ExportError, "cumsum"):
+            from_torch.export(Cumsum(), (torch.ones(2, 3),))
+
+    def test_jax(self):
+        import jax.numpy as jnp  # noqa: PLC0415
+
+        import from_jax  # noqa: PLC0415
+        from common import ExportError  # noqa: PLC0415
+
+        with self.assertRaisesRegex(ExportError, "cumsum"):
+            from_jax.export(lambda p, x: jnp.cumsum(x, axis=-1), {}, [np.ones((2, 3), np.float32)])
+
+    def test_tensorflow(self):
+        import tensorflow as tf  # noqa: PLC0415
+
+        import from_tf  # noqa: PLC0415
+        from common import ExportError  # noqa: PLC0415
+
+        with self.assertRaisesRegex(ExportError, "Cumsum"):
+            from_tf.export(lambda x: tf.math.cumsum(x, axis=-1), [np.ones((2, 3), np.float32)])
+
+
 def _add_tests():
     cases = CASES + (BENCH_CASES if os.environ.get("RML_CROSS_BENCH") else [])
     for model in MODELS:
+
+        def determinism(self, model=model):
+            self.check_rml_determinism(model)
+
+        setattr(CrossFrameworkTest, f"test_{model}_rml_determinism", determinism)
         for case in cases:
+            if case[0].startswith("token_") and model not in TOKEN_MODELS | {"clip"}:
+                continue
             bench = case[1] == "bench"
             atol, rtol = (BENCH_ATOL, BENCH_RTOL) if bench else (ATOL, RTOL)
 
