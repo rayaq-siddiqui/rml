@@ -3,12 +3,15 @@
 
 // Runs a loaded rml-graph: compiles every node once (checking its op,
 // attributes and the recorded shapes), then evaluates the nodes in order on
-// each call, releasing each value after its last reader.
+// each call, releasing each value after its last reader. Released buffers go
+// to the executor's BufferPool, so repeated runs reuse warm memory.
 
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "rml/core/buffer_pool.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
@@ -45,6 +48,8 @@ class Executor {
 
   Graph graph_;
   std::vector<Step> steps_;
+  // Intermediates of one run go back here for the next run to reuse.
+  std::shared_ptr<BufferPool> pool_ = std::make_shared<BufferPool>();
 };
 
 }  // namespace rml::graph

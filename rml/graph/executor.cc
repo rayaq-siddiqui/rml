@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "rml/core/buffer_pool.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
@@ -57,6 +58,7 @@ Expected<std::vector<Tensor>> Executor::RunProfiled(std::span<const Tensor> inpu
 
 Expected<std::vector<Tensor>> Executor::RunImpl(std::span<const Tensor> inputs,
                                                 std::vector<double>* node_ms) const {
+  const ScopedBufferPool scope(pool_);
   if (inputs.size() != graph_.inputs.size()) {
     return InvalidArgumentError("graph takes " + std::to_string(graph_.inputs.size()) +
                                 " inputs, got " + std::to_string(inputs.size()));

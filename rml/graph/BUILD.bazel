@@ -98,6 +98,7 @@ rml_cc_library(
         ":graph",
         ":ops",
         ":shape_inference",
+        "//rml/core:buffer_pool",
         "//rml/core:status",
         "//rml/core:tensor",
     ],
