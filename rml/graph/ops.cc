@@ -20,7 +20,9 @@
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
+#include "rml/core/thread_pool.h"
 #include "rml/graph/graph.h"
+#include "rml/graph/kernels.h"
 #include "rml/linalg/matmul.h"
 #include "rml/nn/conv.h"
 
@@ -117,36 +119,73 @@ SingleKernel Wrap(UnaryFn fn) {
   return [fn = std::move(fn)](std::span<const Tensor> in) -> Expected<Tensor> { return fn(in[0]); };
 }
 
-// fn applied to every element; the hook for elementwise ops core lacks.
-Tensor MapF32(const Tensor& x, float (*fn)(float)) {
+// Fast paths (rml/graph/kernels.h) on contiguous f32 data. Strided inputs are
+// copied to contiguous first, which costs less than the generic strided loops.
+Tensor FastUnary(kernels::Unary op, const Tensor& x) {
   const Tensor xc = x.Contiguous();
-  Tensor out = Tensor::Empty(x.shape());
-  const float* src = xc.data<float>();
-  float* dst = out.data<float>();
-  for (std::int64_t i = 0; i < x.numel(); ++i) dst[i] = fn(src[i]);
-  return out;
+  Tensor y = Tensor::Empty(x.shape());
+  kernels::UnaryFast(op, xc.data<float>(), y.data<float>(), y.numel(), ThreadPool::Default());
+  return y;
 }
 
-float Erf(float x) { return std::erf(x); }
-float Sin(float x) { return std::sin(x); }
-float Cos(float x) { return std::cos(x); }
-float GeluErf(float x) { return 0.5f * x * (1.0f + std::erf(x * 0.70710678118654752f)); }
+UnaryFn FastUnaryFn(kernels::Unary op) {
+  return [op](const Tensor& x) { return FastUnary(op, x); };
+}
+
+// Softmax along the last axis.
+Tensor FastSoftmax(const Tensor& x, bool log) {
+  const Tensor xc = x.Contiguous();
+  Tensor y = Tensor::Empty(x.shape());
+  const std::int64_t n = x.rank() == 0 ? 1 : x.dim(-1);
+  const std::int64_t rows = n == 0 ? 0 : x.numel() / n;
+  kernels::SoftmaxFast(xc.data<float>(), y.data<float>(), rows, n, log, ThreadPool::Default());
+  return y;
+}
+
+// How a binary op's operand broadcasts against its [rows, n] output, when it
+// is one of the layouts the fast kernel takes.
+std::optional<kernels::Operand> OperandLayout(const Shape& operand, const Shape& out) {
+  const int rank = out.rank();
+  if (operand.NumElements() == 1) return kernels::Operand::kScalar;
+  if (operand == out) return kernels::Operand::kFull;
+  if (rank == 0 || operand.rank() > rank) return std::nullopt;
+  std::vector<std::int64_t> padded(static_cast<std::size_t>(rank - operand.rank()), 1);
+  for (std::int64_t d : operand.dims()) padded.push_back(d);
+  bool row = padded.back() == out[rank - 1];
+  bool column = padded.back() == 1;
+  for (int i = 0; i + 1 < rank; ++i) {
+    row = row && padded[static_cast<std::size_t>(i)] == 1;
+    column = column && padded[static_cast<std::size_t>(i)] == out[i];
+  }
+  if (row) return kernels::Operand::kRow;
+  if (column) return kernels::Operand::kColumn;
+  return std::nullopt;
+}
+
+const std::map<std::string_view, kernels::Binary>& FastBinaryOps() {
+  static const auto* ops = new std::map<std::string_view, kernels::Binary>{
+      {"add", kernels::Binary::kAdd},     {"sub", kernels::Binary::kSub},
+      {"mul", kernels::Binary::kMul},     {"div", kernels::Binary::kDiv},
+      {"maximum", kernels::Binary::kMax}, {"minimum", kernels::Binary::kMin},
+  };
+  return *ops;
+}
 
 const std::map<std::string_view, UnaryFn>& UnaryOps() {
   static const auto* ops = new std::map<std::string_view, UnaryFn>{
-      {"neg", [](const Tensor& x) { return Neg(x); }},
-      {"abs", [](const Tensor& x) { return Abs(x); }},
-      {"exp", [](const Tensor& x) { return Exp(x); }},
-      {"log", [](const Tensor& x) { return Log(x); }},
-      {"sqrt", [](const Tensor& x) { return Sqrt(x); }},
-      {"rsqrt", [](const Tensor& x) { return Rsqrt(x); }},
-      {"tanh", [](const Tensor& x) { return Tanh(x); }},
-      {"sigmoid", [](const Tensor& x) { return Sigmoid(x); }},
-      {"relu", [](const Tensor& x) { return Relu(x); }},
-      {"silu", [](const Tensor& x) { return Silu(x); }},
-      {"erf", [](const Tensor& x) { return MapF32(x, Erf); }},
-      {"sin", [](const Tensor& x) { return MapF32(x, Sin); }},
-      {"cos", [](const Tensor& x) { return MapF32(x, Cos); }},
+      {"neg", FastUnaryFn(kernels::Unary::kNeg)},
+      {"abs", FastUnaryFn(kernels::Unary::kAbs)},
+      {"exp", FastUnaryFn(kernels::Unary::kExp)},
+      {"log", FastUnaryFn(kernels::Unary::kLog)},
+      {"sqrt", FastUnaryFn(kernels::Unary::kSqrt)},
+      {"rsqrt", FastUnaryFn(kernels::Unary::kRsqrt)},
+      {"tanh", FastUnaryFn(kernels::Unary::kTanh)},
+      {"sigmoid", FastUnaryFn(kernels::Unary::kSigmoid)},
+      {"relu", FastUnaryFn(kernels::Unary::kRelu)},
+      {"silu", FastUnaryFn(kernels::Unary::kSilu)},
+      {"erf", FastUnaryFn(kernels::Unary::kErf)},
+      {"sin", FastUnaryFn(kernels::Unary::kSin)},
+      {"cos", FastUnaryFn(kernels::Unary::kCos)},
   };
   return *ops;
 }
@@ -179,15 +218,28 @@ using Compiler = Expected<CompiledOp> (*)(const Attrs&, const Node&, std::span<c
 
 Expected<CompiledOp> CompileGelu(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::string approximate, attrs.String("approximate"));
-  if (approximate == "tanh")
-    return Make(DType::kF32, in[0].shape, Wrap([](const Tensor& x) { return Gelu(x); }));
-  if (approximate == "none")
-    return Make(DType::kF32, in[0].shape, Wrap([](const Tensor& x) { return MapF32(x, GeluErf); }));
+  if (approximate == "tanh") {
+    return Make(DType::kF32, in[0].shape, Wrap(FastUnaryFn(kernels::Unary::kGeluTanh)));
+  }
+  if (approximate == "none") {
+    return Make(DType::kF32, in[0].shape, Wrap(FastUnaryFn(kernels::Unary::kGeluErf)));
+  }
   return attrs.Error("approximate must be \"tanh\" or \"none\"");
 }
 
 Expected<CompiledOp> CompilePow(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const float exponent, attrs.Float("exponent"));
+  // Exporters lower squares, cubes, square roots and reciprocals to pow.
+  const std::map<float, kernels::Unary> exact = {{2.0f, kernels::Unary::kSquare},
+                                                 {3.0f, kernels::Unary::kCube},
+                                                 {0.5f, kernels::Unary::kSqrt},
+                                                 {-0.5f, kernels::Unary::kRsqrt},
+                                                 {-1.0f, kernels::Unary::kReciprocal}};
+  if (const auto it = exact.find(exponent); it != exact.end()) {
+    return Make(DType::kF32, in[0].shape, Wrap(FastUnaryFn(it->second)));
+  }
+  if (exponent == 1.0f)
+    return Make(DType::kF32, in[0].shape, Wrap([](const Tensor& x) { return x; }));
   return Make(DType::kF32, in[0].shape,
               Wrap([exponent](const Tensor& x) { return Pow(x, exponent); }));
 }
@@ -233,6 +285,28 @@ Expected<CompiledOp> CompileReduce(const Attrs& attrs, const Node&, std::span<co
     if (!reduced) dropped.push_back(in[0].shape[i]);
   }
   Shape out = keep_dims ? MakeShape(kept) : MakeShape(dropped);
+  // Reducing a trailing block of axes is a reduction of contiguous rows.
+  std::vector<int> sorted = axes;
+  std::sort(sorted.begin(), sorted.end());
+  bool trailing = !sorted.empty();
+  std::int64_t width = 1;
+  for (std::size_t i = 0; i < sorted.size(); ++i) {
+    trailing = trailing && sorted[i] == rank - static_cast<int>(sorted.size() - i);
+    width *= in[0].shape[sorted[i]];
+  }
+  if (trailing && width > 0) {
+    constexpr kernels::Reduce kFast = kKind == ReduceKind::kSum    ? kernels::Reduce::kSum
+                                      : kKind == ReduceKind::kMean ? kernels::Reduce::kMean
+                                      : kKind == ReduceKind::kMax  ? kernels::Reduce::kMax
+                                                                   : kernels::Reduce::kMin;
+    return Make(DType::kF32, out, [out, width](std::span<const Tensor> x) -> Expected<Tensor> {
+      const Tensor xc = x[0].Contiguous();
+      Tensor y = Tensor::Empty(out);
+      kernels::ReduceRowsFast(kFast, xc.data<float>(), y.data<float>(), xc.numel() / width, width,
+                              ThreadPool::Default());
+      return y;
+    });
+  }
   return Make(DType::kF32, out, [axes, out](std::span<const Tensor> x) -> Expected<Tensor> {
     // Reducing one axis at a time with keep_dim keeps the other
     // axis numbers valid. Means of means are exact here because
@@ -282,6 +356,10 @@ Expected<CompiledOp> CompileSoftmax(const Attrs& attrs, const Node&,
   RML_ASSIGN_OR_RETURN(const std::int64_t raw_axis, attrs.Int("axis"));
   if (in[0].shape.rank() == 0) return attrs.Error("needs rank >= 1");
   RML_ASSIGN_OR_RETURN(const int axis, Axis(attrs, raw_axis, in[0].shape.rank()));
+  if (axis == in[0].shape.rank() - 1) {
+    return Make(DType::kF32, in[0].shape,
+                Wrap([](const Tensor& x) { return FastSoftmax(x, kLog); }));
+  }
   return Make(DType::kF32, in[0].shape, Wrap([axis](const Tensor& x) {
                 return kLog ? LogSoftmax(x, axis) : Softmax(x, axis);
               }));
@@ -489,24 +567,9 @@ Expected<CompiledOp> CompileLayerNorm(const Attrs& attrs, const Node&,
     const Tensor weight = x.size() == 3 ? x[1].Contiguous() : Tensor();
     const Tensor bias = x.size() == 3 ? x[2].Contiguous() : Tensor();
     Tensor out = Tensor::Empty(xc.shape());
-    const std::int64_t rows = width == 0 ? 0 : xc.numel() / width;
-    for (std::int64_t r = 0; r < rows; ++r) {
-      const float* src = xc.data<float>() + r * width;
-      float* dst = out.data<float>() + r * width;
-      double mean = 0;
-      for (std::int64_t i = 0; i < width; ++i) mean += src[i];
-      mean /= static_cast<double>(width);
-      double var = 0;
-      for (std::int64_t i = 0; i < width; ++i) var += (src[i] - mean) * (src[i] - mean);
-      var /= static_cast<double>(width);
-      const auto inv = static_cast<float>(1.0 / std::sqrt(var + eps));
-      const auto m = static_cast<float>(mean);
-      for (std::int64_t i = 0; i < width; ++i) {
-        float y = (src[i] - m) * inv;
-        if (weight.defined()) y = y * weight.data<float>()[i] + bias.data<float>()[i];
-        dst[i] = y;
-      }
-    }
+    kernels::LayerNormFast(xc.data<float>(), weight.defined() ? weight.data<float>() : nullptr,
+                           bias.defined() ? bias.data<float>() : nullptr, out.data<float>(),
+                           xc.numel() / width, width, eps, ThreadPool::Default());
     return out;
   });
 }
@@ -702,7 +765,7 @@ Expected<CompiledOp> CompileSdpa(const Attrs& attrs, const Node&, std::span<cons
                     }
                   }
                 }
-                return linalg::MatMul(Softmax(scores, -1), t[2]);
+                return linalg::MatMul(FastSoftmax(scores, false), t[2]);
               });
 }
 
@@ -838,6 +901,24 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
     RML_RETURN_IF_ERROR(RequireF32(attrs, inputs));
     RML_ASSIGN_OR_RETURN(Shape shape, Broadcast(attrs, inputs));
     const BinaryFn fn = it->second;
+    const auto fast = FastBinaryOps().find(node.op);
+    const std::optional<kernels::Operand> al = OperandLayout(inputs[0].shape, shape);
+    const std::optional<kernels::Operand> bl = OperandLayout(inputs[1].shape, shape);
+    if (fast != FastBinaryOps().end() && al && bl) {
+      const kernels::Binary op = fast->second;
+      const std::int64_t n = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];
+      const std::int64_t rows = n == 0 ? 0 : shape.NumElements() / n;
+      return Make(DType::kF32, shape,
+                  [op, a_layout = *al, b_layout = *bl, rows, n,
+                   shape](std::span<const Tensor> x) -> Expected<Tensor> {
+                    const Tensor a = x[0].Contiguous();
+                    const Tensor b = x[1].Contiguous();
+                    Tensor y = Tensor::Empty(shape);
+                    kernels::BinaryFast(op, a.data<float>(), a_layout, b.data<float>(), b_layout,
+                                        y.data<float>(), rows, n, ThreadPool::Default());
+                    return y;
+                  });
+    }
     return Make(DType::kF32, std::move(shape),
                 [fn](std::span<const Tensor> x) -> Expected<Tensor> { return fn(x[0], x[1]); });
   }

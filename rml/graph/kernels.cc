@@ -15,7 +15,10 @@
 // (selects instead), and reductions spread over kLanes independent
 // accumulators, which keeps the rounding order fixed and needs no
 // reassociation. The helpers they call are force-inlined into each clone.
-#if defined(__x86_64__) && defined(__ELF__) && !defined(__SANITIZE_ADDRESS__)
+// Sanitized builds use the single baseline function: the ifunc resolvers
+// behind target_clones run before the ASan and TSan runtimes initialize.
+#if defined(__x86_64__) && defined(__ELF__) && !defined(__SANITIZE_ADDRESS__) && \
+    !defined(__SANITIZE_THREAD__)
 #define RML_CLONES __attribute__((target_clones("avx512f", "avx2", "default")))
 #else
 #define RML_CLONES

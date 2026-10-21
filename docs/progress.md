@@ -157,7 +157,8 @@ is one step, and noise is an input.
 - [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
 - [ ] graph: kernel-level IR below rml-graph (fused elementwise loops, buffers planned at load, threaded), with a textual dump of each level
 - [x] fast CPU: packed SIMD GEMM (AVX-512 and AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`: 113 GFLOP/s on one core and 376 on four for 1024³, up from 16.5 and 60
-- [ ] fast CPU: threaded, allocation-light elementwise / norm / softmax kernels
+- [x] fast CPU: threaded, vectorized elementwise / softmax / norm / reduction kernels (`rml/graph/kernels`), used by the executor: PyTorch's batch-8 transformer block went from 23 ms to 6.7 ms on 4 threads
+- [ ] fast CPU: no per-op allocation (buffers planned at load) and fused elementwise chains
 - [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
 - [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten
 
