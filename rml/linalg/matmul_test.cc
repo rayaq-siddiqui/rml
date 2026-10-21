@@ -67,6 +67,31 @@ TEST(MatMulTest, MatrixBroadcastsAgainstBatch) {
   EXPECT_TRUE(AllClose(c.Reshape({6, 5}), MatMulRef(a.Reshape({6, 4}), w), 1e-5f, 1e-6f));
 }
 
+// The batch of a batched x @ W folds into one product only when x's rows are
+// evenly spaced; a permuted x takes the per-batch path. Both must agree.
+TEST(MatMulTest, SharedWeightWithContiguousAndPermutedBatches) {
+  const Tensor x = Seq({2, 3, 5, 4}, 0.01f);
+  const Tensor w = Seq({4, 7}, -0.02f);
+  for (const Tensor& a : {x, x.Permute({1, 0, 2, 3}), x.Transpose(2, 3).Transpose(2, 3)}) {
+    const Tensor c = MatMul(a, w);
+    const Tensor want = MatMulRef(a.Contiguous(), w);
+    ASSERT_EQ(c.shape(), want.shape());
+    EXPECT_TRUE(AllClose(c, want, 1e-5f, 1e-6f));
+  }
+  const Tensor rows_strided = Seq({3, 10, 4}, 0.01f).Slice(1, 0, 10, 2);  // Every other row.
+  EXPECT_TRUE(
+      AllClose(MatMul(rows_strided, w), MatMulRef(rows_strided.Contiguous(), w), 1e-5f, 1e-6f));
+}
+
+// Many small products, as in multi-head attention, run in parallel by batch.
+TEST(MatMulTest, ManySmallBatchesMatchReference) {
+  const Tensor q = Seq({4, 8, 6, 16}, 0.003f);
+  const Tensor k = Seq({4, 8, 16, 6}, -0.002f);
+  EXPECT_TRUE(AllClose(MatMul(q, k), MatMulRef(q, k), 1e-5f, 1e-5f));
+  const Tensor k_shared_heads = Seq({1, 8, 16, 6}, 0.002f);
+  EXPECT_TRUE(AllClose(MatMul(q, k_shared_heads), MatMulRef(q, k_shared_heads), 1e-5f, 1e-5f));
+}
+
 TEST(MatMulTest, LargeMatchesReference) {
   const Tensor a = Seq({65, 300}, 1e-3f);
   const Tensor b = Seq({300, 47}, -1e-3f);

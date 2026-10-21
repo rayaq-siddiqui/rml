@@ -3,12 +3,14 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
 #include "rml/core/shape.h"
 #include "rml/core/strided.h"
 #include "rml/core/tensor.h"
+#include "rml/core/thread_pool.h"
 #include "rml/linalg/gemm.h"
 
 namespace rml::linalg {
@@ -58,18 +60,52 @@ Tensor BatchedMatMul(Tensor a, Tensor b, GemmFn gemm) {
   const float* a_data = a.data<float>();
   const float* b_data = b.data<float>();
   float* out_data = out.data<float>();
+  const std::int64_t batches = batch->NumElements();
 
-  rml::internal::ForEachRow<3>(*batch, strides,
-                          [&](const std::array<std::int64_t, 3>& offsets, std::int64_t count,
-                              const std::array<std::int64_t, 3>& step) {
-                            for (std::int64_t i = 0; i < count; ++i) {
-                              const MatrixView av{a_data + offsets[0] + i * step[0], m, k,
-                                                  as[a.rank() - 2], as[a.rank() - 1]};
-                              const MatrixView bv{b_data + offsets[1] + i * step[1], k, n,
-                                                  bs[b.rank() - 2], bs[b.rank() - 1]};
-                              gemm(av, bv, out_data + offsets[2] + i * step[2], n, 1.0f, 0.0f);
-                            }
-                          });
+  // One shared 2-D B (x @ W with batched x): when A's rows are evenly spaced
+  // across the batch, the batch folds into the rows of one product, so B is
+  // packed once instead of once per batch.
+  if (b.rank() == 2 && batches > 1 && a.rank() > 2) {
+    bool rows_evenly_spaced = as[a.rank() - 2] * m == (a.rank() > 2 ? as[a.rank() - 3] : 0);
+    for (int d = a.rank() - 4; d >= 0 && rows_evenly_spaced; --d) {
+      rows_evenly_spaced = as[d] == as[d + 1] * a.shape()[d + 1];
+    }
+    if (rows_evenly_spaced && *batch == BatchShape(a.shape())) {
+      const MatrixView av{a_data, batches * m, k, as[a.rank() - 2], as[a.rank() - 1]};
+      const MatrixView bv{b_data, k, n, bs[0], bs[1]};
+      gemm(av, bv, out_data, n, 1.0f, 0.0f);
+      if (a_vector) out = out.Squeeze(-2 + (b_vector ? 1 : 0));
+      return out;
+    }
+  }
+
+  std::vector<std::array<std::int64_t, 3>> starts;
+  starts.reserve(static_cast<std::size_t>(batches));
+  rml::internal::ForEachRow<3>(
+      *batch, strides,
+      [&](const std::array<std::int64_t, 3>& offsets, std::int64_t count,
+          const std::array<std::int64_t, 3>& step) {
+        for (std::int64_t i = 0; i < count; ++i) {
+          starts.push_back(
+              {offsets[0] + i * step[0], offsets[1] + i * step[1], offsets[2] + i * step[2]});
+        }
+      });
+  const auto run = [&](std::int64_t i) {
+    const auto& o = starts[static_cast<std::size_t>(i)];
+    const MatrixView av{a_data + o[0], m, k, as[a.rank() - 2], as[a.rank() - 1]};
+    const MatrixView bv{b_data + o[1], k, n, bs[b.rank() - 2], bs[b.rank() - 1]};
+    gemm(av, bv, out_data + o[2], n, 1.0f, 0.0f);
+  };
+  // Many small products (attention heads) are split across threads by batch;
+  // each product then runs on one thread, since a parallel loop nested in a
+  // running chunk executes inline.
+  if (gemm != GemmRef && batches > 1 && m * n * k < (std::int64_t{1} << 22)) {
+    ThreadPool::Default().ParallelFor(0, batches, 1, [&](std::int64_t begin, std::int64_t end) {
+      for (std::int64_t i = begin; i < end; ++i) run(i);
+    });
+  } else {
+    for (std::int64_t i = 0; i < batches; ++i) run(i);
+  }
 
   if (b_vector) out = out.Squeeze(-1);
   if (a_vector) out = out.Squeeze(-2 + (b_vector ? 1 : 0));
