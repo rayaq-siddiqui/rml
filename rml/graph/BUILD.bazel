@@ -121,3 +121,16 @@ rml_cc_benchmark(
         "//rml/core:tensor",
     ],
 )
+
+rml_cc_test(
+    name = "cross_framework_test",
+    data = [":testdata"],
+    deps = [
+        ":executor",
+        ":graph",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/io:safetensors",
+    ],
+)
