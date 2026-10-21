@@ -88,11 +88,29 @@ rml_cc_library(
 )
 
 rml_cc_library(
+    name = "fusion",
+    srcs = ["fusion.cc"],
+    hdrs = ["fusion.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":graph",
+        ":kernels",
+        ":ops",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
     name = "executor",
     srcs = ["executor.cc"],
     hdrs = ["executor.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":fusion",
         ":graph",
         ":ops",
         ":shape_inference",
@@ -157,5 +175,20 @@ rml_cc_benchmark(
     deps = [
         ":kernels",
         "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_test(
+    name = "fusion_test",
+    data = [":testdata"],
+    deps = [
+        ":executor",
+        ":fusion",
+        ":graph",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/io:safetensors",
     ],
 )

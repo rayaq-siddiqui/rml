@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -19,23 +20,37 @@
 
 namespace rml::graph {
 
+struct ExecutorOptions {
+  // Fuse runs of elementwise nodes into single tiled programs (fusion.h).
+  bool fuse = true;
+};
+
 class Executor {
  public:
-  static Expected<Executor> Create(Graph graph);
+  static Expected<Executor> Create(Graph graph, ExecutorOptions options = {});
 
   // `inputs` follow graph().inputs and must match their recorded dtype and
   // shape. Outputs are contiguous.
   Expected<std::vector<Tensor>> Run(std::span<const Tensor> inputs) const;
 
-  // Run, adding each node's wall time in milliseconds to node_ms[i] (sized to
-  // the node count), for profiling.
+  // Run, adding each step's wall time in milliseconds to step_ms[i] (sized
+  // to the step count), for profiling.
   Expected<std::vector<Tensor>> RunProfiled(std::span<const Tensor> inputs,
-                                            std::vector<double>& node_ms) const;
+                                            std::vector<double>& step_ms) const;
+
+  // What each step runs: one node's op, or "fused(...)" for a fused group,
+  // and how many graph nodes it covers.
+  struct StepInfo {
+    std::string label;
+    int nodes = 1;
+  };
+  std::vector<StepInfo> step_info() const;
 
   const Graph& graph() const { return graph_; }
 
  private:
   struct Step {
+    StepInfo info;
     Kernel kernel;
     std::vector<int> inputs;
     std::vector<int> outputs;

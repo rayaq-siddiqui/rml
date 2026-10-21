@@ -140,26 +140,6 @@ Tensor FastSoftmax(const Tensor& x, bool log) {
   return y;
 }
 
-// How a binary op's operand broadcasts against its [rows, n] output, when it
-// is one of the layouts the fast kernel takes.
-std::optional<kernels::Operand> OperandLayout(const Shape& operand, const Shape& out) {
-  const int rank = out.rank();
-  if (operand.NumElements() == 1) return kernels::Operand::kScalar;
-  if (operand == out) return kernels::Operand::kFull;
-  if (rank == 0 || operand.rank() > rank) return std::nullopt;
-  std::vector<std::int64_t> padded(static_cast<std::size_t>(rank - operand.rank()), 1);
-  for (std::int64_t d : operand.dims()) padded.push_back(d);
-  bool row = padded.back() == out[rank - 1];
-  bool column = padded.back() == 1;
-  for (int i = 0; i + 1 < rank; ++i) {
-    row = row && padded[static_cast<std::size_t>(i)] == 1;
-    column = column && padded[static_cast<std::size_t>(i)] == out[i];
-  }
-  if (row) return kernels::Operand::kRow;
-  if (column) return kernels::Operand::kColumn;
-  return std::nullopt;
-}
-
 const std::map<std::string_view, kernels::Binary>& FastBinaryOps() {
   static const auto* ops = new std::map<std::string_view, kernels::Binary>{
       {"add", kernels::Binary::kAdd},     {"sub", kernels::Binary::kSub},
@@ -881,6 +861,24 @@ const std::map<std::string_view, OpSpec>& OtherOps() {
 
 }  // namespace
 
+std::optional<kernels::Operand> FastOperandLayout(const Shape& operand, const Shape& out) {
+  const int rank = out.rank();
+  if (operand.NumElements() == 1) return kernels::Operand::kScalar;
+  if (operand == out) return kernels::Operand::kFull;
+  if (rank == 0 || operand.rank() > rank) return std::nullopt;
+  std::vector<std::int64_t> padded(static_cast<std::size_t>(rank - operand.rank()), 1);
+  for (std::int64_t d : operand.dims()) padded.push_back(d);
+  bool row = padded.back() == out[rank - 1];
+  bool column = padded.back() == 1;
+  for (int i = 0; i + 1 < rank; ++i) {
+    row = row && padded[static_cast<std::size_t>(i)] == 1;
+    column = column && padded[static_cast<std::size_t>(i)] == out[i];
+  }
+  if (row) return kernels::Operand::kRow;
+  if (column) return kernels::Operand::kColumn;
+  return std::nullopt;
+}
+
 bool IsKnownOp(std::string_view op) {
   return UnaryOps().contains(op) || BinaryOps().contains(op) || OtherOps().contains(op);
 }
@@ -922,8 +920,8 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
     RML_ASSIGN_OR_RETURN(Shape shape, Broadcast(attrs, inputs));
     const BinaryFn fn = it->second;
     const auto fast = FastBinaryOps().find(node.op);
-    const std::optional<kernels::Operand> al = OperandLayout(inputs[0].shape, shape);
-    const std::optional<kernels::Operand> bl = OperandLayout(inputs[1].shape, shape);
+    const std::optional<kernels::Operand> al = FastOperandLayout(inputs[0].shape, shape);
+    const std::optional<kernels::Operand> bl = FastOperandLayout(inputs[1].shape, shape);
     if (fast != FastBinaryOps().end() && al && bl) {
       const kernels::Binary op = fast->second;
       const std::int64_t n = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];

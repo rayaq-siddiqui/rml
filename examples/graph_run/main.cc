@@ -36,6 +36,7 @@ STEM names STEM.json and STEM.safetensors, as written by tools/rml_export.
   --warmup N       untimed runs before timing (default 10)
   --threads N      worker threads, counting the caller (default: all cores)
   --profile N      time each op type over N runs (adds "profile" to the JSON)
+  --no-fusion      run every node on its own instead of fusing elementwise runs
 )";
 
 struct Flags {
@@ -47,6 +48,7 @@ struct Flags {
   int warmup = 10;
   int threads = 0;
   int profile = 0;
+  bool fuse = true;
 };
 
 bool ParseInt(std::string_view text, int& out) {
@@ -61,6 +63,10 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
     if (arg == "-h" || arg == "--help") return std::nullopt;
     if (arg == "--check") {
       flags.check = true;
+      continue;
+    }
+    if (arg == "--no-fusion") {
+      flags.fuse = false;
       continue;
     }
     if (arg.starts_with("--")) {
@@ -113,7 +119,8 @@ int main(int argc, char** argv) {
   const auto start = std::chrono::steady_clock::now();
   rml::Expected<rml::graph::Graph> graph = rml::graph::LoadGraph(flags->stem);
   if (!graph) return Fail(graph.status());
-  rml::Expected<rml::graph::Executor> executor = rml::graph::Executor::Create(*std::move(graph));
+  rml::Expected<rml::graph::Executor> executor =
+      rml::graph::Executor::Create(*std::move(graph), {.fuse = flags->fuse});
   if (!executor) return Fail(executor.status());
   const std::chrono::duration<double, std::milli> load = std::chrono::steady_clock::now() - start;
 

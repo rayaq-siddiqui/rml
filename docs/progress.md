@@ -155,10 +155,10 @@ is one step, and noise is an input.
 - [x] zoo: `gcn`, `two_tower`, `clip`
 - [x] zoo: `moe` (`top_k` routing)
 - [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
-- [ ] graph: kernel-level IR below rml-graph (fused elementwise loops, buffers planned at load, threaded), with a textual dump of each level
+- [x] graph: kernel-level IR below rml-graph: fused elementwise programs over row tiles, threaded; `rml-graph-run --profile` lists each step (`--no-fusion` turns it off)
 - [x] fast CPU: packed SIMD GEMM (AVX-512 and AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`: 113 GFLOP/s on one core and 376 on four for 1024³, up from 16.5 and 60
 - [x] fast CPU: threaded, vectorized elementwise / softmax / norm / reduction kernels (`rml/graph/kernels`), used by the executor: PyTorch's batch-8 transformer block went from 23 ms to 6.7 ms on 4 threads
-- [ ] fast CPU: no per-op allocation (buffers planned at load) and fused elementwise chains
+- [x] fast CPU: no per-op allocation (buffers reused through a BufferPool across runs) and fused elementwise chains (`rml/graph/fusion`, the kernel-level layer below rml-graph)
 - [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
 - [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten
 

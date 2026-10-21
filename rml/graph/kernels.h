@@ -50,6 +50,13 @@ float FastErf(float x);
 
 enum class Binary { kAdd, kSub, kMul, kDiv, kMax, kMin };
 
+// Single-threaded loops over one contiguous tile, the building blocks of
+// fused elementwise programs. An operand that is not a vector is one value
+// broadcast over the tile. x and y may alias.
+void UnaryTile(Unary op, const float* x, float* y, std::int64_t n);
+void BinaryTile(Binary op, const float* a, bool a_vector, const float* b, bool b_vector, float* y,
+                std::int64_t n);
+
 // How an operand of a [rows, n] binary op is laid out.
 enum class Operand {
   kFull,    // rows x n values.
@@ -86,15 +93,15 @@ void ReduceRowsFast(Reduce op, const float* x, float* y, std::int64_t rows, std:
 // cols[(c k + i) k + j][oy ow + ox] = x[c][oy stride + i - pad][ox stride + j - pad],
 // or 0 outside the image. x is [channels, h, w]; cols is
 // [channels k k, oh ow].
-void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
-            std::int64_t k, std::int64_t stride, std::int64_t pad, float* cols);
+void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
+            std::int64_t stride, std::int64_t pad, float* cols);
 
 // Max (or average) over k x k windows with the given stride, no padding, of
 // `planes` independent h x w planes; y is planes x oh x ow.
-void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
-               std::int64_t k, std::int64_t stride, bool max, float* y);
-void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
-                std::int64_t k, std::int64_t stride, bool max, float* y, ThreadPool& pool);
+void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w, std::int64_t k,
+               std::int64_t stride, bool max, float* y);
+void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w, std::int64_t k,
+                std::int64_t stride, bool max, float* y, ThreadPool& pool);
 
 }  // namespace rml::graph::kernels
 

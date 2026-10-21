@@ -6,13 +6,16 @@
 // runs it on rml's existing ops.
 
 #include <functional>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
+#include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
+#include "rml/graph/kernels.h"
 
 namespace rml::graph {
 
@@ -29,6 +32,11 @@ struct CompiledOp {
 // Validates `node` against the types of its inputs and returns its output
 // types and kernel. The node must list as many outputs as the op produces.
 Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs);
+
+// How an operand of a broadcasting binary op lies against the op's output
+// viewed as [rows, last axis]: the whole output shape, a row repeated per row,
+// one value per row, or a scalar. Nullopt for any other broadcast.
+std::optional<kernels::Operand> FastOperandLayout(const Shape& operand, const Shape& out);
 
 // Whether `op` names an op in the set.
 bool IsKnownOp(std::string_view op);

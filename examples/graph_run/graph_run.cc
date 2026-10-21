@@ -106,12 +106,12 @@ Expected<std::vector<OpTime>> ProfileOps(const graph::Executor& executor,
     RML_RETURN_IF_ERROR(executor.RunProfiled(inputs, node_ms).status());
   }
   std::map<std::string, OpTime> by_op;
-  const std::vector<graph::Node>& nodes = executor.graph().nodes;
-  for (std::size_t n = 0; n < nodes.size(); ++n) {
-    OpTime& t = by_op[nodes[n].op];
-    t.op = nodes[n].op;
+  const std::vector<graph::Executor::StepInfo> steps = executor.step_info();
+  for (std::size_t n = 0; n < steps.size(); ++n) {
+    OpTime& t = by_op[steps[n].label];
+    t.op = steps[n].label;
     t.ms_per_run += node_ms[n] / std::max(runs, 1);
-    ++t.nodes;
+    t.nodes += steps[n].nodes;
   }
   std::vector<OpTime> out;
   for (auto& [op, t] : by_op) out.push_back(t);

@@ -234,6 +234,12 @@ RML_CLONES void BinaryRows(const float* a, Operand al, const float* b, Operand b
   }
 }
 
+template <Binary kOp>
+RML_CLONES void BinaryTileImpl(const float* a, bool a_vector, const float* b, bool b_vector,
+                               float* y, std::int64_t n) {
+  BinaryRow<kOp>(a, a_vector, b, b_vector, y, n);
+}
+
 using BinaryRowsFn = void (*)(const float*, Operand, const float*, Operand, float*, std::int64_t,
                               std::int64_t, std::int64_t);
 
@@ -428,8 +434,8 @@ RML_CLONES void PoolRow(const float* x, std::int64_t w, std::int64_t k, std::int
 
 }  // namespace
 
-void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
-            std::int64_t k, std::int64_t stride, std::int64_t pad, float* cols) {
+void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
+            std::int64_t stride, std::int64_t pad, float* cols) {
   const std::int64_t oh = (h + 2 * pad - k) / stride + 1;
   const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
   for (std::int64_t c = 0; c < channels; ++c) {
@@ -454,8 +460,8 @@ void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t 
   }
 }
 
-void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
-               std::int64_t k, std::int64_t stride, bool max, float* y) {
+void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w, std::int64_t k,
+               std::int64_t stride, bool max, float* y) {
   const std::int64_t oh = (h - k) / stride + 1;
   const std::int64_t ow = (w - k) / stride + 1;
   for (std::int64_t p = 0; p < planes; ++p) {
@@ -477,14 +483,34 @@ void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t
   }
 }
 
-void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w,
-                std::int64_t k, std::int64_t stride, bool max, float* y, ThreadPool& pool) {
+void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w, std::int64_t k,
+                std::int64_t stride, bool max, float* y, ThreadPool& pool) {
   const std::int64_t oh = (h - k) / stride + 1;
   const std::int64_t ow = (w - k) / stride + 1;
   RowChunked(planes * oh, ow * k * k, pool, [&](std::int64_t r) {
     const std::int64_t p = r / oh;
     PoolRow(x + p * h * w, w, k, stride, r % oh, ow, max, y + r * ow);
   });
+}
+
+void UnaryTile(Unary op, const float* x, float* y, std::int64_t n) { UnaryLoop(op, x, y, n); }
+
+void BinaryTile(Binary op, const float* a, bool a_vector, const float* b, bool b_vector, float* y,
+                std::int64_t n) {
+  switch (op) {
+    case Binary::kAdd:
+      return BinaryTileImpl<Binary::kAdd>(a, a_vector, b, b_vector, y, n);
+    case Binary::kSub:
+      return BinaryTileImpl<Binary::kSub>(a, a_vector, b, b_vector, y, n);
+    case Binary::kMul:
+      return BinaryTileImpl<Binary::kMul>(a, a_vector, b, b_vector, y, n);
+    case Binary::kDiv:
+      return BinaryTileImpl<Binary::kDiv>(a, a_vector, b, b_vector, y, n);
+    case Binary::kMax:
+      return BinaryTileImpl<Binary::kMax>(a, a_vector, b, b_vector, y, n);
+    case Binary::kMin:
+      return BinaryTileImpl<Binary::kMin>(a, a_vector, b, b_vector, y, n);
+  }
 }
 
 float FastExp(float x) { return ExpApprox(x); }
