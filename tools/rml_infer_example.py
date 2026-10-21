@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Define a model in PyTorch, JAX and TensorFlow, lower it to rml, and run it in rml.
+"""One model in PyTorch, JAX and TensorFlow, lowered to rml and run there.
 
-Each framework's model is written the ordinary way for that framework. The
-exporter in tools/rml_export lowers it to an rml-graph (JSON plus safetensors
-weights), and the C++ runner rml-graph-run executes the graph with no Python
-involved. The script prints the framework's answer next to rml's, the largest
-difference, and rml's latency.
+The same small classifier (dense, layer norm, tanh-GELU, dense, softmax) is
+written the ordinary way in each framework, on the same weights. Each version
+is lowered by tools/rml_export to an rml-graph (JSON plus safetensors
+weights), and the C++ runner rml-graph-run executes it with no Python
+involved. The script prints every framework's output and every rml output
+for the same input, the pairwise max differences, and asserts that all six
+agree within TOLERANCE.
 
 Build the runner, then run from the repo root in the export virtualenv:
 
@@ -49,99 +51,129 @@ def run_in_rml(builder, inputs, workdir, name):
     return [outputs[f"output.{i}"] for i in range(len(outputs))], json.loads(report)
 
 
-def pytorch_example(rng):
-    """A small CNN classifier written as a torch.nn.Module."""
+# One model, three frameworks: dense -> layer norm -> tanh-GELU -> dense -> softmax, on
+# shared weights. Every framework and every rml run must agree within TOLERANCE.
+TOLERANCE = 1e-5
+DIM_IN, DIM_HIDDEN, DIM_OUT, BATCH = 16, 32, 4, 3
+
+
+def shared_weights(rng):
+    return {
+        "w1": (rng.standard_normal((DIM_IN, DIM_HIDDEN)) * 0.3).astype(np.float32),
+        "b1": (rng.standard_normal(DIM_HIDDEN) * 0.1).astype(np.float32),
+        "gamma": (1 + 0.1 * rng.standard_normal(DIM_HIDDEN)).astype(np.float32),
+        "beta": (0.1 * rng.standard_normal(DIM_HIDDEN)).astype(np.float32),
+        "w2": (rng.standard_normal((DIM_HIDDEN, DIM_OUT)) * 0.3).astype(np.float32),
+        "b2": (rng.standard_normal(DIM_OUT) * 0.1).astype(np.float32),
+    }
+
+
+def pytorch_model(w, x):
+    """The model as a torch.nn.Module; returns (lowered graph, PyTorch's own output)."""
     import torch  # noqa: PLC0415
     import torch.nn.functional as F  # noqa: PLC0415
     from torch import nn  # noqa: PLC0415
 
     import from_torch  # noqa: PLC0415
 
-    class SmallCnn(nn.Module):
+    class Classifier(nn.Module):
         def __init__(self):
             super().__init__()
-            self.conv1 = nn.Conv2d(1, 8, 3, padding=1)
-            self.conv2 = nn.Conv2d(8, 16, 3, padding=1)
-            self.fc = nn.Linear(16 * 7 * 7, 10)
+            self.fc1 = nn.Linear(DIM_IN, DIM_HIDDEN)
+            self.norm = nn.LayerNorm(DIM_HIDDEN, eps=1e-5)
+            self.fc2 = nn.Linear(DIM_HIDDEN, DIM_OUT)
+            with torch.no_grad():  # nn.Linear stores [out, in]; the shared weights are [in, out].
+                self.fc1.weight.copy_(torch.from_numpy(w["w1"].T.copy()))
+                self.fc1.bias.copy_(torch.from_numpy(w["b1"]))
+                self.norm.weight.copy_(torch.from_numpy(w["gamma"]))
+                self.norm.bias.copy_(torch.from_numpy(w["beta"]))
+                self.fc2.weight.copy_(torch.from_numpy(w["w2"].T.copy()))
+                self.fc2.bias.copy_(torch.from_numpy(w["b2"]))
 
         def forward(self, x):
-            x = F.max_pool2d(F.relu(self.conv1(x)), 2)
-            x = F.max_pool2d(F.relu(self.conv2(x)), 2)
-            return F.softmax(self.fc(torch.flatten(x, 1)), dim=-1)
+            h = F.gelu(self.norm(self.fc1(x)), approximate="tanh")
+            return F.softmax(self.fc2(h), dim=-1)
 
-    torch.manual_seed(0)
-    model = SmallCnn().eval()
-    images = rng.standard_normal((4, 1, 28, 28)).astype(np.float32)
-    args = (torch.from_numpy(images),)
+    model = Classifier().eval()
+    args = (torch.from_numpy(x),)
     with torch.no_grad():
         want = model(*args).numpy()
-    return "PyTorch CNN (class probabilities)", from_torch.export(model, args), [images], want
+    return from_torch.export(model, args), want
 
 
-def jax_example(rng):
-    """A two-layer MLP with layer norm, written as a pure JAX function of (params, x)."""
+def jax_model(w, x):
+    """The model as a pure JAX function of (params, x)."""
     import jax  # noqa: PLC0415
     import jax.numpy as jnp  # noqa: PLC0415
 
     import from_jax  # noqa: PLC0415
 
-    def mlp(params, x):
-        h = x @ params["w1"] + params["b1"]
+    def classifier(p, x):
+        h = x @ p["w1"] + p["b1"]
         mean = h.mean(-1, keepdims=True)
-        h = (h - mean) / jnp.sqrt(((h - mean) ** 2).mean(-1, keepdims=True) + 1e-5)
-        h = jax.nn.gelu(h)
-        return h @ params["w2"] + params["b2"]
+        var = ((h - mean) ** 2).mean(-1, keepdims=True)
+        h = (h - mean) * jax.lax.rsqrt(var + 1e-5) * p["gamma"] + p["beta"]
+        h = jax.nn.gelu(h, approximate=True)
+        return jax.nn.softmax(h @ p["w2"] + p["b2"], axis=-1)
 
-    params = {
-        "w1": jnp.asarray(rng.standard_normal((32, 64)).astype(np.float32) * 0.2),
-        "b1": jnp.zeros(64, jnp.float32),
-        "w2": jnp.asarray(rng.standard_normal((64, 3)).astype(np.float32) * 0.2),
-        "b2": jnp.zeros(3, jnp.float32),
-    }
-    x = rng.standard_normal((4, 32)).astype(np.float32)
-    want = np.asarray(jax.jit(mlp)(params, x))
-    return "JAX MLP + layer norm (regression)", from_jax.export(mlp, params, [x]), [x], want
+    params = {k: jnp.asarray(v) for k, v in w.items()}
+    want = np.asarray(jax.jit(classifier)(params, x))
+    return from_jax.export(classifier, params, [x]), want
 
 
-def tensorflow_example(rng):
-    """A single self-attention layer written as a tf.Module."""
+def tensorflow_model(w, x):
+    """The model as a tf.Module."""
     import tensorflow as tf  # noqa: PLC0415
 
     import from_tf  # noqa: PLC0415
 
-    class SelfAttention(tf.Module):
-        def __init__(self, dim):
+    class Classifier(tf.Module):
+        def __init__(self):
             super().__init__()
-            init = lambda *shape: tf.Variable(rng.standard_normal(shape).astype(np.float32) * 0.3)  # noqa: E731
-            self.wq, self.wk, self.wv, self.wo = init(dim, dim), init(dim, dim), init(dim, dim), init(dim, dim)
+            self.p = {k: tf.Variable(v, name=k) for k, v in w.items()}
 
         def __call__(self, x):
-            q, k, v = x @ self.wq, x @ self.wk, x @ self.wv
-            scores = tf.matmul(q, k, transpose_b=True) / tf.sqrt(float(x.shape[-1]))
-            return tf.matmul(tf.nn.softmax(scores, axis=-1), v) @ self.wo
+            p = self.p
+            h = tf.matmul(x, p["w1"]) + p["b1"]
+            mean, var = tf.nn.moments(h, axes=[-1], keepdims=True)
+            h = (h - mean) * tf.math.rsqrt(var + 1e-5) * p["gamma"] + p["beta"]
+            h = tf.nn.gelu(h, approximate=True)
+            return tf.nn.softmax(tf.matmul(h, p["w2"]) + p["b2"], axis=-1)
 
-    layer = SelfAttention(16)
-    x = rng.standard_normal((2, 6, 16)).astype(np.float32)
-    want = layer(tf.constant(x)).numpy()
-    return "TensorFlow self-attention layer", from_tf.export(layer, [x]), [x], want
+    model = Classifier()
+    want = model(tf.constant(x)).numpy()
+    return from_tf.export(model, [x]), want
 
 
 def main():
     if not RML_GRAPH_RUN.exists():
         raise SystemExit(f"{RML_GRAPH_RUN} is missing: bazel build --config=opt //examples/graph_run:rml-graph-run")
     rng = np.random.default_rng(0)
+    w = shared_weights(rng)
+    x = rng.standard_normal((BATCH, DIM_IN)).astype(np.float32)
+    results = {}
     with tempfile.TemporaryDirectory() as tmp:
         workdir = pathlib.Path(tmp)
-        for i, example in enumerate([pytorch_example, jax_example, tensorflow_example]):
-            title, builder, inputs, want = example(rng)
-            (got,), report = run_in_rml(builder, inputs, workdir, f"model{i}")
-            print(f"== {title}")
-            print(f"   lowered to {len(builder.nodes)} rml-graph ops: {sorted({n['op'] for n in builder.nodes})}")
-            print(f"   framework output[0]: {np.array2string(want.reshape(len(want), -1)[0][:5], precision=4)}")
-            print(f"   rml       output[0]: {np.array2string(got.reshape(len(got), -1)[0][:5], precision=4)}")
-            print(f"   max |rml - framework| = {np.abs(got - want).max():.2e}")
-            print(f"   rml latency: median {report['median_ms'] * 1e3:.1f} us "
-                  f"(p10 {report['p10_ms'] * 1e3:.1f}, p90 {report['p90_ms'] * 1e3:.1f}) on 1 thread\n")
+        for name, build in [("PyTorch", pytorch_model), ("JAX", jax_model), ("TensorFlow", tensorflow_model)]:
+            builder, want = build(w, x)
+            (got,), report = run_in_rml(builder, [x], workdir, name.lower())
+            results[name] = want
+            results[f"rml <- {name}"] = got
+            print(f"== {name}: lowered to {len(builder.nodes)} rml-graph ops; "
+                  f"rml median {report['median_ms'] * 1e3:.1f} us on 1 thread")
+            print(f"   {name:<10} output[0]: {np.array2string(want[0], precision=6)}")
+            print(f"   {'rml':<10} output[0]: {np.array2string(got[0], precision=6)}")
+
+    names = list(results)
+    print(f"\nmax |a - b| over all {BATCH} x {DIM_OUT} outputs:")
+    print(" " * 20 + "".join(f"{n:>20}" for n in names))
+    worst = 0.0
+    for a in names:
+        row = [float(np.abs(results[a] - results[b]).max()) for b in names]
+        worst = max(worst, *row)
+        print(f"{a:<20}" + "".join(f"{d:>20.2e}" for d in row))
+    assert worst <= TOLERANCE, f"outputs disagree by {worst:.2e}, more than {TOLERANCE:.0e}"
+    print(f"\nOK: all {len(names)} results agree within {TOLERANCE:.0e} (worst {worst:.2e})")
 
 
 if __name__ == "__main__":
