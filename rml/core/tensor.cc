@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "rml/core/allocator.h"
+#include "rml/core/buffer_pool.h"
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
 #include "rml/core/shape.h"
@@ -120,7 +121,32 @@ Shape InferShape(std::initializer_list<std::int64_t> dims, std::int64_t numel) {
 
 // --- Storage ---
 
+namespace {
+
+// Owns a pooled block and hands it back to its pool when the storage dies.
+class PooledBlock {
+ public:
+  PooledBlock(std::shared_ptr<BufferPool> pool, void* data, std::size_t bytes)
+      : pool_(std::move(pool)), data_(data), bytes_(bytes) {}
+  ~PooledBlock() { pool_->Release(data_, bytes_); }
+  PooledBlock(const PooledBlock&) = delete;
+  PooledBlock& operator=(const PooledBlock&) = delete;
+
+ private:
+  std::shared_ptr<BufferPool> pool_;
+  void* data_;
+  std::size_t bytes_;
+};
+
+}  // namespace
+
 std::shared_ptr<Storage> Storage::Allocate(std::size_t bytes) {
+  if (std::shared_ptr<BufferPool> pool = CurrentBufferPoolShared()) {
+    void* data = pool->Acquire(bytes);
+    if (data == nullptr) return nullptr;
+    auto block = std::make_shared<PooledBlock>(std::move(pool), data, bytes);
+    return Wrap(data, bytes, std::move(block));
+  }
   auto* data = static_cast<std::byte*>(AlignedAlloc(bytes));
   if (data == nullptr) return nullptr;
   return std::shared_ptr<Storage>(new Storage(data, bytes, /*owns=*/true, nullptr));

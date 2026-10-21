@@ -78,12 +78,30 @@ rml_cc_library(
 )
 
 rml_cc_library(
+    name = "buffer_pool",
+    srcs = ["buffer_pool.cc"],
+    hdrs = ["buffer_pool.h"],
+    visibility = ["//visibility:public"],
+    deps = [":allocator"],
+)
+
+rml_cc_test(
+    name = "buffer_pool_test",
+    deps = [
+        ":buffer_pool",
+        ":shape",
+        ":tensor",
+    ],
+)
+
+rml_cc_library(
     name = "tensor",
     srcs = ["tensor.cc"],
     hdrs = ["tensor.h"],
     visibility = ["//visibility:public"],
     deps = [
         ":allocator",
+        ":buffer_pool",
         ":check",
         ":dtype",
         ":shape",
