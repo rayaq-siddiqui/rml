@@ -154,20 +154,24 @@ is one step, and noise is an input.
 - [x] zoo: `diffusion_mlp`, `unet` (nearest upsampling)
 - [x] zoo: `gcn`, `two_tower`, `clip`
 - [x] zoo: `moe` (`top_k` routing)
-- [ ] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF compiler IR) to rml-graph; fixtures for both routes
+- [x] tools: StableHLO route: `from_stablehlo.py` lowers StableHLO (from torch-mlir, `jax.export`, TF's XLA StableHLO stage) to rml-graph for all 19 models from all three frameworks; `stablehlo_<framework>_<model>` fixtures sit beside the direct ones and all twelve results per model must agree
 - [x] graph: kernel-level IR below rml-graph: fused elementwise programs over row tiles, threaded; `rml-graph-run --profile` lists each step (`--no-fusion` turns it off)
 - [x] fast CPU: packed SIMD GEMM (AVX-512 and AVX2/FMA, runtime dispatch) with an M = 1 path, checked against `GemmRef`: 113 GFLOP/s on one core and 376 on four for 1024³, up from 16.5 and 60
 - [x] fast CPU: threaded, vectorized elementwise / softmax / norm / reduction kernels (`rml/graph/kernels`), used by the executor: PyTorch's batch-8 transformer block went from 23 ms to 6.7 ms on 4 threads
 - [x] fast CPU: no per-op allocation (buffers reused through a BufferPool across runs) and fused elementwise chains (`rml/graph/fusion`, the kernel-level layer below rml-graph)
-- [ ] fast CPU: export-time fusion of decomposed layer norm, softmax and GELU
-- [ ] bench: all models re-run, `docs/bench/frameworks.md` rewritten
+- [x] tools: export passes that drop explicit broadcasts, shrink constants folded from broadcasts, and fuse `sum / N` into `reduce_mean` and the decomposed softmax into `softmax`
+- [ ] fast CPU: export-time fusion of decomposed layer norm and GELU
+- [x] bench: all 19 models re-run (684 cells), `docs/bench/frameworks.md` rewritten: rml leads at batch 1 and roughly ties PyTorch on the big transformer cells, and trails jax.jit by about 2× at batch 8 and 64
+- [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 92 of 171 cells
+- [ ] bench: time the StableHLO route against the direct one
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
-  committed PyTorch, JAX and TensorFlow exports on identical inputs. All six results must
-  agree within 1e-5.
+  committed PyTorch, JAX and TensorFlow exports, direct and through StableHLO, on
+  identical inputs. All twelve results must agree within 1e-5.
 - `tools/cross_framework_test.py` (unittest) runs the three frameworks live and lowers each
-  to rml, then asserts the same six-way agreement. It covers nine input cases per model
+  to rml by both routes, then asserts nine-way agreement (three framework outputs, six rml
+  runs). It covers nine input cases per model
   (several batch sizes, inputs scaled by 4 and 10, all zeros, extreme token ids), rml
   determinism across runs and thread counts, and unsupported-op errors. The total is 180
   tests with `RML_CROSS_BENCH=1`.
