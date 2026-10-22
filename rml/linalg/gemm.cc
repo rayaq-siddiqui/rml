@@ -361,6 +361,7 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
 // 12 + 3 + 1 = 16 ymm registers. Partial column tiles use masked loads and
 // stores, so there is no scalar tail.
 constexpr std::int64_t kSmallM = 8;
+constexpr std::int64_t kPrefetchRows = 8;
 
 void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {
   for (std::int64_t j = 0; j < width; ++j) {
@@ -400,10 +401,17 @@ __attribute__((target("avx512f"))) void SmallTileAvx512(const MatrixView& a, std
   __m512 acc[R][kV];
 #pragma GCC unroll 8
   for (int i = 0; i < R; ++i) {
+#pragma GCC unroll 3
     for (int v = 0; v < kV; ++v) acc[i][v] = _mm512_setzero_ps();
   }
   const float* row = b.data + j0;
   for (std::int64_t p = 0; p < a.cols; ++p, row += b.row_stride) {
+    // Each step of k reads a new row of B, usually in a new page, where the
+    // hardware prefetchers stop; fetch the rows kPrefetchRows ahead by hand.
+    const float* ahead = row + kPrefetchRows * b.row_stride;
+    _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(ahead + 16), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(ahead + 32), _MM_HINT_T0);
     const __m512 b0 = _mm512_maskz_loadu_ps(mask[0], row);
     const __m512 b1 = _mm512_maskz_loadu_ps(mask[1], row + 16);
     const __m512 b2 = _mm512_maskz_loadu_ps(mask[2], row + 32);
@@ -417,8 +425,10 @@ __attribute__((target("avx512f"))) void SmallTileAvx512(const MatrixView& a, std
   }
   const __m512 va = _mm512_set1_ps(alpha);
   const __m512 vb = _mm512_set1_ps(beta);
+#pragma GCC unroll 8
   for (int i = 0; i < R; ++i) {
     float* out = c + (i0 + i) * ldc + j0;
+#pragma GCC unroll 3
     for (int v = 0; v < kV; ++v) {
       __m512 y = _mm512_mul_ps(va, acc[i][v]);
       if (beta != 0.0f) y = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(mask[v], out + 16 * v), y);
@@ -442,10 +452,14 @@ __attribute__((target("avx2,fma"))) void SmallTileAvx2(const MatrixView& a, std:
   __m256 acc[R][kV];
 #pragma GCC unroll 4
   for (int i = 0; i < R; ++i) {
+#pragma GCC unroll 3
     for (int v = 0; v < kV; ++v) acc[i][v] = _mm256_setzero_ps();
   }
   const float* row = b.data + j0;
   for (std::int64_t p = 0; p < a.cols; ++p, row += b.row_stride) {
+    const float* ahead = row + kPrefetchRows * b.row_stride;
+    _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+    _mm_prefetch(reinterpret_cast<const char*>(ahead + 16), _MM_HINT_T0);
     const __m256 b0 = _mm256_maskload_ps(row, mask[0]);
     const __m256 b1 = _mm256_maskload_ps(row + 8, mask[1]);
     const __m256 b2 = _mm256_maskload_ps(row + 16, mask[2]);
@@ -459,8 +473,10 @@ __attribute__((target("avx2,fma"))) void SmallTileAvx2(const MatrixView& a, std:
   }
   const __m256 va = _mm256_set1_ps(alpha);
   const __m256 vb = _mm256_set1_ps(beta);
+#pragma GCC unroll 4
   for (int i = 0; i < R; ++i) {
     float* out = c + (i0 + i) * ldc + j0;
+#pragma GCC unroll 3
     for (int v = 0; v < kV; ++v) {
       __m256 y = _mm256_mul_ps(va, acc[i][v]);
       if (beta != 0.0f) y = _mm256_fmadd_ps(vb, _mm256_maskload_ps(out + 8 * v, mask[v]), y);

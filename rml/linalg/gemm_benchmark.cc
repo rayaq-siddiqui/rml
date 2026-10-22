@@ -75,5 +75,30 @@ BENCHMARK(BM_Gemv)
     ->UseRealTime()
     ->Unit(benchmark::kMicrosecond);
 
+// A few rows times a k x n matrix: a small batch through a linear layer.
+// Args: rows, k, n, threads.
+void BM_GemmFewRows(benchmark::State& state) {
+  const std::int64_t m = state.range(0);
+  const std::int64_t k = state.range(1);
+  const std::int64_t n = state.range(2);
+  ThreadPool pool(static_cast<int>(state.range(3)));
+  std::vector<float> a(static_cast<std::size_t>(m * k), 0.5f);
+  std::vector<float> b(static_cast<std::size_t>(k * n), 0.25f);
+  std::vector<float> c(static_cast<std::size_t>(m * n));
+  for (auto _ : state) {
+    Gemm(RowMajor(a.data(), m, k, k), RowMajor(b.data(), k, n, n), c.data(), n, 1.0f, 0.0f, pool);
+    benchmark::DoNotOptimize(c.data());
+  }
+  state.counters["GFLOP/s"] = benchmark::Counter(
+      2.0 * static_cast<double>(m * k * n) * static_cast<double>(state.iterations()),
+      benchmark::Counter::kIsRate, benchmark::Counter::kIs1000);
+}
+BENCHMARK(BM_GemmFewRows)
+    ->ArgsProduct({{8}, {256}, {1024}, {1, 4}})
+    ->ArgsProduct({{8}, {512}, {784}, {1, 4}})
+    ->ArgsProduct({{4}, {1024}, {1024}, {1, 4}})
+    ->UseRealTime()
+    ->Unit(benchmark::kMicrosecond);
+
 }  // namespace
 }  // namespace rml::linalg

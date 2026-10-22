@@ -49,9 +49,13 @@ benchmarks.
   would cost about as much as the arithmetic. A tile of up to 8 rows by 48 columns of C
   (AVX-512: 24 zmm accumulators, 3 B vectors, 1 broadcast) or 4 by 24 (AVX2: 12 ymm)
   stays in registers. Each step of k loads the tile's slice of one B row once and
-  multiplies it into every row. Partial tiles use masked loads and stores. On the zoo's
-  batch-8 generators and autoencoders this cut the 4-thread time 2.5–3.4x (gan_generator
-  0.76 to 0.22 ms) and the 1-thread time 10–30%.
+  multiplies it into every row. Partial tiles use masked loads and stores. Every loop
+  over the tile is fully unrolled: otherwise GCC keeps the accumulator array in memory
+  and stores all 24 registers on every step of k, which halved the speed. Each step
+  reads a row of B in a new page, where the hardware prefetchers stop, so the rows
+  8 steps ahead are prefetched by hand. 8 x 256 x 1024 runs at 80 GFLOP/s on one
+  core, and 8 x 512 x 784 at 78 (120 on four). On the zoo's batch-8 graphs on one
+  thread, gan_generator went from 0.50 to 0.15 ms and the RNN from 4.1 to 1.9 ms.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
