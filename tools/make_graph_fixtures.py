@@ -3,12 +3,14 @@
 
 For each framework and model this writes <framework>_<model>.json and
 .safetensors (the graph) and .golden.safetensors (an input batch and the
-framework's own outputs). The written graph is run with the
+framework's own outputs). The stablehlo_<framework> routes export the same
+models through StableHLO (tools/rml_export/from_stablehlo.py) instead of the
+framework's own graph. The written graph is run with the
 NumPy reference ops and must match the framework. golden_test.cc then checks
 rml against the same outputs without Python. Run from the repo root in the
 export virtualenv (tools/requirements-export.txt):
 
-    python3 tools/make_graph_fixtures.py [--frameworks torch,jax,tf]
+    python3 tools/make_graph_fixtures.py [--frameworks torch,jax,tf,stablehlo_torch,...]
 """
 
 import argparse
@@ -22,7 +24,9 @@ from common import check_close, write_golden  # noqa: E402
 from weights import MODELS, example_inputs  # noqa: E402
 
 OUT = ROOT / "rml/graph/testdata"
-FRAMEWORKS = ["torch", "jax", "tf"]
+# PyTorch first: torch.export loads triton, which crashes if TensorFlow's or
+# jaxlib's LLVM was loaded before it.
+FRAMEWORKS = ["torch", "stablehlo_torch", "jax", "tf", "stablehlo_jax", "stablehlo_tf"]
 BATCH = 2
 
 
@@ -54,7 +58,44 @@ def export_tf(model, xs):
     return from_tf.export(module, xs, producer="tensorflow"), from_tf.run(module, xs)
 
 
-EXPORTERS = {"torch": export_torch, "jax": export_jax, "tf": export_tf}
+def export_stablehlo_torch(model, xs):
+    import torch  # noqa: PLC0415
+
+    import from_stablehlo  # noqa: PLC0415
+    import from_torch  # noqa: PLC0415
+    import torch_zoo  # noqa: PLC0415
+
+    torch.manual_seed(0)
+    module = torch_zoo.build(model, "tiny")
+    args = tuple(torch.from_numpy(x) for x in xs)
+    text, constants = from_stablehlo.torch_module(module, args)
+    return from_stablehlo.export(text, constants, xs, "torch stablehlo"), from_torch.run(module, args)
+
+
+def export_stablehlo_jax(model, xs):
+    import from_jax  # noqa: PLC0415
+    import from_stablehlo  # noqa: PLC0415
+    import jax_zoo  # noqa: PLC0415
+
+    fn, params = jax_zoo.build(model, "tiny")
+    text, constants = from_stablehlo.jax_module(fn, params, xs)
+    return from_stablehlo.export(text, constants, xs, "jax stablehlo"), from_jax.run(fn, params, xs)
+
+
+def export_stablehlo_tf(model, xs):
+    import from_stablehlo  # noqa: PLC0415
+    import from_tf  # noqa: PLC0415
+    import tf_zoo  # noqa: PLC0415
+
+    module = tf_zoo.build(model, "tiny")
+    text, constants = from_stablehlo.tf_module(module, xs)
+    return from_stablehlo.export(text, constants, xs, "tensorflow stablehlo"), from_tf.run(module, xs)
+
+
+EXPORTERS = {
+    "torch": export_torch, "jax": export_jax, "tf": export_tf, "stablehlo_torch": export_stablehlo_torch,
+    "stablehlo_jax": export_stablehlo_jax, "stablehlo_tf": export_stablehlo_tf,
+}
 
 
 def main():

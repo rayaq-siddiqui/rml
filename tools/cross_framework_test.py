@@ -6,9 +6,11 @@ TensorFlow over one set of seeded weights. For every model, and for several
 inputs (seeds, batch sizes, scaled-up values), this test:
 
   1. runs the model in all three frameworks on the same input,
-  2. lowers each framework's version to an rml-graph and runs it in rml
+  2. lowers each framework's version to an rml-graph twice, directly from the
+     framework's graph and through StableHLO (torch-mlir, jax.export, XLA's
+     StableHLO stage), and runs each graph in rml
      (examples/graph_run:rml-graph-run, no Python in the loop),
-  3. asserts that all six results (3 frameworks, 3 rml runs) agree pairwise
+  3. asserts that all nine results (3 frameworks, 6 rml runs) agree pairwise
      to |a - b| <= ATOL + RTOL |b|, with equal shapes and no NaNs.
 
 Cases per model: batch 1, 2, 5 and 7, inputs scaled by 4 and 10, all-zero
@@ -116,7 +118,37 @@ def tf_version(model, size, xs):
     return from_tf.export(module, xs), from_tf.run(module, xs)
 
 
+def torch_stablehlo(model, size, xs):
+    import torch  # noqa: PLC0415
+
+    import from_stablehlo  # noqa: PLC0415
+    import torch_zoo  # noqa: PLC0415
+
+    module = torch_zoo.build(model, size)
+    text, constants = from_stablehlo.torch_module(module, tuple(torch.from_numpy(x) for x in xs))
+    return from_stablehlo.export(text, constants, xs, "torch stablehlo")
+
+
+def jax_stablehlo(model, size, xs):
+    import from_stablehlo  # noqa: PLC0415
+    import jax_zoo  # noqa: PLC0415
+
+    fn, params = jax_zoo.build(model, size)
+    return from_stablehlo.export(*from_stablehlo.jax_module(fn, params, xs), xs, "jax stablehlo")
+
+
+def tf_stablehlo(model, size, xs):
+    import from_stablehlo  # noqa: PLC0415
+    import tf_zoo  # noqa: PLC0415
+
+    module = tf_zoo.build(model, size)
+    return from_stablehlo.export(*from_stablehlo.tf_module(module, xs), xs, "tensorflow stablehlo")
+
+
+# PyTorch first: torch.export loads triton, which crashes if TensorFlow's or
+# jaxlib's LLVM was loaded before it.
 FRAMEWORKS = {"PyTorch": torch_version, "JAX": jax_version, "TensorFlow": tf_version}
+STABLEHLO = {"PyTorch": torch_stablehlo, "JAX": jax_stablehlo, "TensorFlow": tf_stablehlo}
 
 
 def run_in_rml(builder, xs, workdir, name, threads=None, write=True):
@@ -158,6 +190,9 @@ class CrossFrameworkTest(unittest.TestCase):
             got = run_in_rml(builder, xs, self.workdir, f"{framework}_{model}_{name}")
             results[framework] = want
             results[f"rml <- {framework}"] = got
+            builder = STABLEHLO[framework](model, size, [x.copy() for x in xs])
+            results[f"rml <- {framework} StableHLO"] = run_in_rml(
+                builder, xs, self.workdir, f"{framework}_stablehlo_{model}_{name}")
         names = [n for n in results if n not in KNOWN_DIVERGENCE.get((model, name), set())]
         for a in names:
             for b in names:
@@ -222,6 +257,17 @@ class UnsupportedOpTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ExportError, "Cumsum"):
             from_tf.export(lambda x: tf.math.cumsum(x, axis=-1), [np.ones((2, 3), np.float32)])
+
+    def test_stablehlo(self):
+        import jax.numpy as jnp  # noqa: PLC0415
+
+        import from_stablehlo  # noqa: PLC0415
+        from common import ExportError  # noqa: PLC0415
+
+        xs = [np.ones((2, 3), np.float32)]
+        text, constants = from_stablehlo.jax_module(lambda p, x: jnp.round(x), {}, xs)
+        with self.assertRaisesRegex(ExportError, "stablehlo.round_nearest_even"):
+            from_stablehlo.export(text, constants, xs, "jax stablehlo")
 
 
 def _add_tests():

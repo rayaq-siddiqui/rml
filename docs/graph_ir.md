@@ -5,6 +5,25 @@ Models written in PyTorch, JAX or TensorFlow reach rml as a graph file. The expo
 ops. `rml/graph` (C++, no Python) loads that list and runs it on rml's kernels.
 Inference only: there is no backward pass in the format.
 
+There are two routes from a framework to the format:
+
+- **Direct.** `from_torch.py` walks `torch.export`'s ATen graph, `from_jax.py` the jaxpr,
+  and `from_tf.py` the frozen GraphDef. Each keeps the framework's high-level ops where the
+  IR has them (`scaled_dot_product_attention`, `layer_norm`, `gelu`).
+- **StableHLO.** `from_stablehlo.py` imports the StableHLO module each framework's own
+  compiler path produces: torch-mlir's FX importer, `jax.export`, and
+  `tf.function(jit_compile=True).experimental_get_compiler_ir(...)(stage="stablehlo")`.
+  It parses the module with the MLIR Python bindings in jaxlib. `func.call` and composites
+  are inlined, and `stablehlo.while` is unrolled by constant-folding its counter. A full
+  descending `sort` becomes `top_k`, and a constant-index `gather` along adjacent axes becomes
+  one flattened `gather`.
+
+Both routes end in the same clean-up passes (`passes.py`). The passes fold shapes, sink
+transposes, drop broadcasts that the reader's own broadcasting covers, shrink constants
+folded from broadcasts, and fuse `sum / N` into `reduce_mean` and the max-subtract,
+exp, sum, divide chain into `softmax`. Every fixture exists for both routes
+(`stablehlo_<framework>_<model>`), and the cross-framework tests require them to agree.
+
 A model is two files that share a stem:
 
 - `<stem>.json` holds the graph: values, nodes, inputs, outputs.

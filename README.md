@@ -259,7 +259,10 @@ bazel run --config=opt //examples/rml_chat:rml-chat -- \
 
 `rml/graph` runs models defined in a Python framework. `tools/rml_export/` traces them
 offline into the rml-graph format ([`docs/graph_ir.md`](docs/graph_ir.md)): a JSON op
-list plus mmap'd safetensors weights. After that, rml runs them with no Python.
+list plus mmap'd safetensors weights. After that, rml runs them with no Python. Each
+framework has two routes into the format. One reads the framework's own traced graph
+(torch.export, jaxprs, frozen TensorFlow GraphDefs). The other goes through StableHLO,
+the MLIR dialect all three lower to (torch-mlir, `jax.export`, XLA's StableHLO stage).
 
 ```sh
 python3 -m venv ~/.venvs/rml-export
@@ -305,6 +308,7 @@ docs/           Progress, architecture, models and kernel notes
 | [rules_cc](https://github.com/bazelbuild/rules_cc), [platforms](https://github.com/bazelbuild/platforms) | Bazel rules | Apache-2.0 |
 | Accelerate, Metal | Optional macOS backends | System frameworks |
 | [NumPy](https://numpy.org), [PyTorch](https://pytorch.org), [JAX](https://github.com/jax-ml/jax), [TensorFlow](https://www.tensorflow.org) | Offline model export and framework benchmarks (`tools/` only, never built or linked) | BSD-3-Clause, BSD-3-Clause, Apache-2.0, Apache-2.0 |
+| [torch-mlir](https://github.com/llvm/torch-mlir) | PyTorch to StableHLO for the StableHLO export route (`tools/` only) | Apache-2.0 with LLVM Exceptions, or BSD-style |
 
 All are permissive and compatible with this project's license.
 

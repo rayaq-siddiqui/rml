@@ -36,7 +36,7 @@ def _sub_jaxpr(eqn):
     raise ExportError(f"cannot find the body of jax primitive {eqn.primitive.name}")
 
 
-class _Lowering:
+class Lowering:
     def __init__(self, b):
         self.b = b
 
@@ -293,7 +293,7 @@ def _unroll_scan(low, eqn, ins):
     return carry + stacked
 
 
-def _key_name(path):
+def key_name(path):
     parts = []
     for k in path:
         parts.append(str(getattr(k, "key", getattr(k, "idx", getattr(k, "name", k)))))
@@ -304,9 +304,9 @@ def export(fn, params, inputs, producer=None):
     """Lowers fn(params, *inputs) to a Builder; params become stored constants."""
     closed = jax.make_jaxpr(fn)(params, *inputs)
     b = Builder(producer or f"jax {jax.__version__}")
-    low = _Lowering(b)
+    low = Lowering(b)
     leaves = jax.tree_util.tree_flatten_with_path(params)[0]
-    args = [b.const(np.asarray(leaf), _key_name(path)) for path, leaf in leaves]
+    args = [b.const(np.asarray(leaf), key_name(path)) for path, leaf in leaves]
     args += [b.input(canonical(np.asarray(x)), f"input{i}") for i, x in enumerate(inputs)]
     for v in _run(low, closed.jaxpr, closed.consts, args):
         b.output(v)
