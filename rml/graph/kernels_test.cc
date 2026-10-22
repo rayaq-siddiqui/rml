@@ -135,7 +135,7 @@ std::int64_t Count(Operand layout, std::int64_t rows, std::int64_t n) {
 TEST_P(BinaryKernelTest, MatchesReference) {
   const auto [op, al, bl, threads] = GetParam();
   for (const auto& [rows, n] :
-       {std::pair<std::int64_t, std::int64_t>{37, 129}, {1, 70001}, {3000, 7}}) {
+       {std::pair<std::int64_t, std::int64_t>{37, 129}, {1, 70001}, {3000, 7}, {600, 257}}) {
     std::vector<float> a = Uniform(Count(al, rows, n), -4, 4, 11);
     std::vector<float> b = Uniform(Count(bl, rows, n), 0.5f, 4, 12);  // Positive: safe for div.
     a[0] = NAN;  // NaN must propagate wherever it is used.

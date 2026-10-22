@@ -28,7 +28,9 @@
 namespace rml::graph::kernels {
 namespace {
 
-constexpr std::int64_t kChunk = std::int64_t{1} << 14;  // Elements per parallel task.
+// Elements per parallel task: enough work (some tens of microseconds) to pay
+// for waking the pool's workers.
+constexpr std::int64_t kChunk = std::int64_t{1} << 16;
 constexpr int kLanes = 16;
 
 // exp by range reduction: x = n ln2 + r with |r| <= ln2 / 2, then a degree-6

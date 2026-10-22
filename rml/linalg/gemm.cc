@@ -77,6 +77,13 @@ constexpr std::int64_t kMc = 96;
 constexpr std::int64_t kKc = 256;
 constexpr std::int64_t kNc = 192;
 
+// Waking the pool's workers costs tens of microseconds, so each parallel task
+// gets at least about a million multiply-adds (some tens of microseconds on
+// one core) and smaller products run on the calling thread. Packing threads
+// only for a B panel of at least this many elements.
+constexpr std::int64_t kMinTaskMacs = std::int64_t{1} << 20;
+constexpr std::int64_t kParallelPackElements = std::int64_t{1} << 18;
+
 using Vec4 = float __attribute__((vector_size(16)));
 
 Vec4 Load4(const float* p) {
@@ -248,15 +255,16 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
   std::vector<float> packed_b(static_cast<std::size_t>(std::min(k, kKc) * padded_n));
   for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
     const std::int64_t kc = std::min(kKc, k - p0);
-    pool.ParallelFor(0, col_chunks, 1, [&](std::int64_t begin, std::int64_t end) {
+    // Packing is a copy: thread it only when B's panel is large.
+    const std::int64_t pack_grain = kc * n >= kParallelPackElements ? 1 : col_chunks;
+    pool.ParallelFor(0, col_chunks, pack_grain, [&](std::int64_t begin, std::int64_t end) {
       for (std::int64_t chunk = begin; chunk < end; ++chunk) {
         const std::int64_t j0 = chunk * kNc;
         PackB<kNr>(b, p0, kc, j0, std::min(kNc, n - j0), packed_b.data() + j0 * kc);
       }
     });
-    // About 64K multiply-adds per unit of work keeps small products serial.
     const std::int64_t unit_flops = std::min(kMc, m) * std::min(kNc, n) * kc;
-    const std::int64_t grain = std::max<std::int64_t>(1, (std::int64_t{1} << 16) / unit_flops);
+    const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / unit_flops);
     pool.ParallelFor(0, row_blocks * col_chunks, grain, [&](std::int64_t begin, std::int64_t end) {
       alignas(64) float packed_a[kMc * kKc];
       alignas(64) float acc[kMr * kNr];
@@ -321,7 +329,7 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
   const std::int64_t chunk_size =
       std::clamp<std::int64_t>((n + want - 1) / want, 256, kMaxChunk) & ~std::int64_t{15};
   const std::int64_t chunks = (n + chunk_size - 1) / chunk_size;
-  const std::int64_t grain = std::max<std::int64_t>(1, (std::int64_t{1} << 16) / (k * chunk_size));
+  const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / (k * chunk_size));
   pool.ParallelFor(0, chunks, grain, [&](std::int64_t begin, std::int64_t end) {
     alignas(64) float y[kMaxChunk];
     for (std::int64_t chunk = begin; chunk < end; ++chunk) {

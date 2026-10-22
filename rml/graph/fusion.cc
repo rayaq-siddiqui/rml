@@ -230,7 +230,9 @@ Kernel MakeFusedKernel(const FusedGroup& group) {
     float* yv = y.data<float>();
     const std::int64_t tiles_per_row = (n + kTile - 1) / kTile;
     const std::int64_t steps = static_cast<std::int64_t>(program.size());
-    const std::int64_t grain = std::max<std::int64_t>(1, 32 / std::max<std::int64_t>(steps, 1));
+    // About 64K element-steps per task, enough to pay for waking the pool.
+    const std::int64_t grain = std::max<std::int64_t>(
+        1, (std::int64_t{1} << 16) / (kTile * std::max<std::int64_t>(steps, 1)));
     ThreadPool::Default().ParallelFor(
         0, rows * tiles_per_row, grain, [&](std::int64_t begin, std::int64_t end) {
           std::vector<float> buffers(static_cast<std::size_t>(steps * kTile));

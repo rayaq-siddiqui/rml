@@ -27,6 +27,10 @@
 namespace rml::graph {
 namespace {
 
+// Elements per parallel task for the copies and adds in conv2d: enough work
+// to pay for waking the thread pool.
+constexpr std::int64_t kMinTaskElements = std::int64_t{1} << 16;
+
 using UnaryFn = std::function<Tensor(const Tensor&)>;
 using BinaryFn = Tensor (*)(const Tensor&, const Tensor&);
 
@@ -165,25 +169,29 @@ Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, st
     cols = Tensor::Empty(Shape{n, patch, positions});
     const float* src = x.data<float>();
     float* dst = cols.data<float>();
-    ThreadPool::Default().ParallelFor(0, n, 1, [&](std::int64_t begin, std::int64_t end) {
+    const auto im2col = [&](std::int64_t begin, std::int64_t end) {
       for (std::int64_t i = begin; i < end; ++i) {
         kernels::Im2Col(src + i * c * h * wd, c, h, wd, k, stride, padding,
                         dst + i * patch * positions);
       }
-    });
+    };
+    ThreadPool::Default().ParallelFor(
+        0, n, std::max<std::int64_t>(1, kMinTaskElements / (patch * positions)), im2col);
   }
   Tensor y = linalg::MatMul(w.View({o, patch}), cols.View({n, patch, positions}));
   if (bias != nullptr) {
     const Tensor b = bias->Contiguous();
     const float* bv = b.data<float>();
     float* yv = y.data<float>();
-    ThreadPool::Default().ParallelFor(0, n * o, 1, [&](std::int64_t begin, std::int64_t end) {
+    const auto add_bias = [&](std::int64_t begin, std::int64_t end) {
       for (std::int64_t r = begin; r < end; ++r) {
         const float add = bv[r % o];
         float* row = yv + r * positions;
         for (std::int64_t i = 0; i < positions; ++i) row[i] += add;
       }
-    });
+    };
+    ThreadPool::Default().ParallelFor(
+        0, n * o, std::max<std::int64_t>(1, kMinTaskElements / positions), add_bias);
   }
   return y.View(out_shape);
 }

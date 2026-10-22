@@ -111,7 +111,7 @@ Json GeluChain(const Shape& x, bool expose_intermediate) {
 }
 
 TEST(FusionTest, FusesAWrittenOutGeluAndBroadcastOperandsIntoOneStep) {
-  for (const Shape& x : {Shape{3, 1000}, Shape{2, 4, 7}, Shape{1, 5}}) {
+  for (const Shape& x : {Shape{3, 1000}, Shape{2, 4, 7}, Shape{1, 5}, Shape{64, 3000}}) {
     const Json j = GeluChain(x, false);
     const Executor fused = Build(j, true);
     const Executor plain = Build(j, false);

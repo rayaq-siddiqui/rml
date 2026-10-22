@@ -1,5 +1,6 @@
 #include "rml/linalg/matmul.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -100,7 +101,10 @@ Tensor BatchedMatMul(Tensor a, Tensor b, GemmFn gemm) {
   // each product then runs on one thread, since a parallel loop nested in a
   // running chunk executes inline.
   if (gemm != GemmRef && batches > 1 && m * n * k < (std::int64_t{1} << 22)) {
-    ThreadPool::Default().ParallelFor(0, batches, 1, [&](std::int64_t begin, std::int64_t end) {
+    // At least about a million multiply-adds per task, as in gemm.cc.
+    const std::int64_t grain =
+        std::max<std::int64_t>(1, (std::int64_t{1} << 20) / std::max<std::int64_t>(m * n * k, 1));
+    ThreadPool::Default().ParallelFor(0, batches, grain, [&](std::int64_t begin, std::int64_t end) {
       for (std::int64_t i = begin; i < end; ++i) run(i);
     });
   } else {
