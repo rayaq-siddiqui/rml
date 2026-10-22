@@ -22,14 +22,14 @@
 #include "rml/core/thread_pool.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
+#include "rml/linalg/gemm.h"
 #include "rml/linalg/matmul.h"
 
 namespace rml::graph {
 namespace {
 
-// Elements per parallel task for the copies and adds in conv2d: enough work
-// to pay for waking the thread pool.
-constexpr std::int64_t kMinTaskElements = std::int64_t{1} << 16;
+// Floats in one conv2d task's patch matrix: 1 MB, half of a typical L2.
+constexpr std::int64_t kConvColsFloats = std::int64_t{1} << 18;
 
 using UnaryFn = std::function<Tensor(const Tensor&)>;
 using BinaryFn = Tensor (*)(const Tensor&, const Tensor&);
@@ -164,34 +164,55 @@ Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, st
   const std::int64_t o = w.dim(0), k = w.dim(2);
   const std::int64_t positions = out_shape[2] * out_shape[3];
   const std::int64_t patch = c * k * k;
-  Tensor cols = x;
-  if (k != 1 || stride != 1 || padding != 0) {
-    cols = Tensor::Empty(Shape{n, patch, positions});
-    const float* src = x.data<float>();
-    float* dst = cols.data<float>();
-    const auto im2col = [&](std::int64_t begin, std::int64_t end) {
-      for (std::int64_t i = begin; i < end; ++i) {
-        kernels::Im2Col(src + i * c * h * wd, c, h, wd, k, stride, padding,
-                        dst + i * patch * positions);
-      }
-    };
-    ThreadPool::Default().ParallelFor(
-        0, n, std::max<std::int64_t>(1, kMinTaskElements / (patch * positions)), im2col);
-  }
-  Tensor y = linalg::MatMul(w.View({o, patch}), cols.View({n, patch, positions}));
+  const bool direct = k == 1 && stride == 1 && padding == 0;
+  // Each task builds the patches of one image's run of output positions and
+  // multiplies them at once, so the patch matrix (at most kConvColsFloats,
+  // 1 MB) is still in L2 when the GEMM reads it.
+  const std::int64_t run =
+      direct ? positions : std::clamp<std::int64_t>(kConvColsFloats / patch, 16, positions);
+  const std::int64_t runs = (positions + run - 1) / run;
+  Tensor y = Tensor::Empty(Shape{n, o, positions});
+  const float* src = x.data<float>();
+  const float* wv = w.data<float>();
+  const float* bv = nullptr;
+  Tensor b;
   if (bias != nullptr) {
-    const Tensor b = bias->Contiguous();
-    const float* bv = b.data<float>();
-    float* yv = y.data<float>();
-    const auto add_bias = [&](std::int64_t begin, std::int64_t end) {
-      for (std::int64_t r = begin; r < end; ++r) {
-        const float add = bv[r % o];
-        float* row = yv + r * positions;
-        for (std::int64_t i = 0; i < positions; ++i) row[i] += add;
+    b = bias->Contiguous();
+    bv = b.data<float>();
+  }
+  float* yv = y.data<float>();
+  const auto task = [&](std::int64_t unit, std::vector<float>& cols) {
+    const std::int64_t image = unit / runs;
+    const std::int64_t first = (unit % runs) * run;
+    const std::int64_t count = std::min(run, positions - first);
+    const float* in = src + image * c * h * wd;
+    const float* patches = in + first;
+    std::int64_t ld = positions;
+    if (!direct) {
+      cols.resize(static_cast<std::size_t>(patch * run));
+      kernels::Im2ColPositions(in, c, h, wd, k, stride, padding, first, count, cols.data());
+      patches = cols.data();
+      ld = count;
+    }
+    float* out = yv + image * o * positions + first;
+    if (bv != nullptr) {
+      for (std::int64_t r = 0; r < o; ++r) {
+        std::fill(out + r * positions, out + r * positions + count, bv[r]);
       }
-    };
-    ThreadPool::Default().ParallelFor(
-        0, n * o, std::max<std::int64_t>(1, kMinTaskElements / positions), add_bias);
+    }
+    linalg::Gemm(linalg::RowMajor(wv, o, patch, patch), linalg::RowMajor(patches, patch, count, ld),
+                 out, positions, 1.0f, bv != nullptr ? 1.0f : 0.0f, ThreadPool::Default());
+  };
+  ThreadPool& pool = ThreadPool::Default();
+  if (n * runs >= pool.num_threads()) {
+    // Enough tasks for every thread: each GEMM runs on its own thread.
+    pool.ParallelFor(0, n * runs, 1, [&](std::int64_t begin, std::int64_t end) {
+      std::vector<float> cols;
+      for (std::int64_t unit = begin; unit < end; ++unit) task(unit, cols);
+    });
+  } else {
+    std::vector<float> cols;
+    for (std::int64_t unit = 0; unit < n * runs; ++unit) task(unit, cols);
   }
   return y.View(out_shape);
 }

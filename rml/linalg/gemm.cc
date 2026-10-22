@@ -360,7 +360,7 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
 // broadcast = 28 of the 32 zmm registers. AVX2: R <= 4, V = 3 (24 columns):
 // 12 + 3 + 1 = 16 ymm registers. Partial column tiles use masked loads and
 // stores, so there is no scalar tail.
-constexpr std::int64_t kSmallM = 8;
+constexpr std::int64_t kSmallM = 32;
 constexpr std::int64_t kPrefetchRows = 8;
 
 void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {

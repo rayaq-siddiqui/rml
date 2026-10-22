@@ -71,6 +71,7 @@ rml_cc_library(
         "//rml/core:status",
         "//rml/core:tensor",
         "//rml/core:thread_pool",
+        "//rml/linalg:gemm",
         "//rml/linalg:matmul",
     ],
 )

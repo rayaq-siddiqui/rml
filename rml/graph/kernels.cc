@@ -440,22 +440,34 @@ void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t 
             std::int64_t stride, std::int64_t pad, float* cols) {
   const std::int64_t oh = (h + 2 * pad - k) / stride + 1;
   const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
+  Im2ColPositions(x, channels, h, w, k, stride, pad, 0, oh * ow, cols);
+}
+
+void Im2ColPositions(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
+                     std::int64_t k, std::int64_t stride, std::int64_t pad, std::int64_t first,
+                     std::int64_t count, float* cols) {
+  const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
   for (std::int64_t c = 0; c < channels; ++c) {
     for (std::int64_t i = 0; i < k; ++i) {
       for (std::int64_t j = 0; j < k; ++j) {
-        float* row = cols + ((c * k + i) * k + j) * oh * ow;
-        for (std::int64_t oy = 0; oy < oh; ++oy) {
+        float* row = cols + ((c * k + i) * k + j) * count;
+        // Output row by output row: each is a strided read of one input row.
+        for (std::int64_t q = first; q < first + count;) {
+          const std::int64_t oy = q / ow;
+          const std::int64_t ox0 = q % ow;
+          const std::int64_t ox1 = std::min(ow, ox0 + (first + count - q));
+          float* out = row + (q - first);
           const std::int64_t iy = oy * stride + i - pad;
-          float* out = row + oy * ow;
           if (iy < 0 || iy >= h) {
-            std::fill(out, out + ow, 0.0f);
-            continue;
+            std::fill(out, out + (ox1 - ox0), 0.0f);
+          } else {
+            const float* in = x + (c * h + iy) * w;
+            for (std::int64_t ox = ox0; ox < ox1; ++ox) {
+              const std::int64_t ix = ox * stride + j - pad;
+              out[ox - ox0] = ix >= 0 && ix < w ? in[ix] : 0.0f;
+            }
           }
-          const float* in = x + (c * h + iy) * w;
-          for (std::int64_t ox = 0; ox < ow; ++ox) {
-            const std::int64_t ix = ox * stride + j - pad;
-            out[ox] = ix >= 0 && ix < w ? in[ix] : 0.0f;
-          }
+          q += ox1 - ox0;
         }
       }
     }

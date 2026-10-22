@@ -97,6 +97,7 @@ BENCHMARK(BM_GemmFewRows)
     ->ArgsProduct({{8}, {256}, {1024}, {1, 4}})
     ->ArgsProduct({{8}, {512}, {784}, {1, 4}})
     ->ArgsProduct({{4}, {1024}, {1024}, {1, 4}})
+    ->ArgsProduct({{16, 32, 64}, {864}, {303}, {1}})
     ->UseRealTime()
     ->Unit(benchmark::kMicrosecond);
 

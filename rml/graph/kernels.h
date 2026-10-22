@@ -95,6 +95,11 @@ void ReduceRowsFast(Reduce op, const float* x, float* y, std::int64_t rows, std:
 // [channels k k, oh ow].
 void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
             std::int64_t stride, std::int64_t pad, float* cols);
+// The same for the output positions [first, first + count) only (positions
+// are oy ow + ox): cols is [channels k k, count].
+void Im2ColPositions(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
+                     std::int64_t k, std::int64_t stride, std::int64_t pad, std::int64_t first,
+                     std::int64_t count, float* cols);
 
 // Max (or average) over k x k windows with the given stride, no padding, of
 // `planes` independent h x w planes; y is planes x oh x ow.

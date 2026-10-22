@@ -241,6 +241,30 @@ TEST(Im2ColTest, MatchesItsDefinition) {
   }
 }
 
+TEST(Im2ColTest, PositionRangesAreSlicesOfTheWhole) {
+  const std::int64_t c = 2, h = 9, w = 7, k = 3, stride = 2, pad = 1;
+  const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (w + 2 * pad - k) / stride + 1;
+  const std::int64_t positions = oh * ow, patch = c * k * k;
+  const std::vector<float> x = Uniform(c * h * w, -1, 1, 33);
+  std::vector<float> whole(static_cast<std::size_t>(patch * positions));
+  Im2Col(x.data(), c, h, w, k, stride, pad, whole.data());
+  for (const auto& [first, count] : {std::pair<std::int64_t, std::int64_t>{0, positions},
+                                     {0, 1},
+                                     {3, 5},
+                                     {ow - 1, ow + 2},
+                                     {positions - 2, 2}}) {
+    std::vector<float> part(static_cast<std::size_t>(patch * count), NAN);
+    Im2ColPositions(x.data(), c, h, w, k, stride, pad, first, count, part.data());
+    for (std::int64_t r = 0; r < patch; ++r) {
+      for (std::int64_t q = 0; q < count; ++q) {
+        ASSERT_EQ(part[static_cast<std::size_t>(r * count + q)],
+                  whole[static_cast<std::size_t>(r * positions + first + q)])
+            << "first " << first << " count " << count;
+      }
+    }
+  }
+}
+
 TEST(Pool2dTest, MaxAndAverageMatchReference) {
   for (const auto& [k, stride] :
        {std::pair<std::int64_t, std::int64_t>{2, 2}, {3, 1}, {3, 2}, {1, 1}}) {

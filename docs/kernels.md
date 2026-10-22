@@ -45,8 +45,10 @@ benchmarks.
 - A single-row A (matrix x vector, the decode step) skips packing. Each row of B is
   added, scaled, into a chunk of C (a vectorized axpy per kernel's instruction set), so
   B streams once in order. Chunks are split across threads.
-- A with at most 8 rows (a small batch through a linear layer) also skips packing, which
-  would cost about as much as the arithmetic. A tile of up to 8 rows by 48 columns of C
+- A with at most 32 rows (a small batch through a linear layer, or a convolution's output
+  channels) also skips packing, which would cost about as much as the arithmetic.
+  Row tiles that share a column panel of B run back to back, so the panel is read from
+  memory once. A tile of up to 8 rows by 48 columns of C
   (AVX-512: 24 zmm accumulators, 3 B vectors, 1 broadcast) or 4 by 24 (AVX2: 12 ymm)
   stays in registers. Each step of k loads the tile's slice of one B row once and
   multiplies it into every row. Partial tiles use masked loads and stores. Every loop
@@ -55,7 +57,10 @@ benchmarks.
   reads a row of B in a new page, where the hardware prefetchers stop, so the rows
   8 steps ahead are prefetched by hand. 8 x 256 x 1024 runs at 80 GFLOP/s on one
   core, and 8 x 512 x 784 at 78 (120 on four). On the zoo's batch-8 graphs on one
-  thread, gan_generator went from 0.50 to 0.15 ms and the RNN from 4.1 to 1.9 ms.
+  thread, gan_generator went from 0.50 to 0.15 ms and the RNN from 4.1 to 1.9 ms. At
+  16 and 32 rows (a conv's 32 output channels against 864 x 303 patches) the streaming
+  path runs at 88–89 GFLOP/s on one core, against 41–60 packed. At 64 rows packing wins
+  again (72 against 67).
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
@@ -72,8 +77,8 @@ benchmarks.
 - a padded `ldc`, whose padding must be left untouched;
 - 1–8 threads;
 - single-row products through the matrix-vector path, with and without a transposed B;
-- 2–8-row products through the streaming path, with full and partial column tiles and a
-  transposed A.
+- 2–32-row products through the streaming path, with full and partial column tiles and
+  a transposed A.
 
 The tolerance is an absolute `4e-6 * (k + 1)` for inputs in [-1, 1], because f32
 accumulation error grows with k. The suite also runs under ASan, UBSan and TSan. The
