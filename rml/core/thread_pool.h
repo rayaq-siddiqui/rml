@@ -13,6 +13,12 @@
 // A ParallelFor issued from inside a running chunk runs serially on the
 // calling thread instead of deadlocking. Concurrent ParallelFor calls from
 // different threads are serialized.
+//
+// Workers spin for a short while after each loop before they sleep, and the
+// caller spins while it waits for them, so a graph of many small parallel
+// loops pays a few cache-line transfers per loop rather than a futex wake and
+// wait for every worker. RML_THREAD_SPIN_US sets how long workers spin
+// (default 50; 0 for machines shared with other busy processes).
 
 #include <atomic>
 #include <condition_variable>
@@ -77,13 +83,13 @@ class ThreadPool {
 
   std::vector<std::thread> workers_;
   std::mutex call_mutex_;  // Serializes concurrent Run calls.
-  std::mutex mutex_;
+  std::mutex sleep_mutex_;
   std::condition_variable start_cv_;
-  std::condition_variable done_cv_;
-  const Job* job_ = nullptr;
-  std::uint64_t generation_ = 0;
-  int pending_workers_ = 0;
-  bool stop_ = false;
+  std::atomic<const Job*> job_{nullptr};
+  std::atomic<std::uint64_t> generation_{0};  // Bumped once per job; workers wait for a change.
+  std::atomic<int> pending_workers_{0};       // Workers that have not yet left the current job.
+  std::atomic<int> sleeping_workers_{0};
+  std::atomic<bool> stop_{false};
   std::atomic<std::int64_t> next_chunk_{0};
 };
 
