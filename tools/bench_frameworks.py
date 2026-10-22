@@ -39,6 +39,9 @@ from weights import MODELS, example_inputs  # noqa: E402
 
 FRAMEWORKS = ["torch", "jax", "tf"]
 GRAPH_DIR = ROOT / "models/graphs"
+# One JSON line per finished cell, written as soon as it is measured, so an
+# interrupted sweep restarts where it stopped (--resume).
+RESULTS = GRAPH_DIR / "results.jsonl"
 RML_BIN = None  # Resolved by rml_graph_run_binary() at run time: the opt build.
 MODE_NAMES = {
     "torch": ("torch eager", "torch.compile"),
@@ -164,10 +167,28 @@ def export(framework, model, xs, stem):
     return want[0]
 
 
+def load_results():
+    """Finished cells: {(kind, framework, model, batch, threads): row}."""
+    done = {}
+    if RESULTS.exists():
+        for line in RESULTS.read_text().splitlines():
+            if line.strip():
+                row = json.loads(line)
+                done[(row["kind"], row["framework"], row["model"], row["batch"], row["threads"])] = row
+    return done
+
+
+def append_result(row):
+    with RESULTS.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def worker(args):
     framework, threads = args.worker, args.threads
     pin_threads(framework, threads)
-    results = []
+    done = load_results()
     for model in args.models.split(","):
         for batch in [int(b) for b in args.batches.split(",")]:
             xs = example_inputs(model, "bench", batch, seed=1)
@@ -175,18 +196,19 @@ def worker(args):
             if args.export:
                 export(framework, model, xs, stem)
                 continue
+            if ("framework", framework, model, batch, threads) in done:
+                continue
             eager, compiled, sync = framework_fns(framework, model, xs)
             want = sync(eager())
             compiled_error = gate(f"{framework} {model} b{batch} compiled", sync(compiled()), want)
-            row = {"framework": framework, "model": model, "batch": batch, "threads": threads,
-                   "compiled_error": compiled_error}
+            row = {"kind": "framework", "framework": framework, "model": model, "batch": batch,
+                   "threads": threads, "compiled_error": compiled_error}
             budget = dict(min_runs=args.min_runs, max_runs=args.max_runs, budget_s=args.budget, warmup=args.warmup)
             row["eager"] = timed(eager, sync, **budget)
             row["compiled"] = timed(compiled, sync, **budget)
-            results.append(row)
+            append_result(row)
             print(f"  {framework} {model} b{batch} t{threads}: eager {row['eager']['median_ms']:.3f} ms, "
                   f"compiled {row['compiled']['median_ms']:.3f} ms", file=sys.stderr, flush=True)
-    print(json.dumps(results))
 
 
 # --- Driver side --------------------------------------------------------------
@@ -205,8 +227,7 @@ def run_worker(framework, threads, args, export=False):
            "--budget", str(args.budget), "--warmup", str(args.warmup)]
     if export:
         cmd.append("--export")
-    out = subprocess.run(cmd, env=env, check=True, stdout=subprocess.PIPE, text=True)
-    return [] if export else json.loads(out.stdout.strip().splitlines()[-1])
+    subprocess.run(cmd, env=env, check=True)
 
 
 def run_rml(framework, model, batch, threads, args):
@@ -313,6 +334,8 @@ def main():
     parser.add_argument("--rml-bin", type=pathlib.Path, default=RML_BIN)
     parser.add_argument("--out", type=pathlib.Path, default=ROOT / "docs/bench/frameworks.md")
     parser.add_argument("--export-only", action="store_true", help="only write models/graphs")
+    parser.add_argument("--skip-export", action="store_true", help="reuse the graphs in models/graphs")
+    parser.add_argument("--resume", action="store_true", help=f"keep the cells already in {RESULTS}")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--export", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -323,9 +346,10 @@ def main():
     spec = (args.threads or "1,all").split(",")
     args.thread_list = sorted({os.cpu_count() if t == "all" else int(t) for t in spec})
     frameworks = args.frameworks.split(",")
-    for fw in frameworks:
-        print(f"exporting {fw}", file=sys.stderr, flush=True)
-        run_worker(fw, os.cpu_count(), args, export=True)
+    if not args.skip_export:
+        for fw in frameworks:
+            print(f"exporting {fw}", file=sys.stderr, flush=True)
+            run_worker(fw, os.cpu_count(), args, export=True)
     if args.export_only:
         return None
     if args.rml_bin is None:
@@ -334,17 +358,25 @@ def main():
         args.rml_bin = rml_graph_run_binary(ROOT)
     if not args.rml_bin.exists():
         raise SystemExit(f"{args.rml_bin} not found: bazel build --config=opt //examples/graph_run:rml-graph-run")
-    rows, rml = [], {}
+    if not args.resume and RESULTS.exists():
+        RESULTS.unlink()
     for threads in args.thread_list:
         for fw in frameworks:
             print(f"timing {fw} with {threads} threads", file=sys.stderr, flush=True)
-            rows += run_worker(fw, threads, args)
+            run_worker(fw, threads, args)
+            done = load_results()
             for model in args.models.split(","):
                 for batch in [int(b) for b in args.batches.split(",")]:
-                    rml[(fw, model, batch, threads)] = run_rml(fw, model, batch, threads, args)
-                    print(f"  rml <- {fw} {model} b{batch} t{threads}: "
-                          f"{rml[(fw, model, batch, threads)]['median_ms']:.3f} ms", file=sys.stderr, flush=True)
-    (GRAPH_DIR / "results.json").write_text(json.dumps({"frameworks": rows, "rml": [dict(k=list(k), **v) for k, v in rml.items()]}, indent=1))
+                    if ("rml", fw, model, batch, threads) in done:
+                        continue
+                    report = run_rml(fw, model, batch, threads, args)
+                    append_result({**report, "kind": "rml", "framework": fw, "model": model,
+                                   "batch": batch, "threads": threads})
+                    print(f"  rml <- {fw} {model} b{batch} t{threads}: {report['median_ms']:.3f} ms",
+                          file=sys.stderr, flush=True)
+    done = load_results()
+    rows = [r for (kind, *_), r in done.items() if kind == "framework"]
+    rml = {(fw, m, b, t): r for (kind, fw, m, b, t), r in done.items() if kind == "rml"}
     write_markdown(args.out, rows, rml, args)
     print(f"wrote {args.out}", file=sys.stderr)
     return None
