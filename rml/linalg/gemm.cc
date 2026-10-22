@@ -347,6 +347,159 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
   });
 }
 
+// --- Few rows of A: stream B instead of packing it ---------------------------
+//
+// For m <= kSmallM the Goto driver's packing of B (k n copies) costs about as
+// much as the m k n multiply-adds, so these kernels read B where it lies. A
+// tile of R rows and V vectors of columns of C stays in registers; for each p
+// the V vectors of row p of B are loaded once and multiplied into all R rows
+// by a broadcast of a(i, p). So B is read once per R rows, in row order, and
+// nothing is copied.
+//
+// AVX-512: R <= 8, V = 3 (48 columns): 24 accumulators + 3 B vectors + one
+// broadcast = 28 of the 32 zmm registers. AVX2: R <= 4, V = 3 (24 columns):
+// 12 + 3 + 1 = 16 ymm registers. Partial column tiles use masked loads and
+// stores, so there is no scalar tail.
+constexpr std::int64_t kSmallM = 8;
+
+void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {
+  for (std::int64_t j = 0; j < width; ++j) {
+    out[j] = beta == 0.0f ? alpha * acc[j] : alpha * acc[j] + beta * out[j];
+  }
+}
+
+// Portable: R rows by 64 columns accumulated in memory; the compiler
+// vectorizes the inner loop for the baseline instruction set.
+template <int R>
+void SmallTilePortable(const MatrixView& a, std::int64_t i0, const MatrixView& b, std::int64_t j0,
+                       std::int64_t width, float* c, std::int64_t ldc, float alpha, float beta) {
+  constexpr std::int64_t kW = 64;
+  float acc[R][kW] = {};
+  for (std::int64_t p = 0; p < a.cols; ++p) {
+    const float* row = b.data + p * b.row_stride + j0;
+    for (int i = 0; i < R; ++i) {
+      const float x = a(i0 + i, p);
+      for (std::int64_t j = 0; j < width; ++j) acc[i][j] += x * row[j];
+    }
+  }
+  for (int i = 0; i < R; ++i) StoreScaled(c + (i0 + i) * ldc + j0, width, acc[i], alpha, beta);
+}
+
+#if defined(__x86_64__)
+template <int R>
+__attribute__((target("avx512f"))) void SmallTileAvx512(const MatrixView& a, std::int64_t i0,
+                                                        const MatrixView& b, std::int64_t j0,
+                                                        std::int64_t width, float* c,
+                                                        std::int64_t ldc, float alpha, float beta) {
+  constexpr int kV = 3;
+  __mmask16 mask[kV];
+  for (int v = 0; v < kV; ++v) {
+    const auto left = static_cast<unsigned>(std::clamp<std::int64_t>(width - 16 * v, 0, 16));
+    mask[v] = static_cast<__mmask16>((1u << left) - 1u);
+  }
+  __m512 acc[R][kV];
+#pragma GCC unroll 8
+  for (int i = 0; i < R; ++i) {
+    for (int v = 0; v < kV; ++v) acc[i][v] = _mm512_setzero_ps();
+  }
+  const float* row = b.data + j0;
+  for (std::int64_t p = 0; p < a.cols; ++p, row += b.row_stride) {
+    const __m512 b0 = _mm512_maskz_loadu_ps(mask[0], row);
+    const __m512 b1 = _mm512_maskz_loadu_ps(mask[1], row + 16);
+    const __m512 b2 = _mm512_maskz_loadu_ps(mask[2], row + 32);
+#pragma GCC unroll 8
+    for (int i = 0; i < R; ++i) {
+      const __m512 x = _mm512_set1_ps(a(i0 + i, p));
+      acc[i][0] = _mm512_fmadd_ps(x, b0, acc[i][0]);
+      acc[i][1] = _mm512_fmadd_ps(x, b1, acc[i][1]);
+      acc[i][2] = _mm512_fmadd_ps(x, b2, acc[i][2]);
+    }
+  }
+  const __m512 va = _mm512_set1_ps(alpha);
+  const __m512 vb = _mm512_set1_ps(beta);
+  for (int i = 0; i < R; ++i) {
+    float* out = c + (i0 + i) * ldc + j0;
+    for (int v = 0; v < kV; ++v) {
+      __m512 y = _mm512_mul_ps(va, acc[i][v]);
+      if (beta != 0.0f) y = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(mask[v], out + 16 * v), y);
+      _mm512_mask_storeu_ps(out + 16 * v, mask[v], y);
+    }
+  }
+}
+
+template <int R>
+__attribute__((target("avx2,fma"))) void SmallTileAvx2(const MatrixView& a, std::int64_t i0,
+                                                       const MatrixView& b, std::int64_t j0,
+                                                       std::int64_t width, float* c,
+                                                       std::int64_t ldc, float alpha, float beta) {
+  constexpr int kV = 3;
+  const __m256i lanes = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+  __m256i mask[kV];
+  for (int v = 0; v < kV; ++v) {
+    const auto left = static_cast<int>(std::clamp<std::int64_t>(width - 8 * v, 0, 8));
+    mask[v] = _mm256_cmpgt_epi32(_mm256_set1_epi32(left), lanes);
+  }
+  __m256 acc[R][kV];
+#pragma GCC unroll 4
+  for (int i = 0; i < R; ++i) {
+    for (int v = 0; v < kV; ++v) acc[i][v] = _mm256_setzero_ps();
+  }
+  const float* row = b.data + j0;
+  for (std::int64_t p = 0; p < a.cols; ++p, row += b.row_stride) {
+    const __m256 b0 = _mm256_maskload_ps(row, mask[0]);
+    const __m256 b1 = _mm256_maskload_ps(row + 8, mask[1]);
+    const __m256 b2 = _mm256_maskload_ps(row + 16, mask[2]);
+#pragma GCC unroll 4
+    for (int i = 0; i < R; ++i) {
+      const __m256 x = _mm256_set1_ps(a(i0 + i, p));
+      acc[i][0] = _mm256_fmadd_ps(x, b0, acc[i][0]);
+      acc[i][1] = _mm256_fmadd_ps(x, b1, acc[i][1]);
+      acc[i][2] = _mm256_fmadd_ps(x, b2, acc[i][2]);
+    }
+  }
+  const __m256 va = _mm256_set1_ps(alpha);
+  const __m256 vb = _mm256_set1_ps(beta);
+  for (int i = 0; i < R; ++i) {
+    float* out = c + (i0 + i) * ldc + j0;
+    for (int v = 0; v < kV; ++v) {
+      __m256 y = _mm256_mul_ps(va, acc[i][v]);
+      if (beta != 0.0f) y = _mm256_fmadd_ps(vb, _mm256_maskload_ps(out + 8 * v, mask[v]), y);
+      _mm256_maskstore_ps(out + 8 * v, mask[v], y);
+    }
+  }
+}
+#endif
+
+using SmallTileFn = void (*)(const MatrixView&, std::int64_t, const MatrixView&, std::int64_t,
+                             std::int64_t, float*, std::int64_t, float, float);
+
+#define RML_SMALL_TILES(name) \
+  { name<1>, name<2>, name<3>, name<4>, name<5>, name<6>, name<7>, name<8> }
+
+// C = alpha A B + beta C for m <= kSmallM and B with contiguous rows, in
+// tiles of up to `tile_rows` rows by `tile_cols` columns. tiles[r - 1] handles
+// r rows.
+void SmallM(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
+            float beta, ThreadPool& pool, std::int64_t tile_rows, std::int64_t tile_cols,
+            const SmallTileFn* tiles) {
+  const std::int64_t m = a.rows;
+  const std::int64_t n = b.cols;
+  const std::int64_t k = a.cols;
+  const std::int64_t row_tiles = (m + tile_rows - 1) / tile_rows;
+  const std::int64_t col_tiles = (n + tile_cols - 1) / tile_cols;
+  const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / (tile_rows * tile_cols * k));
+  // Row tiles vary fastest, so the row tiles sharing a column panel of B run
+  // back to back while it is in cache.
+  pool.ParallelFor(0, row_tiles * col_tiles, grain, [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t unit = begin; unit < end; ++unit) {
+      const std::int64_t i0 = (unit % row_tiles) * tile_rows;
+      const std::int64_t j0 = (unit / row_tiles) * tile_cols;
+      const std::int64_t rows = std::min(tile_rows, m - i0);
+      tiles[rows - 1](a, i0, b, j0, std::min(tile_cols, n - j0), c, ldc, alpha, beta);
+    }
+  });
+}
+
 }  // namespace
 
 namespace internal {
@@ -401,6 +554,19 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
     GemvRows(a, b, c, alpha, beta, axpy, pool);
     return;
   }
+  if (m <= kSmallM && b.col_stride == 1) {
+#if defined(__x86_64__)
+    static constexpr SmallTileFn kAvx512Tiles[] = RML_SMALL_TILES(SmallTileAvx512);
+    static constexpr SmallTileFn kAvx2Tiles[] = {SmallTileAvx2<1>, SmallTileAvx2<2>,
+                                                 SmallTileAvx2<3>, SmallTileAvx2<4>};
+    if (kernel == GemmKernel::kAvx512)
+      return SmallM(a, b, c, ldc, alpha, beta, pool, 8, 48, kAvx512Tiles);
+    if (kernel == GemmKernel::kAvx2)
+      return SmallM(a, b, c, ldc, alpha, beta, pool, 4, 24, kAvx2Tiles);
+#endif
+    static constexpr SmallTileFn kPortableTiles[] = RML_SMALL_TILES(SmallTilePortable);
+    return SmallM(a, b, c, ldc, alpha, beta, pool, 8, 64, kPortableTiles);
+  }
   switch (kernel) {
 #if defined(__x86_64__)
     case GemmKernel::kAvx512:
@@ -412,6 +578,8 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
       return Blocked<PortableKernel>(a, b, c, ldc, alpha, beta, pool);
   }
 }
+
+#undef RML_SMALL_TILES
 
 }  // namespace internal
 

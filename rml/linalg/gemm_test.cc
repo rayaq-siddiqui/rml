@@ -114,7 +114,12 @@ INSTANTIATE_TEST_SUITE_P(
             GemmCase{97, 193, 1, false, false, 3}, GemmCase{200, 401, 257, true, true, 3},
             GemmCase{1, 3000, 700, false, false, 4}, GemmCase{1, 37, 5, true, false, 2},
             GemmCase{2, 65, 129, false, false, 1}, GemmCase{13, 33, 17, false, false, 2},
-            GemmCase{25, 70, 600, false, true, 4})));
+            GemmCase{25, 70, 600, false, true, 4},
+            // Few rows: the streaming kernels, with full and partial column tiles.
+            GemmCase{8, 784, 512, false, false, 4}, GemmCase{8, 48, 3, false, false, 1},
+            GemmCase{5, 49, 300, true, false, 2}, GemmCase{7, 1, 64, false, false, 1},
+            GemmCase{6, 25, 1, false, false, 1}, GemmCase{2, 4100, 70, false, false, 4},
+            GemmCase{3, 97, 33, true, false, 3}, GemmCase{4, 23, 1000, false, false, 1})));
 
 TEST(GemmKernelTest, AutoPicksASupportedKernel) {
   EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));

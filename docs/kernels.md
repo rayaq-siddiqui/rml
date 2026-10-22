@@ -45,6 +45,13 @@ benchmarks.
 - A single-row A (matrix x vector, the decode step) skips packing. Each row of B is
   added, scaled, into a chunk of C (a vectorized axpy per kernel's instruction set), so
   B streams once in order. Chunks are split across threads.
+- A with at most 8 rows (a small batch through a linear layer) also skips packing, which
+  would cost about as much as the arithmetic. A tile of up to 8 rows by 48 columns of C
+  (AVX-512: 24 zmm accumulators, 3 B vectors, 1 broadcast) or 4 by 24 (AVX2: 12 ymm)
+  stays in registers. Each step of k loads the tile's slice of one B row once and
+  multiplies it into every row. Partial tiles use masked loads and stores. On the zoo's
+  batch-8 generators and autoencoders this cut the 4-thread time 2.5–3.4x (gan_generator
+  0.76 to 0.22 ms) and the 1-thread time 10–30%.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
@@ -60,7 +67,9 @@ benchmarks.
 - non-trivial `alpha` and `beta`;
 - a padded `ldc`, whose padding must be left untouched;
 - 1–8 threads;
-- single-row products through the matrix-vector path, with and without a transposed B.
+- single-row products through the matrix-vector path, with and without a transposed B;
+- 2–8-row products through the streaming path, with full and partial column tiles and a
+  transposed A.
 
 The tolerance is an absolute `4e-6 * (k + 1)` for inputs in [-1, 1], because f32
 accumulation error grows with k. The suite also runs under ASan, UBSan and TSan. The
