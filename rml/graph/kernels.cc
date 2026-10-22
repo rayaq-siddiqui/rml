@@ -462,10 +462,20 @@ void Im2ColPositions(const float* x, std::int64_t channels, std::int64_t h, std:
             std::fill(out, out + (ox1 - ox0), 0.0f);
           } else {
             const float* in = x + (c * h + iy) * w;
-            for (std::int64_t ox = ox0; ox < ox1; ++ox) {
-              const std::int64_t ix = ox * stride + j - pad;
-              out[ox - ox0] = ix >= 0 && ix < w ? in[ix] : 0.0f;
+            // ix = ox stride + j - pad is inside the row for ox in [lo, hi).
+            const auto floor_div = [](std::int64_t a, std::int64_t d) {
+              return a >= 0 ? a / d : -((-a + d - 1) / d);
+            };
+            const std::int64_t lo = std::clamp<std::int64_t>(-floor_div(j - pad, stride), ox0, ox1);
+            const std::int64_t hi =
+                std::clamp<std::int64_t>(floor_div(w - 1 + pad - j, stride) + 1, lo, ox1);
+            std::fill(out, out + (lo - ox0), 0.0f);
+            if (stride == 1) {
+              std::copy(in + lo + j - pad, in + hi + j - pad, out + (lo - ox0));
+            } else {
+              for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox * stride + j - pad];
             }
+            std::fill(out + (hi - ox0), out + (ox1 - ox0), 0.0f);
           }
           q += ox1 - ox0;
         }

@@ -215,7 +215,10 @@ TEST(Im2ColTest, MatchesItsDefinition) {
         {3, 2, 1},
         {1, 1, 0},
         {2, 2, 0},
-        {5, 3, 2}}) {
+        {5, 3, 2},
+        {3, 1, 2},
+        {7, 2, 3},
+        {4, 3, 5}}) {
     const std::int64_t c = 3, h = 7, w = 6;
     const std::vector<float> x = Uniform(c * h * w, -1, 1, 31);
     const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (w + 2 * pad - k) / stride + 1;
