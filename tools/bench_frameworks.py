@@ -164,7 +164,32 @@ def export(framework, model, xs, stem):
         graph, want = from_tf.export(module, xs), from_tf.run(module, xs)
     graph.write(stem)
     write_golden(stem, xs, want)
+    export_stablehlo(framework, model, xs, want, stem.parent / f"stablehlo_{stem.name}")
     return want[0]
+
+
+def export_stablehlo(framework, model, xs, want, stem):
+    """The same model through the StableHLO route, written to `stem`."""
+    import from_stablehlo  # noqa: PLC0415
+    from common import write_golden  # noqa: PLC0415
+
+    if framework == "torch":
+        import torch  # noqa: PLC0415
+
+        import torch_zoo  # noqa: PLC0415
+
+        text, constants = from_stablehlo.torch_module(torch_zoo.build(model, "bench"),
+                                                      tuple(torch.from_numpy(x) for x in xs))
+    elif framework == "jax":
+        import jax_zoo  # noqa: PLC0415
+
+        text, constants = from_stablehlo.jax_module(*jax_zoo.build(model, "bench"), xs)
+    else:
+        import tf_zoo  # noqa: PLC0415
+
+        text, constants = from_stablehlo.tf_module(tf_zoo.build(model, "bench"), xs)
+    from_stablehlo.export(text, constants, xs, f"{framework} stablehlo").write(stem)
+    write_golden(stem, xs, want)
 
 
 def load_results():
@@ -230,8 +255,8 @@ def run_worker(framework, threads, args, export=False):
     subprocess.run(cmd, env=env, check=True)
 
 
-def run_rml(framework, model, batch, threads, args):
-    stem = GRAPH_DIR / f"{framework}_{model}_b{batch}"
+def run_rml(framework, model, batch, threads, args, route=""):
+    stem = GRAPH_DIR / f"{route}{framework}_{model}_b{batch}"
     golden = f"{stem}.golden.safetensors"
     cmd = [str(args.rml_bin), str(stem), "--inputs", golden, "--check", "--threads", str(threads),
            "--warmup", str(args.warmup), "--bench", str(args.rml_runs)]
@@ -275,7 +300,7 @@ def fmt(t):
     return f"{t['median_ms']:.3g} ({t['p10_ms']:.3g}–{t['p90_ms']:.3g})"
 
 
-def write_markdown(path, rows, rml, args):
+def write_markdown(path, rows, rml, stablehlo, args):
     v = versions()
     lines = [
         "# rml against PyTorch, JAX and TensorFlow",
@@ -315,7 +340,26 @@ def write_markdown(path, rows, rml, args):
         "The factor after each rml time is the faster of that framework's two modes divided by rml's time: "
         "above 1× rml is faster.",
         "",
+        "## Direct and StableHLO routes",
+        "",
+        "rml's median time for the graph each framework's direct exporter wrote and for the one imported "
+        "from that framework's StableHLO (`tools/rml_export/from_stablehlo.py`), in milliseconds. The factor "
+        "is direct / StableHLO: above 1× the StableHLO graph runs faster.",
+        "",
     ]
+    frameworks = [fw for fw in FRAMEWORKS if fw in args.frameworks.split(",")]
+    header = ["model", "batch", "threads"] + [f"{fw} {route}" for fw in frameworks for route in ("direct", "StableHLO")]
+    lines.append("| " + " | ".join(header) + " |")
+    lines.append("|" + "---|" * len(header))
+    for model in args.models.split(","):
+        for batch in [int(b) for b in args.batches.split(",")]:
+            for threads in args.thread_list:
+                cells = [model, str(batch), str(threads)]
+                for fw in frameworks:
+                    d, h = rml[(fw, model, batch, threads)]["median_ms"], stablehlo[(fw, model, batch, threads)]["median_ms"]
+                    cells += [f"{d:.3g}", f"{h:.3g} ({d / h:.2g}×)"]
+                lines.append("| " + " | ".join(cells) + " |")
+    lines.append("")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines))
 
@@ -336,6 +380,8 @@ def main():
     parser.add_argument("--export-only", action="store_true", help="only write models/graphs")
     parser.add_argument("--skip-export", action="store_true", help="reuse the graphs in models/graphs")
     parser.add_argument("--resume", action="store_true", help=f"keep the cells already in {RESULTS}")
+    parser.add_argument("--redo-rml", action="store_true",
+                        help="keep the framework cells in the results, re-time every rml cell")
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--export", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -358,7 +404,10 @@ def main():
         args.rml_bin = rml_graph_run_binary(ROOT)
     if not args.rml_bin.exists():
         raise SystemExit(f"{args.rml_bin} not found: bazel build --config=opt //examples/graph_run:rml-graph-run")
-    if not args.resume and RESULTS.exists():
+    if args.redo_rml and RESULTS.exists():
+        kept = [line for line in RESULTS.read_text().splitlines() if line.strip() and json.loads(line)["kind"] == "framework"]
+        RESULTS.write_text("".join(line + "\n" for line in kept))
+    elif not args.resume and RESULTS.exists():
         RESULTS.unlink()
     for threads in args.thread_list:
         for fw in frameworks:
@@ -367,17 +416,19 @@ def main():
             done = load_results()
             for model in args.models.split(","):
                 for batch in [int(b) for b in args.batches.split(",")]:
-                    if ("rml", fw, model, batch, threads) in done:
-                        continue
-                    report = run_rml(fw, model, batch, threads, args)
-                    append_result({**report, "kind": "rml", "framework": fw, "model": model,
-                                   "batch": batch, "threads": threads})
-                    print(f"  rml <- {fw} {model} b{batch} t{threads}: {report['median_ms']:.3f} ms",
-                          file=sys.stderr, flush=True)
+                    for kind, route in (("rml", ""), ("rml_stablehlo", "stablehlo_")):
+                        if (kind, fw, model, batch, threads) in done:
+                            continue
+                        report = run_rml(fw, model, batch, threads, args, route)
+                        append_result({**report, "kind": kind, "framework": fw, "model": model,
+                                       "batch": batch, "threads": threads})
+                        print(f"  {kind} <- {fw} {model} b{batch} t{threads}: {report['median_ms']:.3f} ms",
+                              file=sys.stderr, flush=True)
     done = load_results()
     rows = [r for (kind, *_), r in done.items() if kind == "framework"]
     rml = {(fw, m, b, t): r for (kind, fw, m, b, t), r in done.items() if kind == "rml"}
-    write_markdown(args.out, rows, rml, args)
+    stablehlo = {(fw, m, b, t): r for (kind, fw, m, b, t), r in done.items() if kind == "rml_stablehlo"}
+    write_markdown(args.out, rows, rml, stablehlo, args)
     print(f"wrote {args.out}", file=sys.stderr)
     return None
 
