@@ -239,6 +239,16 @@ def worker(args):
 # --- Driver side --------------------------------------------------------------
 
 
+def pinned(threads):
+    """A preexec_fn that confines a child process to the first `threads` CPUs.
+
+    Thread settings alone are not enough: recent JAX ignores XLA_FLAGS'
+    intra_op_parallelism_threads and runs its matmuls on every core.
+    """
+    cpus = list(range(min(threads, os.cpu_count())))
+    return lambda: os.sched_setaffinity(0, cpus)
+
+
 def run_worker(framework, threads, args, export=False):
     env = dict(os.environ, OMP_NUM_THREADS=str(threads), MKL_NUM_THREADS=str(threads),
                TF_CPP_MIN_LOG_LEVEL="3", JAX_PLATFORMS="cpu")
@@ -252,7 +262,7 @@ def run_worker(framework, threads, args, export=False):
            "--budget", str(args.budget), "--warmup", str(args.warmup)]
     if export:
         cmd.append("--export")
-    subprocess.run(cmd, env=env, check=True)
+    subprocess.run(cmd, env=env, check=True, preexec_fn=None if export else pinned(threads))
 
 
 def run_rml(framework, model, batch, threads, args, route=""):
@@ -260,7 +270,8 @@ def run_rml(framework, model, batch, threads, args, route=""):
     golden = f"{stem}.golden.safetensors"
     cmd = [str(args.rml_bin), str(stem), "--inputs", golden, "--check", "--threads", str(threads),
            "--warmup", str(args.warmup), "--bench", str(args.rml_runs)]
-    report = json.loads(subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout)
+    report = json.loads(subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True,
+                                       preexec_fn=pinned(threads)).stdout)
     from common import read_safetensors  # noqa: PLC0415
 
     want = read_safetensors(golden)["output.0"]
@@ -313,7 +324,7 @@ def write_markdown(path, rows, rml, stablehlo, args):
         "",
         f"- Machine: {machine()}",
         f"- Versions: torch {v['torch']}, jax {v['jax']}, tensorflow {v['tensorflow']}; rml built with `--config=opt`",
-        f"- Threads: {', '.join(str(t) for t in args.thread_list)} (frameworks pinned through their thread settings, rml through `--threads`)",
+        f"- Threads: {', '.join(str(t) for t in args.thread_list)} (every process is confined to that many CPUs with sched_setaffinity, and frameworks and rml are also given the thread count)",
         "",
     ]
     for model in args.models.split(","):
