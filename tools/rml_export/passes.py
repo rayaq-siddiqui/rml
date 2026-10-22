@@ -7,8 +7,8 @@ and values nothing reads. Transposes are first sunk below elementwise ops, so
 the NHWC <-> NCHW pairs around a TensorFlow conv, bias and relu meet and
 cancel. Explicit broadcasts that only feed broadcasting binary ops are dropped
 (StableHLO spells every broadcast out), constants folded from a broadcast
-shrink back to the slice they repeat, and a reduction followed by the
-arithmetic that makes it a mean or a softmax becomes that op.
+shrink back to the slice they repeat, repeated subexpressions merge, and
+written-out means, softmaxes, layer norms and GELUs become those ops.
 """
 
 import numpy as np
@@ -252,6 +252,209 @@ def fuse_reductions(b):
     return False
 
 
+def eliminate_common_subexpressions(b):
+    """Merges nodes that apply the same op with the same attributes to the same inputs.
+
+    Returns True if it changed anything.
+    """
+    seen = {}
+    for n in list(b.nodes):
+        key = (n["op"], tuple(n["inputs"]), repr(sorted(n["attrs"].items())), len(n["outputs"]))
+        if key not in seen:
+            seen[key] = n
+            continue
+        kept = seen[key]
+        if any(o in b.outputs for o in n["outputs"]):
+            continue
+        for old, new in zip(n["outputs"], kept["outputs"]):
+            _replace_uses(b, old, new)
+        b.nodes.remove(n)
+        return True
+    return False
+
+
+def _scalar(b, v):
+    """The value of a one-element constant, or None."""
+    if b.is_const(v) and b.example(v).size == 1:
+        return float(b.example(v).reshape(()))
+    return None
+
+
+def _close(value, want):
+    return value is not None and abs(value - want) <= 1e-6 * max(1.0, abs(want))
+
+
+def _operands(producer, v, op):
+    """The two inputs of the `op` node producing v, or None."""
+    n = producer.get(v)
+    return n["inputs"] if n is not None and n["op"] == op and len(n["inputs"]) == 2 else None
+
+
+def _scaled_by(b, producer, v, factor):
+    """x when v is factor * x (either order), else None."""
+    pair = _operands(producer, v, "mul")
+    if pair is None:
+        return None
+    for i in (0, 1):
+        if _close(_scalar(b, pair[i]), factor):
+            return pair[1 - i]
+    return None
+
+
+def _squared(b, producer, v):
+    """x when v is x * x or x ** 2, else None."""
+    n = producer.get(v)
+    if n is None:
+        return None
+    if n["op"] == "pow" and n["attrs"].get("exponent") == 2.0:
+        return n["inputs"][0]
+    if n["op"] == "mul" and n["inputs"][0] == n["inputs"][1]:
+        return n["inputs"][0]
+    return None
+
+
+def _cubed(b, producer, v):
+    """x when v is x ** 3, x * x * x or x * (x * x), else None."""
+    n = producer.get(v)
+    if n is None:
+        return None
+    if n["op"] == "pow" and n["attrs"].get("exponent") == 3.0:
+        return n["inputs"][0]
+    if n["op"] == "mul":
+        for i in (0, 1):
+            if _squared(b, producer, n["inputs"][1 - i]) == n["inputs"][i]:
+                return n["inputs"][i]
+    return None
+
+
+def _last_axis_mean(b, producer, v):
+    """x when v is reduce_mean(x) over x's last axis with keep_dims, else None."""
+    n = producer.get(v)
+    if n is None or n["op"] != "reduce_mean" or not n["attrs"].get("keep_dims"):
+        return None
+    x = n["inputs"][0]
+    rank = len(b.shape(x))
+    return x if [a % rank for a in n["attrs"]["axes"]] == [rank - 1] else None
+
+
+def fuse_layer_norm(b):
+    """Rewrites (x - mean x) * rsqrt(mean (x - mean x)^2 + eps), over the last axis, as layer_norm.
+
+    A following * weight + bias with constant [n] vectors folds in too. Returns
+    True if it changed anything.
+    """
+    producer = {o: n for n in b.nodes for o in n["outputs"]}
+    for n in b.nodes:
+        if n["op"] != "mul":
+            continue
+        for i in (0, 1):
+            centered, scale = n["inputs"][i], n["inputs"][1 - i]
+            pair = _operands(producer, centered, "sub")
+            if pair is None or _last_axis_mean(b, producer, pair[1]) != pair[0]:
+                continue
+            x = pair[0]
+            r = producer.get(scale)
+            if r is None or r["op"] != "rsqrt":
+                continue
+            plus = _operands(producer, r["inputs"][0], "add")
+            if plus is None:
+                continue
+            for j in (0, 1):
+                eps = _scalar(b, plus[j])
+                var = _last_axis_mean(b, producer, plus[1 - j])
+                if eps is None or var is None or _squared(b, producer, var) != centered:
+                    continue
+                if b.shape(n["outputs"][0]) != b.shape(x):
+                    continue
+                inputs = [x]
+                out = n["outputs"][0]
+                affine = _fold_affine(b, out, b.shape(x)[-1])
+                if affine is not None:
+                    weight, bias, out_node = affine
+                    inputs = [x, weight, bias]
+                    out_node.update(op="layer_norm", inputs=inputs, attrs={"num_axes": 1, "eps": eps})
+                else:
+                    n.update(op="layer_norm", inputs=inputs, attrs={"num_axes": 1, "eps": eps})
+                return True
+    return False
+
+
+def _fold_affine(b, v, width):
+    """(weight, bias, add node) when v's only reader is * weight then + bias, both constant [width] vectors."""
+    readers = [n for n in b.nodes if v in n["inputs"]]
+    if len(readers) != 1 or v in b.outputs or readers[0]["op"] != "mul":
+        return None
+    m = readers[0]
+    weight = m["inputs"][1] if m["inputs"][0] == v else m["inputs"][0]
+    w_out = m["outputs"][0]
+    adds = [n for n in b.nodes if w_out in n["inputs"]]
+    if len(adds) != 1 or w_out in b.outputs or adds[0]["op"] != "add":
+        return None
+    a = adds[0]
+    bias = a["inputs"][1] if a["inputs"][0] == w_out else a["inputs"][0]
+    for c in (weight, bias):
+        if not b.is_const(c) or b.example(c).size != width or b.shape(c)[-1:] != (width,):
+            return None
+    if b.shape(a["outputs"][0]) != b.shape(v):
+        return None
+    vec = lambda c: b.const(b.example(c).reshape(width))  # noqa: E731
+    return vec(weight), vec(bias), a
+
+
+_SQRT_2_OVER_PI = 0.7978845608028654
+_SQRT_HALF = 0.7071067811865476
+
+
+def _gelu_inner(b, producer, s):
+    """(x, approximate) when s is 1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)) or 1 + erf(x / sqrt 2), else None."""
+    pair = _operands(producer, s, "add")
+    if pair is None:
+        return None
+    for i in (0, 1):
+        if not _close(_scalar(b, pair[i]), 1.0):
+            continue
+        f = producer.get(pair[1 - i])
+        if f is None:
+            return None
+        if f["op"] == "erf":
+            x = _scaled_by(b, producer, f["inputs"][0], _SQRT_HALF)
+            return (x, "none") if x is not None else None
+        if f["op"] != "tanh":
+            return None
+        inner = _scaled_by(b, producer, f["inputs"][0], _SQRT_2_OVER_PI)
+        terms = _operands(producer, inner, "add") if inner is not None else None
+        if terms is None:
+            return None
+        for j in (0, 1):
+            cube = _scaled_by(b, producer, terms[1 - j], 0.044715)
+            if cube is not None and _cubed(b, producer, cube) == terms[j]:
+                return terms[j], "tanh"
+        return None
+    return None
+
+
+def fuse_gelu(b):
+    """Rewrites 0.5 x (1 + tanh(...)) and 0.5 x (1 + erf(...)), multiplied in any order, as gelu.
+
+    Returns True if it changed anything.
+    """
+    producer = {o: n for n in b.nodes for o in n["outputs"]}
+    for n in b.nodes:
+        if n["op"] != "mul":
+            continue
+        a, c = n["inputs"]
+        for half_x, other in ((a, c), (c, a)):
+            # One factor carries the 0.5: either 0.5 x times s, or x times 0.5 s.
+            for x_side, s_side in ((_scaled_by(b, producer, half_x, 0.5), other), (half_x, _scaled_by(b, producer, other, 0.5))):
+                if x_side is None or s_side is None:
+                    continue
+                inner = _gelu_inner(b, producer, s_side)
+                if inner is not None and inner[0] == x_side and b.shape(n["outputs"][0]) == b.shape(x_side):
+                    n.update(op="gelu", inputs=[x_side], attrs={"approximate": inner[1]})
+                    return True
+    return False
+
+
 def eliminate_dead_code(b):
     """Drops nodes and constants whose outputs nothing reads."""
     changed = True
@@ -268,6 +471,6 @@ def eliminate_dead_code(b):
 
 def run_passes(b):
     while (simplify_shape_ops(b) or sink_transposes(b) or drop_implicit_broadcasts(b) or shrink_broadcast_constants(b)
-           or fuse_reductions(b)):
+           or fuse_reductions(b) or eliminate_common_subexpressions(b) or fuse_layer_norm(b) or fuse_gelu(b)):
         eliminate_dead_code(b)
     eliminate_dead_code(b)
