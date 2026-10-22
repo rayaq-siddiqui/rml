@@ -29,13 +29,12 @@
     {"name": "v37", "dtype": "f32", "shape": [2, 1]},
     {"name": "v38", "dtype": "f32", "shape": [2, 5]},
     {"name": "v39", "dtype": "f32", "shape": [2, 5]},
-    {"name": "v40", "dtype": "f32", "shape": [2]},
     {"name": "v41", "dtype": "f32", "shape": [2, 1]},
     {"name": "v42", "dtype": "f32", "shape": [2, 1]},
     {"name": "v43", "dtype": "f32", "shape": [2, 5]}
   ],
   "inputs": [0],
-  "outputs": [29],
+  "outputs": [28],
   "constants": [
     {"value": 1, "tensor": "const.1"},
     {"value": 3, "data": [-0.22400109469890594, -0.09867871552705765, -0.2911023795604706]},
@@ -64,9 +63,8 @@
     {"op": "reshape", "inputs": [22], "outputs": [23], "attrs": {"shape": [2, 1]}},
     {"op": "sub", "inputs": [19, 23], "outputs": [24], "attrs": {}},
     {"op": "exp", "inputs": [24], "outputs": [25], "attrs": {}},
-    {"op": "reduce_sum", "inputs": [25], "outputs": [26], "attrs": {"axes": [1], "keep_dims": false}},
-    {"op": "reshape", "inputs": [26], "outputs": [27], "attrs": {"shape": [2, 1]}},
-    {"op": "log", "inputs": [27], "outputs": [28], "attrs": {}},
-    {"op": "sub", "inputs": [24, 28], "outputs": [29], "attrs": {}}
+    {"op": "reduce_sum", "inputs": [25], "outputs": [26], "attrs": {"axes": [1], "keep_dims": true}},
+    {"op": "log", "inputs": [26], "outputs": [27], "attrs": {}},
+    {"op": "sub", "inputs": [24, 27], "outputs": [28], "attrs": {}}
   ]
 }

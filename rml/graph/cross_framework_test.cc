@@ -1,12 +1,15 @@
 // For every zoo model, the PyTorch, JAX and TensorFlow versions were given
-// the same weights and the same inputs by tools/make_graph_fixtures.py. This
-// test runs all three exported graphs in rml and checks that all six results
-// (three framework outputs and three rml outputs) agree pairwise.
+// the same weights and the same inputs by tools/make_graph_fixtures.py, and
+// each was exported twice: directly from the framework's own graph, and
+// through StableHLO. This test runs all six exported graphs in rml and checks
+// that all twelve results (each route's framework output and its rml output)
+// agree pairwise.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <iterator>
 #include <set>
 #include <string>
 #include <utility>
@@ -25,9 +28,17 @@ namespace {
 
 constexpr char kDir[] = "rml/graph/testdata/";
 constexpr float kTol = 1e-5f;
-const char* const kFrameworks[] = {"torch", "jax", "tf"};
+// Fixture name prefixes: the direct exporters and the StableHLO importer.
+const char* const kRoutes[] = {"torch",           "jax",           "tf",
+                               "stablehlo_torch", "stablehlo_jax", "stablehlo_tf"};
 
-// Models with a fixture from every framework.
+// The model a fixture stem names, without its route prefix.
+std::string ModelOf(const std::string& stem) {
+  const std::string rest = stem.starts_with("stablehlo_") ? stem.substr(10) : stem;
+  return rest.substr(rest.find('_') + 1);
+}
+
+// Models with a fixture from every route.
 std::vector<std::string> Models() {
   std::set<std::string> stems;
   for (const auto& entry : std::filesystem::directory_iterator(kDir)) {
@@ -37,7 +48,11 @@ std::vector<std::string> Models() {
   for (const std::string& stem : stems) {
     if (!stem.starts_with("torch_")) continue;
     const std::string model = stem.substr(6);
-    if (stems.contains("jax_" + model) && stems.contains("tf_" + model)) models.push_back(model);
+    if (std::all_of(std::begin(kRoutes), std::end(kRoutes), [&](const char* route) {
+          return stems.contains(std::string(route) + "_" + model);
+        })) {
+      models.push_back(model);
+    }
   }
   return models;
 }
@@ -62,11 +77,11 @@ float MaxAbsDiff(const Tensor& a, const Tensor& b) {
 
 class CrossFrameworkTest : public testing::TestWithParam<std::string> {};
 
-TEST_P(CrossFrameworkTest, AllSixResultsAgree) {
+TEST_P(CrossFrameworkTest, AllTwelveResultsAgree) {
   const std::string& model = GetParam();
   std::vector<Result> results;
   std::vector<Tensor> first_inputs;
-  for (const char* framework : kFrameworks) {
+  for (const char* framework : kRoutes) {
     const std::string stem = std::string(kDir) + framework + "_" + model;
     Expected<io::SafetensorsReader> golden =
         io::SafetensorsReader::Open(stem + ".golden.safetensors");
@@ -123,17 +138,16 @@ TEST_P(CrossFrameworkTest, AllSixResultsAgree) {
 INSTANTIATE_TEST_SUITE_P(Zoo, CrossFrameworkTest, testing::ValuesIn(Models()),
                          [](const testing::TestParamInfo<std::string>& p) { return p.param; });
 
-TEST(CrossFrameworkModelsTest, EveryFixtureHasAllThreeFrameworks) {
+TEST(CrossFrameworkModelsTest, EveryFixtureHasAllSixRoutes) {
   std::set<std::string> models;
   for (const auto& entry : std::filesystem::directory_iterator(kDir)) {
     if (entry.path().extension() != ".json") continue;
-    const std::string stem = entry.path().stem().string();
-    models.insert(stem.substr(stem.find('_') + 1));
+    models.insert(ModelOf(entry.path().stem().string()));
   }
   const std::vector<std::string> complete = Models();
   for (const std::string& model : models) {
     EXPECT_NE(std::find(complete.begin(), complete.end(), model), complete.end())
-        << model << " is missing a framework";
+        << model << " is missing a route";
   }
   EXPECT_GE(complete.size(), 19u);
 }

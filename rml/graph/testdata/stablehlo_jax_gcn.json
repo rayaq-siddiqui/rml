@@ -1,0 +1,47 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "jax stablehlo",
+  "values": [
+    {"name": "input0", "dtype": "f32", "shape": [2, 6, 3]},
+    {"name": "input1", "dtype": "f32", "shape": [2, 6, 6]},
+    {"name": "v10", "dtype": "f32", "shape": [2, 6, 3]},
+    {"name": "v13", "dtype": "f32", "shape": [12, 3]},
+    {"name": "v15", "dtype": "f32", "shape": [3, 4]},
+    {"name": "v16", "dtype": "f32", "shape": [12, 4]},
+    {"name": "v17", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v21", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v25", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v30", "dtype": "f32", "shape": [2, 6, 4]},
+    {"name": "v33", "dtype": "f32", "shape": [12, 4]},
+    {"name": "v35", "dtype": "f32", "shape": [4, 2]},
+    {"name": "v36", "dtype": "f32", "shape": [12, 2]},
+    {"name": "v37", "dtype": "f32", "shape": [2, 6, 2]},
+    {"name": "v41", "dtype": "f32", "shape": [2, 6, 2]},
+    {"name": "v42", "dtype": "f32", "shape": [4]},
+    {"name": "v43", "dtype": "f32", "shape": []},
+    {"name": "v44", "dtype": "f32", "shape": [2]}
+  ],
+  "inputs": [0, 1],
+  "outputs": [14],
+  "constants": [
+    {"value": 4, "data": [-0.5744460821151733, -0.22387389838695526, 0.06208033114671707, 0.5566589832305908, -0.5100513100624084, 0.4389813244342804, 0.07475929707288742, 0.07952160388231277, -0.35559287667274475, -0.2938898801803589, -0.10892635583877563, -0.17955893278121948]},
+    {"value": 11, "data": [-0.31577834486961365, 0.04965096339583397, 0.10900557786226273, 0.02746739238500595, -0.3120664358139038, 0.11546717584133148, 0.48644381761550903, 0.47483766078948975]},
+    {"value": 15, "data": [0.33610865473747253, -0.07483737915754318, 0.5654476881027222, -0.5155384540557861]},
+    {"value": 16, "data": [0.0]},
+    {"value": 17, "data": [-0.45484763383865356, 0.3262559473514557]}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [1, 0], "outputs": [2], "attrs": {}},
+    {"op": "reshape", "inputs": [2], "outputs": [3], "attrs": {"shape": [12, 3]}},
+    {"op": "matmul", "inputs": [3, 4], "outputs": [5], "attrs": {}},
+    {"op": "reshape", "inputs": [5], "outputs": [6], "attrs": {"shape": [2, 6, 4]}},
+    {"op": "add", "inputs": [6, 15], "outputs": [7], "attrs": {}},
+    {"op": "maximum", "inputs": [7, 16], "outputs": [8], "attrs": {}},
+    {"op": "matmul", "inputs": [1, 8], "outputs": [9], "attrs": {}},
+    {"op": "reshape", "inputs": [9], "outputs": [10], "attrs": {"shape": [12, 4]}},
+    {"op": "matmul", "inputs": [10, 11], "outputs": [12], "attrs": {}},
+    {"op": "reshape", "inputs": [12], "outputs": [13], "attrs": {"shape": [2, 6, 2]}},
+    {"op": "add", "inputs": [13, 17], "outputs": [14], "attrs": {}}
+  ]
+}
