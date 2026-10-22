@@ -196,6 +196,34 @@ def shrink_broadcast_constants(b):
     return changed
 
 
+def unbatch_matmul_weights(b):
+    """Replaces a constant matmul operand B of rank > 2 whose batch slices are all equal with one slice.
+
+    Folding a broadcast weight (as PyTorch's LSTM lowers its input
+    projection) leaves one copy of the weight per batch entry; with a 2-D B
+    the executor runs the whole batch as one matrix product. Returns True if
+    it changed anything.
+    """
+    for n in b.nodes:
+        if n["op"] != "matmul" or len(n["inputs"]) != 2:
+            continue
+        a, w = n["inputs"]
+        if not b.is_const(w):
+            continue
+        weight = b.example(w)
+        if weight.ndim <= 2 or len(b.shape(a)) < 2:
+            continue
+        flat = weight.reshape((-1,) + weight.shape[-2:])
+        if not all(np.array_equal(flat[0], s) for s in flat[1:]):
+            continue
+        # Without B's batch axes the output's must all come from A.
+        if b.shape(n["outputs"][0])[:-2] != b.shape(a)[:-2]:
+            continue
+        n["inputs"] = [a, b.const(np.ascontiguousarray(flat[0]))]
+        return True
+    return False
+
+
 def _through_unit_reshapes(b, producer, v):
     """The value `v` is a reshape or broadcast of, skipping reshapes that only add or drop size-1 axes."""
     while v in producer and producer[v]["op"] == "reshape":
@@ -455,6 +483,29 @@ def fuse_gelu(b):
     return False
 
 
+def share_identical_constants(b):
+    """Points every reader of a constant at one copy of each distinct array.
+
+    Unrolled loops fold the same weight once per step (PyTorch's LSTM gets
+    one copy of its recurrent weight per time step), and sharing keeps it in
+    cache across steps. A named constant is kept in preference to an unnamed
+    one. Returns True if it changed anything.
+    """
+    first = {}
+    changed = False
+    for v in sorted(b.constants, key=lambda v: b.constants[v][1] is None):
+        a = b.constants[v][0]
+        key = (a.dtype.str, a.shape, a.tobytes())
+        if key not in first:
+            first[key] = v
+            continue
+        if v in b.outputs:
+            continue
+        _replace_uses(b, v, first[key])
+        changed = True
+    return changed
+
+
 def eliminate_dead_code(b):
     """Drops nodes and constants whose outputs nothing reads."""
     changed = True
@@ -471,6 +522,7 @@ def eliminate_dead_code(b):
 
 def run_passes(b):
     while (simplify_shape_ops(b) or sink_transposes(b) or drop_implicit_broadcasts(b) or shrink_broadcast_constants(b)
-           or fuse_reductions(b) or eliminate_common_subexpressions(b) or fuse_layer_norm(b) or fuse_gelu(b)):
+           or fuse_reductions(b) or eliminate_common_subexpressions(b) or fuse_layer_norm(b) or fuse_gelu(b)
+           or unbatch_matmul_weights(b) or share_identical_constants(b)):
         eliminate_dead_code(b)
     eliminate_dead_code(b)

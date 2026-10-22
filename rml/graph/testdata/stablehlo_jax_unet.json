@@ -45,11 +45,8 @@
     {"name": "v104", "dtype": "f32", "shape": [2, 1, 1]},
     {"name": "v105", "dtype": "f32", "shape": []},
     {"name": "v106", "dtype": "f32", "shape": [4, 1, 1]},
-    {"name": "v107", "dtype": "f32", "shape": []},
     {"name": "v108", "dtype": "f32", "shape": [4, 1, 1]},
-    {"name": "v109", "dtype": "f32", "shape": []},
     {"name": "v110", "dtype": "f32", "shape": [2, 1, 1]},
-    {"name": "v111", "dtype": "f32", "shape": []},
     {"name": "v112", "dtype": "f32", "shape": []}
   ],
   "inputs": [0, 1],
@@ -66,12 +63,9 @@
     {"value": 39, "data": [0.037379585206508636, -0.29866865277290344]},
     {"value": 40, "data": [0.0]},
     {"value": 41, "data": [-0.1860925853252411, 0.0003488698566798121, -0.12013867497444153, -0.0611126646399498]},
-    {"value": 42, "data": [0.0]},
-    {"value": 43, "data": [0.12184090167284012, -0.1290227323770523, 0.03673572838306427, -0.07636938989162445]},
-    {"value": 44, "data": [0.0]},
-    {"value": 45, "data": [0.020454414188861847, 0.11083290725946426]},
-    {"value": 46, "data": [0.0]},
-    {"value": 47, "data": [-0.43890485167503357]}
+    {"value": 42, "data": [0.12184090167284012, -0.1290227323770523, 0.03673572838306427, -0.07636938989162445]},
+    {"value": 43, "data": [0.020454414188861847, 0.11083290725946426]},
+    {"value": 44, "data": [-0.43890485167503357]}
   ],
   "nodes": [
     {"op": "reshape", "inputs": [1], "outputs": [2], "attrs": {"shape": [2, 1]}},
@@ -88,10 +82,10 @@
     {"op": "add", "inputs": [13, 14], "outputs": [15], "attrs": {}},
     {"op": "conv2d", "inputs": [15, 16], "outputs": [17], "attrs": {"stride": 2, "padding": 1}},
     {"op": "add", "inputs": [17, 41], "outputs": [18], "attrs": {}},
-    {"op": "maximum", "inputs": [18, 42], "outputs": [19], "attrs": {}},
+    {"op": "maximum", "inputs": [18, 40], "outputs": [19], "attrs": {}},
     {"op": "conv2d", "inputs": [19, 20], "outputs": [21], "attrs": {"stride": 1, "padding": 1}},
-    {"op": "add", "inputs": [21, 43], "outputs": [22], "attrs": {}},
-    {"op": "maximum", "inputs": [22, 44], "outputs": [23], "attrs": {}},
+    {"op": "add", "inputs": [21, 42], "outputs": [22], "attrs": {}},
+    {"op": "maximum", "inputs": [22, 40], "outputs": [23], "attrs": {}},
     {"op": "reshape", "inputs": [23], "outputs": [24], "attrs": {"shape": [2, 4, 4, 1, 4]}},
     {"op": "broadcast_to", "inputs": [24], "outputs": [25], "attrs": {"shape": [2, 4, 4, 2, 4]}},
     {"op": "reshape", "inputs": [25], "outputs": [26], "attrs": {"shape": [2, 4, 8, 4, 1]}},
@@ -99,9 +93,9 @@
     {"op": "reshape", "inputs": [27], "outputs": [28], "attrs": {"shape": [2, 4, 8, 8]}},
     {"op": "concat", "inputs": [28, 15], "outputs": [29], "attrs": {"axis": 1}},
     {"op": "conv2d", "inputs": [29, 30], "outputs": [31], "attrs": {"stride": 1, "padding": 1}},
-    {"op": "add", "inputs": [31, 45], "outputs": [32], "attrs": {}},
-    {"op": "maximum", "inputs": [32, 46], "outputs": [33], "attrs": {}},
+    {"op": "add", "inputs": [31, 43], "outputs": [32], "attrs": {}},
+    {"op": "maximum", "inputs": [32, 40], "outputs": [33], "attrs": {}},
     {"op": "conv2d", "inputs": [33, 34], "outputs": [35], "attrs": {"stride": 1, "padding": 0}},
-    {"op": "add", "inputs": [35, 47], "outputs": [36], "attrs": {}}
+    {"op": "add", "inputs": [35, 44], "outputs": [36], "attrs": {}}
   ]
 }

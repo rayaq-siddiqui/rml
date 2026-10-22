@@ -26,7 +26,6 @@
     {"name": "v45", "dtype": "f32", "shape": []},
     {"name": "v46", "dtype": "f32", "shape": [3]},
     {"name": "v47", "dtype": "f32", "shape": [8]},
-    {"name": "v48", "dtype": "f32", "shape": []},
     {"name": "v49", "dtype": "f32", "shape": [3]}
   ],
   "inputs": [0, 1],
@@ -40,8 +39,7 @@
     {"value": 20, "data": [0.0]},
     {"value": 21, "data": [-0.09234414249658585, 0.2424098253250122, 0.2914946377277374]},
     {"value": 22, "data": [-0.4114153981208801, -0.05226770043373108, -0.21212854981422424, 0.26045265793800354, -0.35999298095703125, -0.34571775794029236, -0.3107280731201172, 0.385875940322876]},
-    {"value": 23, "data": [0.0]},
-    {"value": 24, "data": [0.2603653073310852, 0.08175303041934967, -0.2771182954311371]}
+    {"value": 23, "data": [0.2603653073310852, 0.08175303041934967, -0.2771182954311371]}
   ],
   "nodes": [
     {"op": "matmul", "inputs": [0, 2], "outputs": [3], "attrs": {}},
@@ -51,9 +49,9 @@
     {"op": "add", "inputs": [7, 21], "outputs": [8], "attrs": {}},
     {"op": "matmul", "inputs": [1, 9], "outputs": [10], "attrs": {}},
     {"op": "add", "inputs": [10, 22], "outputs": [11], "attrs": {}},
-    {"op": "maximum", "inputs": [11, 23], "outputs": [12], "attrs": {}},
+    {"op": "maximum", "inputs": [11, 20], "outputs": [12], "attrs": {}},
     {"op": "matmul", "inputs": [12, 13], "outputs": [14], "attrs": {}},
-    {"op": "add", "inputs": [14, 24], "outputs": [15], "attrs": {}},
+    {"op": "add", "inputs": [14, 23], "outputs": [15], "attrs": {}},
     {"op": "mul", "inputs": [8, 15], "outputs": [16], "attrs": {}},
     {"op": "reduce_sum", "inputs": [16], "outputs": [17], "attrs": {"axes": [1], "keep_dims": false}},
     {"op": "reshape", "inputs": [17], "outputs": [18], "attrs": {"shape": [2]}}

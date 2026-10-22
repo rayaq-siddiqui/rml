@@ -23,7 +23,6 @@
     {"name": "v66", "dtype": "f32", "shape": []},
     {"name": "v67", "dtype": "f32", "shape": []},
     {"name": "v68", "dtype": "f32", "shape": [4]},
-    {"name": "v69", "dtype": "f32", "shape": []},
     {"name": "v70", "dtype": "f32", "shape": [2]}
   ],
   "inputs": [0, 1],
@@ -34,8 +33,7 @@
     {"value": 17, "data": [0.0]},
     {"value": 18, "data": [1.0]},
     {"value": 19, "data": [0.33610865473747253, -0.07483737915754318, 0.5654476881027222, -0.5155384540557861]},
-    {"value": 20, "data": [1.0]},
-    {"value": 21, "data": [-0.45484763383865356, 0.3262559473514557]}
+    {"value": 20, "data": [-0.45484763383865356, 0.3262559473514557]}
   ],
   "nodes": [
     {"op": "matmul", "inputs": [1, 0], "outputs": [2], "attrs": {}},
@@ -48,8 +46,8 @@
     {"op": "matmul", "inputs": [1, 9], "outputs": [10], "attrs": {}},
     {"op": "reshape", "inputs": [10], "outputs": [11], "attrs": {"shape": [12, 4]}},
     {"op": "matmul", "inputs": [11, 12], "outputs": [13], "attrs": {}},
-    {"op": "mul", "inputs": [13, 20], "outputs": [14], "attrs": {}},
-    {"op": "add", "inputs": [14, 21], "outputs": [15], "attrs": {}},
+    {"op": "mul", "inputs": [13, 18], "outputs": [14], "attrs": {}},
+    {"op": "add", "inputs": [14, 20], "outputs": [15], "attrs": {}},
     {"op": "reshape", "inputs": [15], "outputs": [16], "attrs": {"shape": [2, 6, 2]}}
   ]
 }

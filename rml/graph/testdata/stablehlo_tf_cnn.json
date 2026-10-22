@@ -28,8 +28,7 @@
     {"name": "v73", "dtype": "f32", "shape": [5]},
     {"name": "v74", "dtype": "f32", "shape": [3, 1, 1]},
     {"name": "v75", "dtype": "f32", "shape": []},
-    {"name": "v76", "dtype": "f32", "shape": [4, 1, 1]},
-    {"name": "v77", "dtype": "f32", "shape": []}
+    {"name": "v76", "dtype": "f32", "shape": [4, 1, 1]}
   ],
   "inputs": [0],
   "outputs": [17],
@@ -40,8 +39,7 @@
     {"value": 22, "data": [-0.13105884194374084, 0.16906525194644928, 0.20083409547805786, 0.16743561625480652, 0.21584542095661163]},
     {"value": 23, "data": [-0.22400109469890594, -0.09867871552705765, -0.2911023795604706]},
     {"value": 24, "data": [0.0]},
-    {"value": 25, "data": [0.18781425058841705, -0.07211148738861084, -0.11687176674604416, -0.14468052983283997]},
-    {"value": 26, "data": [0.0]}
+    {"value": 25, "data": [0.18781425058841705, -0.07211148738861084, -0.11687176674604416, -0.14468052983283997]}
   ],
   "nodes": [
     {"op": "conv2d", "inputs": [0, 1], "outputs": [2], "attrs": {"stride": 1, "padding": 1}},
@@ -50,7 +48,7 @@
     {"op": "max_pool2d", "inputs": [19], "outputs": [3], "attrs": {"kernel": 2, "stride": 2}},
     {"op": "conv2d", "inputs": [3, 4], "outputs": [5], "attrs": {"stride": 1, "padding": 1}},
     {"op": "add", "inputs": [5, 25], "outputs": [20], "attrs": {}},
-    {"op": "maximum", "inputs": [20, 26], "outputs": [21], "attrs": {}},
+    {"op": "maximum", "inputs": [20, 24], "outputs": [21], "attrs": {}},
     {"op": "max_pool2d", "inputs": [21], "outputs": [6], "attrs": {"kernel": 2, "stride": 2}},
     {"op": "reshape", "inputs": [6], "outputs": [7], "attrs": {"shape": [2, 16]}},
     {"op": "matmul", "inputs": [7, 8], "outputs": [9], "attrs": {}},

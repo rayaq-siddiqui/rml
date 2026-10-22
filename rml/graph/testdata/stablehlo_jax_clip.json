@@ -42,7 +42,6 @@
     {"name": "v93", "dtype": "f32", "shape": [2, 1, 1]},
     {"name": "v94", "dtype": "f32", "shape": []},
     {"name": "v95", "dtype": "f32", "shape": [3]},
-    {"name": "v96", "dtype": "f32", "shape": []},
     {"name": "v97", "dtype": "f32", "shape": []},
     {"name": "v98", "dtype": "f32", "shape": [3]},
     {"name": "v99", "dtype": "f32", "shape": []}
@@ -57,10 +56,9 @@
     {"value": 36, "data": [-0.0935778021812439, -0.28957557678222656]},
     {"value": 37, "data": [0.0]},
     {"value": 38, "data": [0.17552006244659424, 0.03168262541294098, -0.16411754488945007]},
-    {"value": 39, "data": [0.0]},
-    {"value": 40, "data": [11.0]},
-    {"value": 41, "data": [0.28914251923561096, -0.04859061911702156, 0.4819660484790802]},
-    {"value": 42, "data": [10.0]}
+    {"value": 39, "data": [11.0]},
+    {"value": 40, "data": [0.28914251923561096, -0.04859061911702156, 0.4819660484790802]},
+    {"value": 41, "data": [10.0]}
   ],
   "nodes": [
     {"op": "conv2d", "inputs": [0, 2], "outputs": [3], "attrs": {"stride": 1, "padding": 1}},
@@ -71,8 +69,8 @@
     {"op": "matmul", "inputs": [7, 8], "outputs": [9], "attrs": {}},
     {"op": "add", "inputs": [9, 38], "outputs": [10], "attrs": {}},
     {"op": "convert", "inputs": [1], "outputs": [11], "attrs": {"dtype": "f32"}},
-    {"op": "less", "inputs": [11, 39], "outputs": [12], "attrs": {}},
-    {"op": "add", "inputs": [11, 40], "outputs": [13], "attrs": {}},
+    {"op": "less", "inputs": [11, 37], "outputs": [12], "attrs": {}},
+    {"op": "add", "inputs": [11, 39], "outputs": [13], "attrs": {}},
     {"op": "where", "inputs": [12, 13, 11], "outputs": [14], "attrs": {}},
     {"op": "reshape", "inputs": [14], "outputs": [15], "attrs": {"shape": [2, 4, 1]}},
     {"op": "convert", "inputs": [15], "outputs": [16], "attrs": {"dtype": "i32"}},
@@ -80,7 +78,7 @@
     {"op": "gather", "inputs": [18, 17], "outputs": [19], "attrs": {"axis": 0}},
     {"op": "reduce_sum", "inputs": [19], "outputs": [20], "attrs": {"axes": [1], "keep_dims": false}},
     {"op": "matmul", "inputs": [20, 21], "outputs": [22], "attrs": {}},
-    {"op": "add", "inputs": [22, 41], "outputs": [23], "attrs": {}},
+    {"op": "add", "inputs": [22, 40], "outputs": [23], "attrs": {}},
     {"op": "mul", "inputs": [10, 10], "outputs": [24], "attrs": {}},
     {"op": "reduce_sum", "inputs": [24], "outputs": [25], "attrs": {"axes": [1], "keep_dims": true}},
     {"op": "sqrt", "inputs": [25], "outputs": [26], "attrs": {}},
@@ -89,7 +87,7 @@
     {"op": "reduce_sum", "inputs": [28], "outputs": [29], "attrs": {"axes": [1], "keep_dims": true}},
     {"op": "sqrt", "inputs": [29], "outputs": [30], "attrs": {}},
     {"op": "div", "inputs": [23, 30], "outputs": [31], "attrs": {}},
-    {"op": "mul", "inputs": [42, 27], "outputs": [32], "attrs": {}},
+    {"op": "mul", "inputs": [41, 27], "outputs": [32], "attrs": {}},
     {"op": "transpose", "inputs": [31], "outputs": [33], "attrs": {"perm": [1, 0]}},
     {"op": "matmul", "inputs": [32, 33], "outputs": [34], "attrs": {}},
     {"op": "reshape", "inputs": [34], "outputs": [35], "attrs": {"shape": [2, 2]}}

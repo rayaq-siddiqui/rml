@@ -19,7 +19,6 @@
     {"name": "v32", "dtype": "f32", "shape": [2, 8]},
     {"name": "v34", "dtype": "f32", "shape": [1, 8]},
     {"name": "v35", "dtype": "f32", "shape": [2, 8]},
-    {"name": "v36", "dtype": "f32", "shape": []},
     {"name": "v37", "dtype": "f32", "shape": [2, 8]},
     {"name": "v41", "dtype": "f32", "shape": [8, 3]},
     {"name": "v42", "dtype": "f32", "shape": [2, 3]},
@@ -29,7 +28,7 @@
     {"name": "v47", "dtype": "f32", "shape": [2]}
   ],
   "inputs": [0, 1],
-  "outputs": [23],
+  "outputs": [22],
   "constants": [
     {"value": 2, "tensor": "const.2"},
     {"value": 4, "data": [0.3765850067138672, 0.29814597964286804, 0.3803624212741852, -0.3034663200378418, -0.42294445633888245, 0.26534798741340637, 0.11137602478265762, 0.2687418758869171]},
@@ -38,9 +37,8 @@
     {"value": 10, "data": [-0.09234414249658585, 0.2424098253250122, 0.2914946377277374]},
     {"value": 12, "tensor": "const.12"},
     {"value": 14, "data": [-0.4114153981208801, -0.05226770043373108, -0.21212854981422424, 0.26045265793800354, -0.35999298095703125, -0.34571775794029236, -0.3107280731201172, 0.385875940322876]},
-    {"value": 16, "data": [0.0]},
-    {"value": 18, "tensor": "const.18"},
-    {"value": 20, "data": [0.2603653073310852, 0.08175303041934967, -0.2771182954311371]}
+    {"value": 17, "tensor": "const.17"},
+    {"value": 19, "data": [0.2603653073310852, 0.08175303041934967, -0.2771182954311371]}
   ],
   "nodes": [
     {"op": "matmul", "inputs": [0, 2], "outputs": [3], "attrs": {}},
@@ -50,10 +48,10 @@
     {"op": "add", "inputs": [9, 10], "outputs": [11], "attrs": {}},
     {"op": "matmul", "inputs": [1, 12], "outputs": [13], "attrs": {}},
     {"op": "add", "inputs": [13, 14], "outputs": [15], "attrs": {}},
-    {"op": "maximum", "inputs": [15, 16], "outputs": [17], "attrs": {}},
-    {"op": "matmul", "inputs": [17, 18], "outputs": [19], "attrs": {}},
-    {"op": "add", "inputs": [19, 20], "outputs": [21], "attrs": {}},
-    {"op": "mul", "inputs": [11, 21], "outputs": [22], "attrs": {}},
-    {"op": "reduce_sum", "inputs": [22], "outputs": [23], "attrs": {"axes": [1], "keep_dims": false}}
+    {"op": "maximum", "inputs": [15, 6], "outputs": [16], "attrs": {}},
+    {"op": "matmul", "inputs": [16, 17], "outputs": [18], "attrs": {}},
+    {"op": "add", "inputs": [18, 19], "outputs": [20], "attrs": {}},
+    {"op": "mul", "inputs": [11, 20], "outputs": [21], "attrs": {}},
+    {"op": "reduce_sum", "inputs": [21], "outputs": [22], "attrs": {"axes": [1], "keep_dims": false}}
   ]
 }

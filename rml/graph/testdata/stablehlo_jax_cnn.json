@@ -29,7 +29,6 @@
     {"name": "v64", "dtype": "f32", "shape": [3, 1, 1]},
     {"name": "v65", "dtype": "f32", "shape": []},
     {"name": "v66", "dtype": "f32", "shape": [4, 1, 1]},
-    {"name": "v67", "dtype": "f32", "shape": []},
     {"name": "v68", "dtype": "f32", "shape": [5]},
     {"name": "v69", "dtype": "f32", "shape": []}
   ],
@@ -42,9 +41,8 @@
     {"value": 23, "data": [-0.22400109469890594, -0.09867871552705765, -0.2911023795604706]},
     {"value": 24, "data": [0.0]},
     {"value": 25, "data": [0.18781425058841705, -0.07211148738861084, -0.11687176674604416, -0.14468052983283997]},
-    {"value": 26, "data": [0.0]},
-    {"value": 27, "data": [-0.13105884194374084, 0.16906525194644928, 0.20083409547805786, 0.16743561625480652, 0.21584542095661163]},
-    {"value": 28, "tensor": "const.28"}
+    {"value": 26, "data": [-0.13105884194374084, 0.16906525194644928, 0.20083409547805786, 0.16743561625480652, 0.21584542095661163]},
+    {"value": 27, "tensor": "const.27"}
   ],
   "nodes": [
     {"op": "conv2d", "inputs": [0, 1], "outputs": [2], "attrs": {"stride": 1, "padding": 1}},
@@ -53,13 +51,13 @@
     {"op": "max_pool2d", "inputs": [4], "outputs": [5], "attrs": {"kernel": 2, "stride": 2}},
     {"op": "conv2d", "inputs": [5, 6], "outputs": [7], "attrs": {"stride": 1, "padding": 1}},
     {"op": "add", "inputs": [7, 25], "outputs": [8], "attrs": {}},
-    {"op": "maximum", "inputs": [8, 26], "outputs": [9], "attrs": {}},
+    {"op": "maximum", "inputs": [8, 24], "outputs": [9], "attrs": {}},
     {"op": "max_pool2d", "inputs": [9], "outputs": [10], "attrs": {"kernel": 2, "stride": 2}},
     {"op": "reshape", "inputs": [10], "outputs": [11], "attrs": {"shape": [2, 16]}},
     {"op": "matmul", "inputs": [11, 12], "outputs": [13], "attrs": {}},
-    {"op": "add", "inputs": [13, 27], "outputs": [14], "attrs": {}},
+    {"op": "add", "inputs": [13, 26], "outputs": [14], "attrs": {}},
     {"op": "reduce_max", "inputs": [14], "outputs": [15], "attrs": {"axes": [1], "keep_dims": false}},
-    {"op": "maximum", "inputs": [28, 15], "outputs": [16], "attrs": {}},
+    {"op": "maximum", "inputs": [27, 15], "outputs": [16], "attrs": {}},
     {"op": "reshape", "inputs": [16], "outputs": [17], "attrs": {"shape": [2, 1]}},
     {"op": "sub", "inputs": [14, 17], "outputs": [18], "attrs": {}},
     {"op": "exp", "inputs": [18], "outputs": [19], "attrs": {}},

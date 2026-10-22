@@ -41,9 +41,6 @@
     {"name": "v80", "dtype": "f32", "shape": [2, 5, 2]},
     {"name": "v81", "dtype": "f32", "shape": []},
     {"name": "v82", "dtype": "f32", "shape": [4]},
-    {"name": "v83", "dtype": "f32", "shape": [4]},
-    {"name": "v84", "dtype": "f32", "shape": [4]},
-    {"name": "v85", "dtype": "f32", "shape": [4]},
     {"name": "v86", "dtype": "f32", "shape": [2]}
   ],
   "inputs": [0],
@@ -53,10 +50,7 @@
     {"value": 31, "data": [-0.33059900999069214, -0.4801166355609894, 0.16921427845954895, -0.28842422366142273, 0.2261173129081726, 0.468635231256485, 0.24019064009189606, -0.3636997938156128]},
     {"value": 36, "data": [0.0]},
     {"value": 37, "data": [0.6065306663513184, 0.8730862736701965, 0.9638300538063049, 0.9900498390197754]},
-    {"value": 38, "data": [0.6065306663513184, 0.8730862736701965, 0.9638300538063049, 0.9900498390197754]},
-    {"value": 39, "data": [0.6065306663513184, 0.8730862736701965, 0.9638300538063049, 0.9900498390197754]},
-    {"value": 40, "data": [0.6065306663513184, 0.8730862736701965, 0.9638300538063049, 0.9900498390197754]},
-    {"value": 41, "data": [-0.018594034016132355, -0.13421958684921265]}
+    {"value": 38, "data": [-0.018594034016132355, -0.13421958684921265]}
   ],
   "nodes": [
     {"op": "reshape", "inputs": [0], "outputs": [1], "attrs": {"shape": [10, 3]}},
@@ -71,17 +65,17 @@
     {"op": "reshape", "inputs": [10], "outputs": [11], "attrs": {"shape": [2, 4]}},
     {"op": "add", "inputs": [9, 11], "outputs": [12], "attrs": {}},
     {"op": "reshape", "inputs": [12], "outputs": [13], "attrs": {"shape": [2, 1, 4]}},
-    {"op": "mul", "inputs": [38, 12], "outputs": [14], "attrs": {}},
+    {"op": "mul", "inputs": [37, 12], "outputs": [14], "attrs": {}},
     {"op": "slice", "inputs": [4], "outputs": [15], "attrs": {"axes": [0, 1, 2], "starts": [0, 2, 0], "ends": [2, 3, 4], "steps": [1, 1, 1]}},
     {"op": "reshape", "inputs": [15], "outputs": [16], "attrs": {"shape": [2, 4]}},
     {"op": "add", "inputs": [14, 16], "outputs": [17], "attrs": {}},
     {"op": "reshape", "inputs": [17], "outputs": [18], "attrs": {"shape": [2, 1, 4]}},
-    {"op": "mul", "inputs": [39, 17], "outputs": [19], "attrs": {}},
+    {"op": "mul", "inputs": [37, 17], "outputs": [19], "attrs": {}},
     {"op": "slice", "inputs": [4], "outputs": [20], "attrs": {"axes": [0, 1, 2], "starts": [0, 3, 0], "ends": [2, 4, 4], "steps": [1, 1, 1]}},
     {"op": "reshape", "inputs": [20], "outputs": [21], "attrs": {"shape": [2, 4]}},
     {"op": "add", "inputs": [19, 21], "outputs": [22], "attrs": {}},
     {"op": "reshape", "inputs": [22], "outputs": [23], "attrs": {"shape": [2, 1, 4]}},
-    {"op": "mul", "inputs": [40, 22], "outputs": [24], "attrs": {}},
+    {"op": "mul", "inputs": [37, 22], "outputs": [24], "attrs": {}},
     {"op": "slice", "inputs": [4], "outputs": [25], "attrs": {"axes": [0, 1, 2], "starts": [0, 4, 0], "ends": [2, 5, 4], "steps": [1, 1, 1]}},
     {"op": "reshape", "inputs": [25], "outputs": [26], "attrs": {"shape": [2, 4]}},
     {"op": "add", "inputs": [24, 26], "outputs": [27], "attrs": {}},
@@ -90,7 +84,7 @@
     {"op": "reshape", "inputs": [29], "outputs": [30], "attrs": {"shape": [10, 4]}},
     {"op": "matmul", "inputs": [30, 31], "outputs": [32], "attrs": {}},
     {"op": "reshape", "inputs": [32], "outputs": [33], "attrs": {"shape": [2, 5, 2]}},
-    {"op": "add", "inputs": [33, 41], "outputs": [34], "attrs": {}},
+    {"op": "add", "inputs": [33, 38], "outputs": [34], "attrs": {}},
     {"op": "reshape", "inputs": [34], "outputs": [35], "attrs": {"shape": [2, 5, 2]}}
   ]
 }
