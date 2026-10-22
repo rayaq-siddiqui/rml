@@ -100,6 +100,28 @@ def _inline_resources(text):
     return re.sub(r"dense_resource<([^>]+)>", literal, text[:start])
 
 
+_PACKED_BOOLS = re.compile(r'dense<"0x([0-9A-Fa-f]+)">(\s*:\s*tensor<((?:\d+x)*)i1>)')
+
+
+def _unpack_bools(text):
+    """Rewrites bit-packed i1 hex literals (TensorFlow prints them so) with one byte per element.
+
+    MLIR's parser in jaxlib reads i1 hex data as one byte per element; a
+    literal with exactly one bit per element is the packed form, lowest bit
+    first.
+    """
+
+    def unpack(m):
+        numel = int(np.prod([int(d) for d in m[3].split("x") if d])) if m[3] else 1
+        data = bytes.fromhex(m[1])
+        if len(data) == numel or len(data) * 8 < numel or numel == 1:
+            return m[0]
+        bits = np.unpackbits(np.frombuffer(data, np.uint8), bitorder="little")[:numel]
+        return f'dense<"0x{bits.astype(np.uint8).tobytes().hex().upper()}">{m[2]}'
+
+    return _PACKED_BOOLS.sub(unpack, text)
+
+
 def _dense(attr):
     a = ir.DenseElementsAttr(attr)
     t = ir.ShapedType(a.type)
@@ -548,7 +570,7 @@ def export(text, constants, inputs, producer):
     @main's leading arguments are `constants` (arrays stored as weights) and the
     rest are graph inputs, with `inputs` as their example values.
     """
-    module, context = parse(_inline_resources(text))
+    module, context = parse(_unpack_bools(_inline_resources(text)))
     b = Builder(producer)
     with context:
         imp = _Importer(module, b)
