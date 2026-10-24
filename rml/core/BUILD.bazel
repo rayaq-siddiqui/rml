@@ -1,4 +1,4 @@
-load("//rml/copts:rml.bzl", "rml_cc_library", "rml_cc_test")
+load("//rml/copts:rml.bzl", "rml_cc_benchmark", "rml_cc_library", "rml_cc_test")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -154,5 +154,10 @@ rml_cc_library(
 
 rml_cc_test(
     name = "thread_pool_test",
+    deps = [":thread_pool"],
+)
+
+rml_cc_benchmark(
+    name = "thread_pool_benchmark",
     deps = [":thread_pool"],
 )
