@@ -1,6 +1,6 @@
 # Python packages for tools/rml_export and tools/bench_frameworks.py. Install
 # into a virtualenv; the C++ library never needs them.
-#   python3 -m venv ~/.venvs/rml-export
+#   python3.12 -m venv ~/.venvs/rml-export   (Python 3.12 or newer)
 #   ~/.venvs/rml-export/bin/pip install -r tools/requirements-export.txt
 numpy==2.5.4
 torch==2.14.1

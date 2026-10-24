@@ -265,7 +265,7 @@ framework has two routes into the format. One reads the framework's own traced g
 the MLIR dialect all three lower to (torch-mlir, `jax.export`, XLA's StableHLO stage).
 
 ```sh
-python3 -m venv ~/.venvs/rml-export
+python3.12 -m venv ~/.venvs/rml-export   # numpy 2.5 and the pinned frameworks need Python 3.12+
 ~/.venvs/rml-export/bin/pip install -r tools/requirements-export.txt
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py   # re-export rml/graph/testdata
 bazel test //rml/graph:golden_test
