@@ -299,9 +299,8 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
   const std::int64_t row_blocks = (m + kMc - 1) / kMc;
   const std::int64_t col_chunks = (n + kNc - 1) / kNc;
   const std::int64_t padded_n = col_chunks * kNc;
-  const std::int64_t unit_n = UnitColumns(row_blocks, (n + kNr - 1) / kNr, kNc / kNr,
-                                          pool.num_threads()) *
-                              kNr;
+  const std::int64_t unit_n =
+      UnitColumns(row_blocks, (n + kNr - 1) / kNr, kNc / kNr, pool.num_threads()) * kNr;
   const std::int64_t unit_chunks = (n + unit_n - 1) / unit_n;
   std::vector<float> own_b(
       prepacked != nullptr ? 0 : static_cast<std::size_t>(std::min(k, kKc) * padded_n));
