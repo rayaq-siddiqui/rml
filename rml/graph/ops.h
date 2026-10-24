@@ -31,7 +31,11 @@ struct CompiledOp {
 
 // Validates `node` against the types of its inputs and returns its output
 // types and kernel. The node must list as many outputs as the op produces.
-Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs);
+// `constants` holds, for each input that is a graph constant, its tensor (else
+// null, or the span is empty): a kernel may prepare such an input once, as
+// matmul packs a constant weight for its GEMM.
+Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs,
+                               std::span<const Tensor* const> constants = {});
 
 // How an operand of a broadcasting binary op lies against the op's output
 // viewed as [rows, last axis]: the whole output shape, a row repeated per row,

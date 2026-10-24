@@ -223,6 +223,31 @@ TEST(ExecutorTest, MatMulBroadcastsBatchesAndVectors) {
   ExpectTensorNear(RunOne("matmul", {v, b}, DType::kF32, Shape{5}), linalg::MatMulRef(v, b), 1e-5f);
 }
 
+TEST(ExecutorTest, MatMulAgainstAConstantWeightPacksItOnce) {
+  // 48 rows of A: enough that the weight is packed when the graph loads.
+  const Tensor a = Sample(Shape{2, 24, 7});
+  const Tensor w = Sample(Shape{7, 5}, 0.5f, 0.1f);
+  Json data = Json::array();
+  for (std::int64_t i = 0; i < w.numel(); ++i) data.push_back(w.data<float>()[i]);
+  const Json j = {{"format", "rml-graph"},
+                  {"version", 1},
+                  {"values",
+                   {TypeJson(DType::kF32, a.shape()), TypeJson(DType::kF32, w.shape()),
+                    TypeJson(DType::kF32, Shape{2, 24, 5})}},
+                  {"inputs", {0}},
+                  {"outputs", {2}},
+                  {"constants", {{{"value", 1}, {"data", data}}}},
+                  {"nodes", {{{"op", "matmul"}, {"inputs", {0, 1}}, {"outputs", {2}}}}}};
+  Expected<Executor> e = Build(j);
+  ASSERT_TRUE(e.has_value()) << e.status().ToString();
+  const std::vector<Tensor> inputs = {a};
+  for (int run = 0; run < 2; ++run) {
+    Expected<std::vector<Tensor>> out = e->Run(inputs);
+    ASSERT_TRUE(out.has_value()) << out.status().ToString();
+    ExpectTensorNear((*out)[0], linalg::MatMulRef(a, w), 1e-5f);
+  }
+}
+
 TEST(ExecutorTest, ShapeOps) {
   const Tensor x = Tensor::Arange(6).Reshape({2, 3});
   ExpectTensorNear(RunOne("reshape", {x}, DType::kF32, Shape{3, 2}, {{"shape", {3, 2}}}),

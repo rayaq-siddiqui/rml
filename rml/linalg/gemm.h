@@ -12,6 +12,7 @@
 // threaded.
 
 #include <cstdint>
+#include <vector>
 
 #include "rml/core/thread_pool.h"
 
@@ -46,6 +47,38 @@ void GemmRef(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha
 // Splits C across `pool`.
 void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha = 1.0f,
           float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
+
+namespace internal {
+enum class GemmKernel;
+}  // namespace internal
+
+// A right-hand matrix B packed once for repeated products, such as a model's
+// constant weight: Gemm otherwise repacks B on every call when A has more
+// rows than the streaming path takes. The packing is for the kernel chosen
+// when it was made. `b` must stay alive and unchanged while this is used,
+// since products with few rows read it directly.
+class PackedB {
+ public:
+  explicit PackedB(MatrixView b);
+  PackedB(MatrixView b, internal::GemmKernel kernel);
+
+  MatrixView view() const { return b_; }
+  internal::GemmKernel kernel() const { return kernel_; }
+  const float* data() const { return packed_.data(); }
+
+ private:
+  MatrixView b_;
+  internal::GemmKernel kernel_;
+  std::vector<float> packed_;
+};
+
+// Gemm against a packed B. Same contract as Gemm; a.cols must equal b's rows.
+void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, float alpha = 1.0f,
+                 float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
+
+// Whether Gemm packs B for an A of `rows` rows: only then is a PackedB worth
+// making.
+bool GemmPacksB(std::int64_t rows);
 
 namespace internal {
 

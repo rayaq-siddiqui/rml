@@ -26,7 +26,11 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
   std::vector<int> last_reader(num_values, -1);
   std::vector<bool> pinned(num_values, false);
   for (int id : graph.outputs) pinned[static_cast<std::size_t>(id)] = true;
-  for (const auto& [id, tensor] : graph.constants) pinned[static_cast<std::size_t>(id)] = true;
+  std::map<int, const Tensor*> constants;
+  for (const auto& [id, tensor] : graph.constants) {
+    pinned[static_cast<std::size_t>(id)] = true;
+    constants[id] = &tensor;
+  }
 
   std::map<int, const FusedGroup*> group_at;  // First node of a group -> the group.
   std::vector<FusedGroup> groups;
@@ -48,11 +52,14 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
     }
     const Node& node = graph.nodes[n];
     std::vector<ValueInfo> in;
+    std::vector<const Tensor*> constant_inputs;
     for (int id : node.inputs) {
       in.push_back(graph.values[static_cast<std::size_t>(id)]);
       last_reader[static_cast<std::size_t>(id)] = step_index;
+      const auto it = constants.find(id);
+      constant_inputs.push_back(it == constants.end() ? nullptr : it->second);
     }
-    Expected<CompiledOp> op = CompileOp(node, in);
+    Expected<CompiledOp> op = CompileOp(node, in, constant_inputs);
     if (!op) return op.status();
     e.steps_.push_back(Step{{node.op, 1}, std::move(op->kernel), node.inputs, node.outputs, {}});
   }

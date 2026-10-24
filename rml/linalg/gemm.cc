@@ -240,9 +240,29 @@ void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c,
   }
 }
 
+// B packed for Kernel: for each k slice starting at p0, its panels of
+// `padded_n` columns at offset p0 * padded_n, as Blocked packs them.
+template <class Kernel>
+std::vector<float> PackAllB(const MatrixView& b) {
+  const std::int64_t n = b.cols;
+  const std::int64_t k = b.rows;
+  const std::int64_t col_chunks = (n + kNc - 1) / kNc;
+  const std::int64_t padded_n = col_chunks * kNc;
+  std::vector<float> out(static_cast<std::size_t>(k * padded_n));
+  for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
+    const std::int64_t kc = std::min(kKc, k - p0);
+    float* slice = out.data() + p0 * padded_n;
+    for (std::int64_t j0 = 0; j0 < n; j0 += kNc) {
+      PackB<Kernel::kNr>(b, p0, kc, j0, std::min(kNc, n - j0), slice + j0 * kc);
+    }
+  }
+  return out;
+}
+
+// `prepacked` is B packed by PackAllB<Kernel>, or null to pack it here.
 template <class Kernel>
 void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
-             float beta, ThreadPool& pool) {
+             float beta, ThreadPool& pool, const float* prepacked = nullptr) {
   constexpr std::int64_t kMr = Kernel::kMr;
   constexpr std::int64_t kNr = Kernel::kNr;
   static_assert(kMc % kMr == 0 && kNc % kNr == 0);
@@ -252,17 +272,21 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
   const std::int64_t row_blocks = (m + kMc - 1) / kMc;
   const std::int64_t col_chunks = (n + kNc - 1) / kNc;
   const std::int64_t padded_n = col_chunks * kNc;
-  std::vector<float> packed_b(static_cast<std::size_t>(std::min(k, kKc) * padded_n));
+  std::vector<float> own_b(
+      prepacked != nullptr ? 0 : static_cast<std::size_t>(std::min(k, kKc) * padded_n));
   for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
     const std::int64_t kc = std::min(kKc, k - p0);
-    // Packing is a copy: thread it only when B's panel is large.
-    const std::int64_t pack_grain = kc * n >= kParallelPackElements ? 1 : col_chunks;
-    pool.ParallelFor(0, col_chunks, pack_grain, [&](std::int64_t begin, std::int64_t end) {
-      for (std::int64_t chunk = begin; chunk < end; ++chunk) {
-        const std::int64_t j0 = chunk * kNc;
-        PackB<kNr>(b, p0, kc, j0, std::min(kNc, n - j0), packed_b.data() + j0 * kc);
-      }
-    });
+    const float* packed_b = prepacked != nullptr ? prepacked + p0 * padded_n : own_b.data();
+    if (prepacked == nullptr) {
+      // Packing is a copy: thread it only when B's panel is large.
+      const std::int64_t pack_grain = kc * n >= kParallelPackElements ? 1 : col_chunks;
+      pool.ParallelFor(0, col_chunks, pack_grain, [&](std::int64_t begin, std::int64_t end) {
+        for (std::int64_t chunk = begin; chunk < end; ++chunk) {
+          const std::int64_t j0 = chunk * kNc;
+          PackB<kNr>(b, p0, kc, j0, std::min(kNc, n - j0), own_b.data() + j0 * kc);
+        }
+      });
+    }
     const std::int64_t unit_flops = std::min(kMc, m) * std::min(kNc, n) * kc;
     const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / unit_flops);
     pool.ParallelFor(0, row_blocks * col_chunks, grain, [&](std::int64_t begin, std::int64_t end) {
@@ -281,7 +305,7 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
         const std::int64_t j0 = chunk * kNc;
         const std::int64_t nc = std::min(kNc, n - j0);
         for (std::int64_t jr = 0; jr < nc; jr += kNr) {
-          const float* b_panel = packed_b.data() + (j0 + jr) * kc;
+          const float* b_panel = packed_b + (j0 + jr) * kc;
           for (std::int64_t ir = 0; ir < mc; ir += kMr) {
             Kernel::Run(kc, packed_a + ir * kc, b_panel, acc);
             StoreTile<kNr>(acc, std::min(kMr, mc - ir), std::min(kNr, nc - jr),
@@ -602,6 +626,48 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
 void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, float beta,
           ThreadPool& pool) {
   internal::GemmWithKernel(internal::GemmKernel::kAuto, a, b, c, ldc, alpha, beta, pool);
+}
+
+bool GemmPacksB(std::int64_t rows) { return rows > kSmallM; }
+
+PackedB::PackedB(MatrixView b) : PackedB(b, internal::BestGemmKernel()) {}
+
+PackedB::PackedB(MatrixView b, internal::GemmKernel kernel) : b_(b), kernel_(kernel) {
+  if (kernel_ == internal::GemmKernel::kAuto) kernel_ = internal::BestGemmKernel();
+  RML_CHECK(internal::GemmKernelSupported(kernel_),
+            "gemm: this CPU cannot run the requested kernel");
+  switch (kernel_) {
+#if defined(__x86_64__)
+    case internal::GemmKernel::kAvx512:
+      packed_ = PackAllB<Avx512Kernel>(b);
+      break;
+    case internal::GemmKernel::kAvx2:
+      packed_ = PackAllB<Avx2Kernel>(b);
+      break;
+#endif
+    default:
+      packed_ = PackAllB<PortableKernel>(b);
+  }
+}
+
+void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, float alpha,
+                 float beta, ThreadPool& pool) {
+  const MatrixView bv = b.view();
+  CheckShapes(a, bv, ldc);
+  if (!GemmPacksB(a.rows) || bv.cols == 0 || a.cols == 0) {
+    internal::GemmWithKernel(b.kernel(), a, bv, c, ldc, alpha, beta, pool);
+    return;
+  }
+  switch (b.kernel()) {
+#if defined(__x86_64__)
+    case internal::GemmKernel::kAvx512:
+      return Blocked<Avx512Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
+    case internal::GemmKernel::kAvx2:
+      return Blocked<Avx2Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
+#endif
+    default:
+      return Blocked<PortableKernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
+  }
 }
 
 }  // namespace rml::linalg

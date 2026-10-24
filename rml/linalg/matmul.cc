@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "rml/core/check.h"
@@ -127,5 +128,19 @@ Tensor Dot(const Tensor& a, const Tensor& b) {
 Tensor MatMul(const Tensor& a, const Tensor& b) { return BatchedMatMul(a, b, GemmDefaultPool); }
 
 Tensor MatMulRef(const Tensor& a, const Tensor& b) { return BatchedMatMul(a, b, GemmRef); }
+
+Tensor MatMulPacked(const Tensor& a_in, const PackedB& b) {
+  RML_CHECK(a_in.dtype() == DType::kF32 && a_in.rank() >= 2, "matmul: a must be f32 of rank >= 2");
+  const MatrixView bv = b.view();
+  const std::int64_t k = a_in.dim(a_in.rank() - 1);
+  RML_CHECK(k == bv.rows, "matmul: inner dimensions differ");
+  const Tensor a = a_in.Contiguous();
+  const std::int64_t rows = a.numel() / std::max<std::int64_t>(k, 1);
+  std::vector<std::int64_t> dims(a.shape().dims().begin(), a.shape().dims().end());
+  dims.back() = bv.cols;
+  Tensor out = Tensor::Empty(Shape(std::span<const std::int64_t>(dims)));
+  GemmPackedB(RowMajor(a.data<float>(), rows, k, k), b, out.data<float>(), bv.cols);
+  return out;
+}
 
 }  // namespace rml::linalg

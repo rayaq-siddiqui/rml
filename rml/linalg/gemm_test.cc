@@ -5,6 +5,7 @@
 #include <limits>
 #include <random>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -84,16 +85,25 @@ TEST_P(GemmMatchesReference, WithinTolerance) {
   GemmRef(av, bv, expected.data(), ldc, 0.5f, -1.5f);
   ThreadPool pool(threads);
   internal::GemmWithKernel(kernel, av, bv, actual.data(), ldc, 0.5f, -1.5f, pool);
+  // The same product against B packed once ahead of time.
+  std::vector<float> prepacked = init;
+  const PackedB packed(bv, kernel);
+  GemmPackedB(av, packed, prepacked.data(), ldc, 0.5f, -1.5f, pool);
 
   // f32 accumulation over k terms of magnitude <= 1 against a double reference.
   const float tolerance = 1e-6f * static_cast<float>(k + 1) * 4.0f;
-  for (int i = 0; i < m; ++i) {
-    for (std::int64_t j = 0; j < ldc; ++j) {
-      const auto idx = static_cast<std::size_t>(i * ldc + j);
-      if (j < n) {
-        ASSERT_NEAR(actual[idx], expected[idx], tolerance) << "at (" << i << ", " << j << ")";
-      } else {
-        ASSERT_EQ(actual[idx], init[idx]) << "padding overwritten at row " << i;
+  for (const auto& [name, got] :
+       {std::pair<const char*, const std::vector<float>*>{"Gemm", &actual},
+        {"GemmPackedB", &prepacked}}) {
+    for (int i = 0; i < m; ++i) {
+      for (std::int64_t j = 0; j < ldc; ++j) {
+        const auto idx = static_cast<std::size_t>(i * ldc + j);
+        if (j < n) {
+          ASSERT_NEAR((*got)[idx], expected[idx], tolerance)
+              << name << " at (" << i << ", " << j << ")";
+        } else {
+          ASSERT_EQ((*got)[idx], init[idx]) << name << ": padding overwritten at row " << i;
+        }
       }
     }
   }
@@ -119,7 +129,9 @@ INSTANTIATE_TEST_SUITE_P(
             GemmCase{8, 784, 512, false, false, 4}, GemmCase{8, 48, 3, false, false, 1},
             GemmCase{5, 49, 300, true, false, 2}, GemmCase{7, 1, 64, false, false, 1},
             GemmCase{6, 25, 1, false, false, 1}, GemmCase{2, 4100, 70, false, false, 4},
-            GemmCase{3, 97, 33, true, false, 3}, GemmCase{4, 23, 1000, false, false, 1})));
+            GemmCase{3, 97, 33, true, false, 3}, GemmCase{4, 23, 1000, false, false, 1},
+            // Many rows against B packed ahead of time: several k slices and column chunks.
+            GemmCase{150, 450, 600, false, false, 4}, GemmCase{33, 70, 300, false, true, 2})));
 
 TEST(GemmKernelTest, AutoPicksASupportedKernel) {
   EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));

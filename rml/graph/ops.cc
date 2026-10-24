@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -918,11 +919,28 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
 
 }  // namespace
 
-Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs) {
+Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs,
+                               std::span<const Tensor* const> constants) {
   RML_ASSIGN_OR_RETURN(CompiledOp op, CompileAny(node, inputs));
   if (op.outputs.size() != node.outputs.size()) {
     return InvalidArgumentError(node.op + ": produces " + std::to_string(op.outputs.size()) +
                                 " outputs, the node lists " + std::to_string(node.outputs.size()));
+  }
+  if (node.op == "matmul" && constants.size() == 2 && constants[1] != nullptr) {
+    // A product against a constant weight, with enough rows that Gemm would
+    // pack the weight on every call: pack it once now.
+    const Tensor& w = *constants[1];
+    const Shape& a = inputs[0].shape;
+    if (w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&
+        linalg::GemmPacksB(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1))) {
+      const Tensor weight = w.Contiguous();
+      auto packed = std::make_shared<const linalg::PackedB>(
+          linalg::RowMajor(weight.data<float>(), weight.dim(0), weight.dim(1), weight.dim(1)));
+      op.kernel = [weight, packed](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+        out[0] = linalg::MatMulPacked(in[0], *packed);
+        return OkStatus();
+      };
+    }
   }
   return op;
 }

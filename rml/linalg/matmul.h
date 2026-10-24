@@ -11,6 +11,7 @@
 // result. Inputs may be any strided views (a Transpose costs no copy).
 
 #include "rml/core/tensor.h"
+#include "rml/linalg/gemm.h"
 
 namespace rml::linalg {
 
@@ -19,6 +20,11 @@ Tensor Dot(const Tensor& a, const Tensor& b);
 
 // Uses the threaded, cache-blocked Gemm.
 Tensor MatMul(const Tensor& a, const Tensor& b);
+
+// a [..., m, k] times a weight already packed for Gemm ([k, n]), as one
+// product over all of a's rows: the result is [..., m, n]. a must be f32 of
+// rank >= 2.
+Tensor MatMulPacked(const Tensor& a, const PackedB& b);
 
 // Same result through the scalar GemmRef (double accumulation); the ground
 // truth that faster paths are tested against.
