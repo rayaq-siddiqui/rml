@@ -160,13 +160,13 @@ is one step, and noise is an input.
 - [x] fast CPU: threaded, vectorized elementwise / softmax / norm / reduction kernels (`rml/graph/kernels`), used by the executor: PyTorch's batch-8 transformer block went from 23 ms to 6.7 ms on 4 threads
 - [x] fast CPU: no per-op allocation (buffers reused through a BufferPool across runs) and fused elementwise chains (`rml/graph/fusion`, the kernel-level layer below rml-graph)
 - [x] tools: export passes that drop explicit broadcasts, shrink constants folded from broadcasts, and fuse `sum / N` into `reduce_mean` and the decomposed softmax into `softmax`
-- [ ] fast CPU: export-time fusion of decomposed layer norm and GELU
+- [x] fast CPU: export-time fusion of decomposed layer norm and GELU (`fuse_layer_norm`, `fuse_gelu` in `tools/rml_export/passes.py`)
 - [x] bench: all 19 models re-run (684 cells), `docs/bench/frameworks.md` rewritten: rml leads at batch 1 and roughly ties PyTorch on the big transformer cells, and trails jax.jit by about 2× at batch 8 and 64
 - [x] fast CPU: constant matmul weights packed once at compile time (torch_lstm_b64 49 to 35 ms on 4 threads); fusion groups take independent members, several outputs, leading-1 reshapes and row-strided slice views, so an LSTM step's gates and cell update run as two fused steps (torch/jax/tf lstm_b64 about 39 to 26 ms)
 - [x] fast CPU: GEMM column chunks balanced across threads (torch_rnn_b64 about 15 to 8.5 ms on 4 threads); folding the recurrence adds into the step GEMM gave no gain and was dropped (see `docs/kernels.md`)
 - [x] fast CPU: coalesced, blocked, threaded strided copy (unet b64 upsample reshape 8 to 1.7 ms) and conv bias adds folded into conv2d (tf/jax unet_b64 about 46 to 37 ms on 4 threads)
 - [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 92 of 171 cells
-- [ ] bench: time the StableHLO route against the direct one
+- [x] bench: time the StableHLO route against the direct one (the "Direct and StableHLO routes" table in `docs/bench/frameworks.md`)
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
