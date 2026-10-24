@@ -10,6 +10,13 @@
 // keeps every intermediate in a tile buffer, and writes only the final value.
 // That removes the intermediate tensors and all but one pass over memory,
 // whichever framework the graph came from.
+//
+// Shapes are compared without leading 1s, so a reshape that only adds or drops
+// them joins the group as a copy. Members need not depend on each other: an
+// LSTM cell's four gate activations and its state update form one group, and
+// every member read outside the group (the cell state and the hidden state)
+// becomes one of its outputs. Inputs that are row-strided views, such as the
+// gate slices of one matmul result, are read in place.
 
 #include <string>
 #include <vector>
@@ -34,24 +41,27 @@ struct FusedStep {
   kernels::Unary unary_op = kernels::Unary::kNeg;
   kernels::Binary binary_op = kernels::Binary::kAdd;
   FusedOperand a;
-  FusedOperand b;  // Binary only.
+  FusedOperand b;   // Binary only.
+  int output = -1;  // Index into FusedGroup::outputs, or -1 for a tile buffer.
 };
 
 struct FusedGroup {
-  std::vector<int> nodes;   // Graph nodes covered, in order.
-  std::vector<int> inputs;  // Value ids read from outside the group.
-  int output = -1;          // The one value the group produces.
-  Shape shape;              // Shape of every step's result.
+  std::vector<int> nodes;    // Graph nodes covered, in order.
+  std::vector<int> inputs;   // Value ids read from outside the group.
+  std::vector<int> outputs;  // Values read outside the group, in step order.
+  std::vector<Shape> output_shapes;
+  Shape shape;  // Shape of every step's result, without leading 1s.
   std::vector<FusedStep> program;
 
   std::string Label(const Graph& graph) const;  // "fused(mul,add,tanh)"
 };
 
-// Groups of two or more consecutive fusible nodes whose intermediates are
-// read only inside the group. `types` holds every value's dtype and shape.
+// Groups of two or more consecutive fusible nodes of one shape. `types` holds
+// every value's dtype and shape.
 std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<ValueInfo>& types);
 
-// The kernel that evaluates a group: inputs follow group.inputs, one output.
+// The kernel that evaluates a group: inputs follow group.inputs, outputs
+// follow group.outputs.
 Kernel MakeFusedKernel(const FusedGroup& group);
 
 }  // namespace rml::graph

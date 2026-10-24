@@ -45,7 +45,7 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
       e.steps_.push_back(Step{{g.Label(graph), static_cast<int>(g.nodes.size())},
                               MakeFusedKernel(g),
                               g.inputs,
-                              {g.output},
+                              g.outputs,
                               {}});
       n = static_cast<std::size_t>(g.nodes.back());
       continue;

@@ -162,6 +162,7 @@ is one step, and noise is an input.
 - [x] tools: export passes that drop explicit broadcasts, shrink constants folded from broadcasts, and fuse `sum / N` into `reduce_mean` and the decomposed softmax into `softmax`
 - [ ] fast CPU: export-time fusion of decomposed layer norm and GELU
 - [x] bench: all 19 models re-run (684 cells), `docs/bench/frameworks.md` rewritten: rml leads at batch 1 and roughly ties PyTorch on the big transformer cells, and trails jax.jit by about 2× at batch 8 and 64
+- [x] fast CPU: constant matmul weights packed once at compile time (torch_lstm_b64 49 to 35 ms on 4 threads); fusion groups take independent members, several outputs, leading-1 reshapes and row-strided slice views, so an LSTM step's gates and cell update run as two fused steps (torch/jax/tf lstm_b64 about 39 to 26 ms)
 - [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 92 of 171 cells
 - [ ] bench: time the StableHLO route against the direct one
 

@@ -128,19 +128,80 @@ TEST(FusionTest, FusesAWrittenOutGeluAndBroadcastOperandsIntoOneStep) {
   }
 }
 
-TEST(FusionTest, AValueReadOutsideTheGroupEndsIt) {
+TEST(FusionTest, AValueReadOutsideTheGroupBecomesASecondOutput) {
   const Json j = GeluChain(Shape{4, 64}, true);
   const Executor fused = Build(j, true);
   const Executor plain = Build(j, false);
-  // tanh (node 4) is a graph output, so nodes 0-4 fuse and end at tanh, and
-  // nodes 5-9 fuse after it.
+  // tanh (node 4) is a graph output, so the group writes it as well as the
+  // final value.
   const std::vector<Executor::StepInfo> steps = fused.step_info();
-  ASSERT_EQ(steps.size(), 2u);
-  EXPECT_EQ(steps[0].nodes, 5);
-  EXPECT_EQ(steps[1].nodes, 5);
+  ASSERT_EQ(steps.size(), 1u);
+  EXPECT_EQ(steps[0].nodes, 10);
   ExpectSameOutputs(fused, plain,
                     {Sample({4, 64}, 3.0f), Sample({64}, 1.0f), Sample({4, 1}, 0.5f, 1)}, 1e-6f,
                     "exposed intermediate");
+}
+
+// One LSTM step as PyTorch exports it: the gate pre-activations get a bias
+// and the input projection (through a reshape that adds a leading 1), are
+// sliced into four gates, and update the cell state c and hidden state h.
+Json LstmCell(std::int64_t batch, std::int64_t hidden) {
+  const Shape gates{batch, 4 * hidden};
+  const Shape gates3{1, batch, 4 * hidden};
+  const Shape state{1, batch, hidden};
+  Json values = Json::array();
+  values.push_back(TypeJson(gates));              // 0 h W
+  values.push_back(TypeJson(Shape{4 * hidden}));  // 1 bias
+  values.push_back(TypeJson(gates));              // 2 x W
+  values.push_back(TypeJson(state));              // 3 c
+  values.push_back(TypeJson(gates));              // 4 + bias
+  values.push_back(TypeJson(gates3));             // 5 reshape
+  values.push_back(TypeJson(gates3));             // 6 + x W
+  for (int i = 7; i <= 19; ++i) values.push_back(TypeJson(state));
+  const auto gate = [&](int g, int out) {
+    return NodeJson(
+        "slice", {6}, out,
+        {{"axes", {2}}, {"starts", {g * hidden}}, {"ends", {(g + 1) * hidden}}, {"steps", {1}}});
+  };
+  Json nodes = {
+      NodeJson("add", {0, 1}, 4),
+      NodeJson("reshape", {4}, 5, {{"shape", {1, batch, 4 * hidden}}}),
+      NodeJson("add", {5, 2}, 6),
+      gate(0, 7),
+      gate(1, 8),
+      gate(2, 9),
+      gate(3, 10),
+      NodeJson("sigmoid", {7}, 11),
+      NodeJson("sigmoid", {8}, 12),
+      NodeJson("tanh", {9}, 13),
+      NodeJson("sigmoid", {10}, 14),
+      NodeJson("mul", {12, 3}, 15),
+      NodeJson("mul", {11, 13}, 16),
+      NodeJson("add", {15, 16}, 17),  // new c
+      NodeJson("tanh", {17}, 18),
+      NodeJson("mul", {14, 18}, 19),  // new h
+  };
+  return {{"format", "rml-graph"},  {"version", 1},        {"values", values},
+          {"inputs", {0, 1, 2, 3}}, {"outputs", {19, 17}}, {"constants", Json::array()},
+          {"nodes", nodes}};
+}
+
+TEST(FusionTest, FusesAnLstmCellAcrossItsGateSlices) {
+  for (const auto& [batch, hidden] : {std::pair{64, 256}, std::pair{3, 5}, std::pair{1, 700}}) {
+    const Json j = LstmCell(batch, hidden);
+    const Executor fused = Build(j, true);
+    const Executor plain = Build(j, false);
+    // The gate sums, the four slices (free views), and the cell update.
+    const std::vector<Executor::StepInfo> steps = fused.step_info();
+    ASSERT_EQ(steps.size(), 6u);
+    EXPECT_EQ(steps[0].label, "fused(add,reshape,add)");
+    EXPECT_EQ(steps[5].nodes, 9);
+    const std::vector<Tensor> inputs = {
+        Sample({batch, 4 * hidden}, 2.0f), Sample({4 * hidden}, 1.0f),
+        Sample({batch, 4 * hidden}, 1.5f, 0.3f), Sample({1, batch, hidden}, 1.0f)};
+    ExpectSameOutputs(fused, plain, inputs, 1e-6f,
+                      std::to_string(batch) + "x" + std::to_string(hidden));
+  }
 }
 
 // Every committed fixture gives the same result fused and unfused, and fusion
