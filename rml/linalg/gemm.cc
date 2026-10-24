@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #if defined(__x86_64__)
@@ -259,6 +260,32 @@ std::vector<float> PackAllB(const MatrixView& b) {
   return out;
 }
 
+// The width, in Nr-column panels, of the column chunk one task computes.
+// B's packed panels are contiguous, so a task's chunk need not match the kNc
+// chunks B was packed in. With many tasks, kNc keeps a chunk's B in L2. With
+// few, a fixed width leaves threads idle: m = 64, n = 1024 is six kNc chunks
+// on four threads, two rounds for 5.3 chunks of work. So when there are fewer
+// than four tasks per thread, take the width (up to 4 kNc) whose slowest
+// thread computes the fewest panels.
+std::int64_t UnitColumns(std::int64_t row_blocks, std::int64_t panels, std::int64_t chunk_panels,
+                         int threads) {
+  if (threads <= 1 || row_blocks * ((panels + chunk_panels - 1) / chunk_panels) >= 4 * threads) {
+    return chunk_panels;
+  }
+  std::int64_t best = chunk_panels;
+  std::int64_t best_cost = std::numeric_limits<std::int64_t>::max();
+  for (std::int64_t width = std::min(panels, 4 * chunk_panels); width >= 1; --width) {
+    const std::int64_t chunks = (panels + width - 1) / width;
+    const std::int64_t rounds = (row_blocks * chunks + threads - 1) / threads;
+    const std::int64_t cost = rounds * width;
+    if (cost < best_cost) {
+      best = width;
+      best_cost = cost;
+    }
+  }
+  return best;
+}
+
 // `prepacked` is B packed by PackAllB<Kernel>, or null to pack it here.
 template <class Kernel>
 void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
@@ -272,6 +299,10 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
   const std::int64_t row_blocks = (m + kMc - 1) / kMc;
   const std::int64_t col_chunks = (n + kNc - 1) / kNc;
   const std::int64_t padded_n = col_chunks * kNc;
+  const std::int64_t unit_n = UnitColumns(row_blocks, (n + kNr - 1) / kNr, kNc / kNr,
+                                          pool.num_threads()) *
+                              kNr;
+  const std::int64_t unit_chunks = (n + unit_n - 1) / unit_n;
   std::vector<float> own_b(
       prepacked != nullptr ? 0 : static_cast<std::size_t>(std::min(k, kKc) * padded_n));
   for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
@@ -287,23 +318,23 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
         }
       });
     }
-    const std::int64_t unit_flops = std::min(kMc, m) * std::min(kNc, n) * kc;
+    const std::int64_t unit_flops = std::min(kMc, m) * std::min(unit_n, n) * kc;
     const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / unit_flops);
-    pool.ParallelFor(0, row_blocks * col_chunks, grain, [&](std::int64_t begin, std::int64_t end) {
+    pool.ParallelFor(0, row_blocks * unit_chunks, grain, [&](std::int64_t begin, std::int64_t end) {
       alignas(64) float packed_a[kMc * kKc];
       alignas(64) float acc[kMr * kNr];
       std::int64_t packed_block = -1;
       for (std::int64_t unit = begin; unit < end; ++unit) {
-        const std::int64_t block = unit / col_chunks;
-        const std::int64_t chunk = unit % col_chunks;
+        const std::int64_t block = unit / unit_chunks;
+        const std::int64_t chunk = unit % unit_chunks;
         const std::int64_t i0 = block * kMc;
         const std::int64_t mc = std::min(kMc, m - i0);
         if (block != packed_block) {
           PackA<kMr>(a, i0, mc, p0, kc, packed_a);
           packed_block = block;
         }
-        const std::int64_t j0 = chunk * kNc;
-        const std::int64_t nc = std::min(kNc, n - j0);
+        const std::int64_t j0 = chunk * unit_n;
+        const std::int64_t nc = std::min(unit_n, n - j0);
         for (std::int64_t jr = 0; jr < nc; jr += kNr) {
           const float* b_panel = packed_b + (j0 + jr) * kc;
           for (std::int64_t ir = 0; ir < mc; ir += kMr) {

@@ -64,6 +64,14 @@ benchmarks.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
+- With fewer than four such pairs per thread, a fixed 192-column chunk leaves threads
+  idle: 64 x 1024 is six chunks on four threads, two rounds for 5.3 chunks of work.
+  Packed B panels are contiguous, so a task's column chunk can be any multiple of `NR`.
+  The driver then picks the width, up to four chunks, whose slowest thread computes the
+  fewest panels. 64 x 256 x 1024 against a packed weight (`BM_GemmPackedB`) takes 104 µs
+  on four threads, against 286 on one. In two interleaved runs at four threads,
+  torch_rnn_b64 went from 10.5 / 9.8 ms to 5.2 / 5.0 ms, and torch_lstm_b64 from
+  17.5 / 16.3 ms to 15.6 / 13.0 ms.
 - A constant weight with more than 32 rows on the other side is packed once, when the
   graph compiles (`PackedB` / `GemmPackedB`), instead of on every call. In two
   interleaved runs each at four threads, torch_lstm_b64 went from 53 / 45 ms to

@@ -131,7 +131,9 @@ INSTANTIATE_TEST_SUITE_P(
             GemmCase{6, 25, 1, false, false, 1}, GemmCase{2, 4100, 70, false, false, 4},
             GemmCase{3, 97, 33, true, false, 3}, GemmCase{4, 23, 1000, false, false, 1},
             // Many rows against B packed ahead of time: several k slices and column chunks.
-            GemmCase{150, 450, 600, false, false, 4}, GemmCase{33, 70, 300, false, true, 2})));
+            GemmCase{150, 450, 600, false, false, 4}, GemmCase{33, 70, 300, false, true, 2},
+            // Few tasks per thread: the column chunks are rebalanced.
+            GemmCase{64, 1024, 256, false, true, 4}, GemmCase{200, 1001, 70, false, false, 3})));
 
 TEST(GemmKernelTest, AutoPicksASupportedKernel) {
   EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));

@@ -101,5 +101,31 @@ BENCHMARK(BM_GemmFewRows)
     ->UseRealTime()
     ->Unit(benchmark::kMicrosecond);
 
+// A recurrent step: a batch of hidden states times a weight packed once ahead
+// of time. Args: rows, k, n, threads.
+void BM_GemmPackedB(benchmark::State& state) {
+  const std::int64_t m = state.range(0);
+  const std::int64_t k = state.range(1);
+  const std::int64_t n = state.range(2);
+  ThreadPool pool(static_cast<int>(state.range(3)));
+  std::vector<float> a(static_cast<std::size_t>(m * k), 0.5f);
+  std::vector<float> b(static_cast<std::size_t>(k * n), 0.25f);
+  std::vector<float> c(static_cast<std::size_t>(m * n));
+  const PackedB packed(RowMajor(b.data(), k, n, n));
+  for (auto _ : state) {
+    GemmPackedB(RowMajor(a.data(), m, k, k), packed, c.data(), n, 1.0f, 0.0f, pool);
+    benchmark::DoNotOptimize(c.data());
+  }
+  state.counters["GFLOP/s"] = benchmark::Counter(
+      2.0 * static_cast<double>(m * k * n) * static_cast<double>(state.iterations()),
+      benchmark::Counter::kIsRate, benchmark::Counter::kIs1000);
+}
+BENCHMARK(BM_GemmPackedB)
+    ->ArgsProduct({{64}, {256}, {256, 1024, 4096}, {1, 2, 4}})
+    ->Args({4096, 64, 1024, 1})
+    ->Args({4096, 64, 1024, 4})
+    ->UseRealTime()
+    ->Unit(benchmark::kMicrosecond);
+
 }  // namespace
 }  // namespace rml::linalg
