@@ -165,7 +165,8 @@ is one step, and noise is an input.
 - [x] fast CPU: constant matmul weights packed once at compile time (torch_lstm_b64 49 to 35 ms on 4 threads); fusion groups take independent members, several outputs, leading-1 reshapes and row-strided slice views, so an LSTM step's gates and cell update run as two fused steps (torch/jax/tf lstm_b64 about 39 to 26 ms)
 - [x] fast CPU: GEMM column chunks balanced across threads (torch_rnn_b64 about 15 to 8.5 ms on 4 threads); folding the recurrence adds into the step GEMM gave no gain and was dropped (see `docs/kernels.md`)
 - [x] fast CPU: coalesced, blocked, threaded strided copy (unet b64 upsample reshape 8 to 1.7 ms) and conv bias adds folded into conv2d (tf/jax unet_b64 about 46 to 37 ms on 4 threads)
-- [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 92 of 171 cells
+- [x] bench: rml cells re-run on the current runtime (`--redo-rml`): rml leads the best framework mode on average at every batch (1 / 8 / 64) and thread count (1 / 4), 1.08–1.55× geometric mean, and wins 80 of 114 cells; still behind on lstm (0.76×), unet (0.79×), ssm, cnn, rnn and gcn
+- [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 38 of 171 cells, almost all sub-millisecond batch-1 cells
 - [x] bench: time the StableHLO route against the direct one (the "Direct and StableHLO routes" table in `docs/bench/frameworks.md`)
 
 Cross-framework testing: every zoo model is checked at two levels.
