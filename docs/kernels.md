@@ -255,6 +255,23 @@ Measured on the U-Net graphs at batch 64 and 4 threads, per run:
 | tf_unet_b64 | reshape | 7.5 | 1.6 |
 | tf_unet_b64 | concat | 9.0 | 4.2 |
 
+## Recurrence: folding the bias add into the GEMM (negative result)
+
+An RNN or LSTM step at batch 64 is one 64 × 256 × N GEMM (N = 256 or 1024) followed by
+the bias and input-projection adds and the fused gate epilogue. The first attempt
+folded the adds into the GEMM: prefill C with the bias plus the input projection, then
+run it with beta = 1. The second also ran the activation as an epilogue. The third
+split each step into column slices and handled all of them in one dispatch.
+
+None of the three beat the unfused path at 4 threads, on either `torch_rnn_b64` or
+`torch_lstm_b64`. In `BM_RnnSteps` a step took 103 µs fused against 86 µs unfused on
+1 thread, and 54–62 µs fused against 58–62 µs unfused on 4 threads.
+
+The per-step GEMM already runs at 245–290 GFLOP/s on 4 threads, which is about this
+machine's peak, and the elementwise epilogue is already one fused step. So the code was
+not kept. The LSTM's remaining gap to PyTorch (8.8 ms against 13–16 ms) is the GEMM
+itself.
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.
