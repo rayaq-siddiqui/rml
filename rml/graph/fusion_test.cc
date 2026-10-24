@@ -204,6 +204,45 @@ TEST(FusionTest, FusesAnLstmCellAcrossItsGateSlices) {
   }
 }
 
+// conv2d followed by a per-channel constant add, as JAX and TensorFlow export
+// a conv bias.
+Json ConvBias(const Shape& bias, bool expose_conv) {
+  Json values = Json::array();
+  values.push_back(TypeJson({2, 3, 9, 9}));  // 0 x
+  values.push_back(TypeJson({5, 3, 3, 3}));  // 1 w
+  values.push_back(TypeJson(bias));          // 2 bias
+  values.push_back(TypeJson({2, 5, 5, 5}));  // 3 conv
+  values.push_back(TypeJson({2, 5, 5, 5}));  // 4 conv + bias
+  Json outputs = {4};
+  if (expose_conv) outputs.push_back(3);
+  return {{"format", "rml-graph"},
+          {"version", 1},
+          {"values", values},
+          {"inputs", {0, 1}},
+          {"outputs", outputs},
+          {"constants", {{{"value", 2}, {"data", {0.5, -1.0, 2.0, 0.25, -3.0}}}}},
+          {"nodes",
+           {NodeJson("conv2d", {0, 1}, 3, {{"stride", 2}, {"padding", 1}}),
+            NodeJson("add", {2, 3}, 4)}}};
+}
+
+TEST(FusionTest, FoldsAPerChannelConstantAddIntoTheConv) {
+  const std::vector<Tensor> inputs = {Sample({2, 3, 9, 9}, 1.0f), Sample({5, 3, 3, 3}, 0.5f)};
+  for (const Shape& bias : {Shape{1, 5, 1, 1}, Shape{5, 1, 1}}) {
+    const Json j = ConvBias(bias, false);
+    const Executor fused = Build(j, true);
+    const Executor plain = Build(j, false);
+    ASSERT_EQ(fused.step_info().size(), 1u) << bias.ToString();
+    EXPECT_EQ(fused.step_info()[0].label, "conv2d+add");
+    EXPECT_EQ(fused.step_info()[0].nodes, 2);
+    ExpectSameOutputs(fused, plain, inputs, 1e-6f, bias.ToString());
+  }
+  // The conv's own output is read elsewhere, so it stays a separate step.
+  const Json exposed = ConvBias(Shape{1, 5, 1, 1}, true);
+  EXPECT_EQ(Build(exposed, true).step_info().size(), 2u);
+  ExpectSameOutputs(Build(exposed, true), Build(exposed, false), inputs, 1e-6f, "exposed");
+}
+
 // Every committed fixture gives the same result fused and unfused, and fusion
 // shrinks the decomposed JAX and TensorFlow graphs.
 TEST(FusionTest, FixturesAgreeFusedAndUnfused) {

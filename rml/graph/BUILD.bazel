@@ -116,6 +116,8 @@ rml_cc_library(
         ":ops",
         ":shape_inference",
         "//rml/core:buffer_pool",
+        "//rml/core:dtype",
+        "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
     ],

@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <span>
 #include <string>
@@ -9,6 +10,8 @@
 #include <vector>
 
 #include "rml/core/buffer_pool.h"
+#include "rml/core/dtype.h"
+#include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/graph/fusion.h"
@@ -17,6 +20,38 @@
 #include "rml/graph/shape_inference.h"
 
 namespace rml::graph {
+namespace {
+
+// The constant id when node `n` is a bias-free conv2d whose only reader is the
+// next node, an add of a per-channel constant ([O], [O, 1, 1] or [1, O, 1, 1]):
+// JAX and TensorFlow export the conv bias that way. The conv then adds the
+// bias itself, saving a pass over its output.
+int FoldableConvBias(const Graph& graph, const std::map<int, const Tensor*>& constants,
+                     std::size_t n, const std::vector<int>& readers,
+                     const std::vector<bool>& pinned, const std::vector<bool>& grouped) {
+  if (n + 1 >= graph.nodes.size() || grouped[n + 1]) return -1;
+  const Node& conv = graph.nodes[n];
+  const Node& add = graph.nodes[n + 1];
+  if (conv.op != "conv2d" || conv.inputs.size() != 2 || add.op != "add" || add.inputs.size() != 2) {
+    return -1;
+  }
+  const int y = conv.outputs[0];
+  const auto yi = static_cast<std::size_t>(y);
+  if (readers[yi] != 1 || pinned[yi] || add.inputs[0] == add.inputs[1]) return -1;
+  const int bias = add.inputs[0] == y ? add.inputs[1] : add.inputs[1] == y ? add.inputs[0] : -1;
+  if (bias < 0 || !constants.contains(bias)) return -1;
+  const Tensor& b = *constants.at(bias);
+  const Shape& out = graph.values[yi].shape;
+  const Shape& sum = graph.values[static_cast<std::size_t>(add.outputs[0])].shape;
+  if (b.dtype() != DType::kF32 || sum != out || b.numel() != out[1]) return -1;
+  const std::vector<std::int64_t> want = {1, out[1], 1, 1};
+  for (int i = 0; i < b.rank(); ++i) {
+    if (b.shape()[i] != want[static_cast<std::size_t>(4 - b.rank() + i)]) return -1;
+  }
+  return bias;
+}
+
+}  // namespace
 
 Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
   RML_ASSIGN_OR_RETURN(const std::vector<ValueInfo> types, InferTypes(graph));
@@ -37,8 +72,36 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
   if (options.fuse) groups = FindFusionGroups(graph, types);
   for (const FusedGroup& g : groups) group_at[g.nodes.front()] = &g;
 
+  std::vector<bool> grouped(graph.nodes.size(), false);
+  for (const FusedGroup& g : groups) {
+    for (int node : g.nodes) grouped[static_cast<std::size_t>(node)] = true;
+  }
+  std::vector<int> readers(num_values, 0);
+  for (const Node& node : graph.nodes) {
+    for (int id : node.inputs) ++readers[static_cast<std::size_t>(id)];
+  }
+
   for (std::size_t n = 0; n < graph.nodes.size(); ++n) {
     const auto step_index = static_cast<int>(e.steps_.size());
+    if (const int bias = options.fuse && !grouped[n]
+                             ? FoldableConvBias(graph, constants, n, readers, pinned, grouped)
+                             : -1;
+        bias >= 0) {
+      Node conv = graph.nodes[n];
+      conv.inputs.push_back(bias);
+      conv.outputs = graph.nodes[n + 1].outputs;
+      std::vector<ValueInfo> in;
+      for (int id : graph.nodes[n].inputs) in.push_back(graph.values[static_cast<std::size_t>(id)]);
+      in.push_back({"", DType::kF32, Shape{in[1].shape[0]}});
+      const std::vector<const Tensor*> constant_inputs(conv.inputs.size(), nullptr);
+      Expected<CompiledOp> op = CompileOp(conv, in, constant_inputs);
+      if (!op) return op.status();
+      for (int id : conv.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
+      e.steps_.push_back(
+          Step{{"conv2d+add", 2}, std::move(op->kernel), conv.inputs, conv.outputs, {}});
+      ++n;
+      continue;
+    }
     if (const auto it = group_at.find(static_cast<int>(n)); it != group_at.end()) {
       const FusedGroup& g = *it->second;
       for (int id : g.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
