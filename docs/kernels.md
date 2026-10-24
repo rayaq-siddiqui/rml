@@ -64,6 +64,10 @@ benchmarks.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.
+- A constant weight with more than 32 rows on the other side is packed once, when the
+  graph compiles (`PackedB` / `GemmPackedB`), instead of on every call. In two
+  interleaved runs each at four threads, torch_lstm_b64 went from 53 / 45 ms to
+  33 / 37 ms, and torch_mlp_b64 from 1.05 / 1.39 ms to 0.82 / 0.82 ms.
 - `alpha` and `beta` are applied when a tile is stored: `beta` on the first k slice
   (never reading C when it is 0), and plain accumulation on later slices.
 
