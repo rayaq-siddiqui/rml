@@ -227,6 +227,34 @@ thread-pool dispatches per layer (4 instead of 7 in a dense block) and a smaller
 workspace. Dispatch overhead matters more at Apple Silicon's per-token speeds; the Mac
 comparison against llama.cpp will show how much.
 
+## Strided copies — `rml/core/tensor.cc`
+
+`Contiguous`, `Clone` and `CopyFrom` all go through `StridedCopy`. Graph ops call it
+whenever a view has to be materialized: a reshape of a broadcast, a concat, a conv
+input. The copy works in three steps:
+
+- It drops size-1 axes and merges adjacent axes that both operands step through as one,
+  so most views shrink to two or three axes.
+- It copies the innermost two axes as one block. Rows run through `memcpy` when both
+  inner strides are 1, through `fill_n` when the source stride is 0 (broadcast), and
+  through a strided loop otherwise.
+- Copies of 64K elements or more split the outer blocks over the default thread pool.
+
+The old loop handled one innermost row per callback on one thread. A nearest-2×
+upsample (`[64,64,16,1,16,1]` broadcast to `[64,64,16,2,16,2]`, then reshaped) has
+2-element rows, so that cost about 4 ns an element. `tensor_test` checks the result
+element by element against the views' strides, for broadcast, permuted, sliced and
+transposed views.
+
+Measured on the U-Net graphs at batch 64 and 4 threads, per run:
+
+| graph | step | before (ms) | after (ms) |
+|---|---|---|---|
+| torch_unet_b64 | reshape | 8.2 | 1.7 |
+| torch_unet_b64 | concat | 4.7 | 2.7 |
+| tf_unet_b64 | reshape | 7.5 | 1.6 |
+| tf_unet_b64 | concat | 9.0 | 4.2 |
+
 ## Planned (Phase 5)
 
 - **Accelerate comparison.** `cblas_sgemm` in the GEMM benchmark on macOS only.

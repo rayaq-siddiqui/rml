@@ -107,6 +107,7 @@ rml_cc_library(
         ":shape",
         ":status",
         ":strided",
+        ":thread_pool",
     ],
 )
 

@@ -1,5 +1,6 @@
 #include "rml/core/tensor.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/strided.h"
+#include "rml/core/thread_pool.h"
 
 namespace rml {
 namespace {
@@ -58,6 +60,104 @@ void DispatchPlain(DType dtype, Fn&& fn) {
   RML_CHECK(false, "operation does not support quantized dtypes");
 }
 
+// Copy layout with size-1 axes dropped and adjacent axes merged wherever both
+// operands step through them as one, so a broadcast or sliced view copies in
+// as few, as long, rows as its strides allow.
+struct CopyAxes {
+  int rank = 0;
+  std::array<std::int64_t, Shape::kMaxRank> size{};
+  std::array<std::int64_t, Shape::kMaxRank> dst{};
+  std::array<std::int64_t, Shape::kMaxRank> src{};
+};
+
+CopyAxes CoalesceAxes(const Tensor& dst, const Tensor& src) {
+  CopyAxes a;
+  for (int i = 0; i < src.rank(); ++i) {
+    const std::int64_t n = src.shape()[i];
+    if (n == 1) continue;
+    const std::int64_t ds = dst.strides()[i];
+    const std::int64_t ss = src.strides()[i];
+    if (a.rank > 0) {
+      const auto last = static_cast<std::size_t>(a.rank - 1);
+      if (a.dst[last] == ds * n && a.src[last] == ss * n) {
+        a.size[last] *= n;
+        a.dst[last] = ds;
+        a.src[last] = ss;
+        continue;
+      }
+    }
+    const auto k = static_cast<std::size_t>(a.rank++);
+    a.size[k] = n;
+    a.dst[k] = ds;
+    a.src[k] = ss;
+  }
+  if (a.rank == 0) a = {1, {1}, {1}, {1}};
+  return a;
+}
+
+// Copies the innermost two axes of `a` starting at (dst, src).
+template <class T>
+void CopyBlock(T* dst, const T* src, const CopyAxes& a) {
+  const auto inner = static_cast<std::size_t>(a.rank - 1);
+  const std::int64_t n = a.size[inner];
+  const std::int64_t ds = a.dst[inner];
+  const std::int64_t ss = a.src[inner];
+  const std::int64_t rows = a.rank >= 2 ? a.size[inner - 1] : 1;
+  const std::int64_t row_ds = a.rank >= 2 ? a.dst[inner - 1] : 0;
+  const std::int64_t row_ss = a.rank >= 2 ? a.src[inner - 1] : 0;
+  for (std::int64_t r = 0; r < rows; ++r) {
+    T* out = dst + r * row_ds;
+    const T* in = src + r * row_ss;
+    if (ds == 1 && ss == 1) {
+      std::memcpy(out, in, sizeof(T) * static_cast<std::size_t>(n));
+    } else if (ds == 1 && ss == 0) {
+      std::fill_n(out, n, *in);
+    } else {
+      for (std::int64_t i = 0; i < n; ++i) out[i * ds] = in[i * ss];
+    }
+  }
+}
+
+// Copies every block of `a` from the outer index range [begin, end) of the
+// axes above the innermost two, flattened in row-major order.
+template <class T>
+void CopyBlocks(T* dst, const T* src, const CopyAxes& a, std::int64_t begin, std::int64_t end) {
+  const int outer = a.rank - 2;
+  for (std::int64_t flat = begin; flat < end; ++flat) {
+    std::int64_t rest = flat;
+    std::int64_t d = 0;
+    std::int64_t s = 0;
+    for (int axis = outer - 1; axis >= 0; --axis) {
+      const auto k = static_cast<std::size_t>(axis);
+      const std::int64_t i = rest % a.size[k];
+      rest /= a.size[k];
+      d += i * a.dst[k];
+      s += i * a.src[k];
+    }
+    CopyBlock(dst + d, src + s, a);
+  }
+}
+
+template <class T>
+void CopyPlain(T* dst, const T* src, const CopyAxes& a) {
+  std::int64_t blocks = 1;
+  for (int axis = 0; axis < a.rank - 2; ++axis) blocks *= a.size[static_cast<std::size_t>(axis)];
+  std::int64_t numel = blocks;
+  for (int axis = std::max(a.rank - 2, 0); axis < a.rank; ++axis) {
+    numel *= a.size[static_cast<std::size_t>(axis)];
+  }
+  constexpr std::int64_t kParallelElements = std::int64_t{1} << 16;
+  ThreadPool& pool = ThreadPool::Default();
+  if (numel < kParallelElements || blocks < 2 || pool.num_threads() == 1) {
+    CopyBlocks(dst, src, a, 0, blocks);
+    return;
+  }
+  const std::int64_t grain = std::max<std::int64_t>(1, kParallelElements / (numel / blocks));
+  pool.ParallelFor(0, blocks, grain, [&](std::int64_t begin, std::int64_t end) {
+    CopyBlocks(dst, src, a, begin, end);
+  });
+}
+
 void StridedCopy(const Tensor& dst, const Tensor& src) {
   if (dst.IsContiguous() && src.IsContiguous()) {
     std::memcpy(dst.raw_data(), src.raw_data(),
@@ -80,15 +180,7 @@ void StridedCopy(const Tensor& dst, const Tensor& src) {
   }
   DispatchPlain(src.dtype(), [&](auto tag) {
     using T = decltype(tag);
-    T* dp = reinterpret_cast<T*>(d);
-    const T* sp = reinterpret_cast<const T*>(s);
-    internal::ForEachRow<2>(src.shape(), {dst.strides(), src.strides()},
-                            [&](auto offsets, std::int64_t n, auto inner) {
-                              T* out = dp + offsets[0];
-                              const T* in = sp + offsets[1];
-                              for (std::int64_t i = 0; i < n; ++i)
-                                out[i * inner[0]] = in[i * inner[1]];
-                            });
+    CopyPlain(reinterpret_cast<T*>(d), reinterpret_cast<const T*>(s), CoalesceAxes(dst, src));
   });
 }
 

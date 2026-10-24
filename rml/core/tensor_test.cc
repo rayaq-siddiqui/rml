@@ -143,6 +143,41 @@ TEST(TensorTest, ExpandUsesZeroStrides) {
   EXPECT_EQ(c.At<float>({3, 1}), 2.0f);
 }
 
+// Element (flat row-major index) of a strided view, read straight from its strides.
+float ViewElement(const Tensor& t, std::int64_t flat) {
+  std::int64_t offset = 0;
+  for (int axis = t.rank() - 1; axis >= 0; --axis) {
+    offset += (flat % t.shape()[axis]) * t.strides()[axis];
+    flat /= t.shape()[axis];
+  }
+  return t.data<float>()[offset];
+}
+
+TEST(TensorTest, ContiguousOfViewsMatchesTheirStrides) {
+  Tensor base = Tensor::Empty(Shape{64, 64, 16, 16});
+  for (std::int64_t i = 0; i < base.numel(); ++i) base.data<float>()[i] = static_cast<float>(i);
+  const Tensor small = Tensor::FromValues(Shape{2, 3}, {0, 1, 2, 3, 4, 5});
+  const std::vector<Tensor> views = {
+      // Nearest 2x upsample: both broadcast axes are innermost of their pair.
+      base.Reshape(Shape{64, 64, 16, 1, 16, 1}).Expand(Shape{64, 64, 16, 2, 16, 2}),
+      base.Permute({0, 2, 3, 1}),
+      base.Slice(3, 1, 15, 2),
+      base.Slice(0, 3, 40).Transpose(2, 3),
+      small.Expand(Shape{5, 2, 3}),
+      small.Reshape(Shape{2, 3, 1}).Expand(Shape{2, 3, 4}),
+      small.Transpose(0, 1),
+      small.Select(1, 2),
+  };
+  for (const Tensor& v : views) {
+    const Tensor c = v.Contiguous();
+    ASSERT_TRUE(c.IsContiguous());
+    ASSERT_EQ(c.shape(), v.shape());
+    for (std::int64_t i = 0; i < c.numel(); ++i) {
+      ASSERT_EQ(c.data<float>()[i], ViewElement(v, i)) << v.shape().ToString() << " at " << i;
+    }
+  }
+}
+
 TEST(TensorTest, CloneIsIndependent) {
   Tensor t = Matrix2x3();
   Tensor c = t.Clone();
