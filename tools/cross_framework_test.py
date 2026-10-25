@@ -270,6 +270,32 @@ class UnsupportedOpTest(unittest.TestCase):
             from_stablehlo.export(text, constants, xs, "jax stablehlo")
 
 
+class HoistStepProjectionsTest(unittest.TestCase):
+    """JAX and TensorFlow lower an RNN's input projection once per step; the passes hoist it to one product."""
+
+    def check(self, version, model):
+        from passes import run_passes  # noqa: PLC0415
+
+        xs = inputs_for(model, "tiny", 2, 31, 1.0)
+        b, _ = version(model, "tiny", xs)
+        steps = CONFIGS[model]["tiny"]["seq"]
+        before = b.evaluate(xs)
+        run_passes(b)
+        self.assertEqual(sum(n["op"] == "matmul" for n in b.nodes), steps + 1)
+        for got, want in zip(b.evaluate(xs), before):
+            np.testing.assert_array_equal(got, want)
+
+    def test_jax(self):
+        for model in ("rnn", "lstm"):
+            with self.subTest(model=model):
+                self.check(jax_version, model)
+
+    def test_tensorflow(self):
+        for model in ("rnn", "lstm"):
+            with self.subTest(model=model):
+                self.check(tf_version, model)
+
+
 def _add_tests():
     cases = CASES + (BENCH_CASES if os.environ.get("RML_CROSS_BENCH") else [])
     for model in MODELS:

@@ -8,10 +8,13 @@ the NHWC <-> NCHW pairs around a TensorFlow conv, bias and relu meet and
 cancel. Explicit broadcasts that only feed broadcasting binary ops are dropped
 (StableHLO spells every broadcast out), constants folded from a broadcast
 shrink back to the slice they repeat, repeated subexpressions merge, and
-written-out means, softmaxes, layer norms and GELUs become those ops.
+written-out means, softmaxes, layer norms and GELUs become those ops, and an
+unrolled loop's per-step input projections become one product.
 """
 
 import numpy as np
+
+from common import REFERENCE
 
 _ELEMENTWISE_UNARY = {"neg", "abs", "exp", "log", "sqrt", "rsqrt", "tanh", "sigmoid", "relu", "silu", "erf", "gelu", "pow", "clamp"}
 _ELEMENTWISE_BINARY = {"add", "sub", "mul", "div", "maximum", "minimum"}
@@ -220,6 +223,66 @@ def unbatch_matmul_weights(b):
         if b.shape(n["outputs"][0])[:-2] != b.shape(a)[:-2]:
             continue
         n["inputs"] = [a, b.const(np.ascontiguousarray(flat[0]))]
+        return True
+    return False
+
+
+def _step_slice(b, producer, v):
+    """(X, axis, t) if `v` is reshape(slice(X, axis, [t, t+1])) with that unit axis dropped, else None."""
+    r = producer.get(v)
+    if r is None or r["op"] != "reshape":
+        return None
+    s = producer.get(r["inputs"][0])
+    if s is None or s["op"] != "slice" or any(step != 1 for step in s["attrs"]["steps"]):
+        return None
+    x = s["inputs"][0]
+    shape = b.shape(x)
+    # TensorFlow also lists the axes it keeps whole.
+    cut = [(a % len(shape), start, end) for a, start, end in zip(s["attrs"]["axes"], s["attrs"]["starts"],
+                                                                  s["attrs"]["ends"]) if (start, end) != (0, shape[a])]
+    if len(cut) != 1:
+        return None
+    axis, start, end = cut[0]
+    if end != start + 1 or axis == len(shape) - 1 or b.shape(v) != shape[:axis] + shape[axis + 1:]:
+        return None
+    return x, axis, start
+
+
+def hoist_step_projections(b):
+    """Rewrites per-step products slice(X, axis, t) @ W of an unrolled loop as slices of one X @ W.
+
+    JAX and TensorFlow lower an RNN's input projection inside the loop, so
+    each time step multiplies one small row block by the same weight;
+    PyTorch's export already hoists it. One large product keeps the weight in
+    cache once and lets the executor read each step's rows in place. Returns
+    True if it changed anything.
+    """
+    producer = {o: n for n in b.nodes for o in n["outputs"]}
+    groups = {}
+    for n in b.nodes:
+        if n["op"] != "matmul" or len(n["inputs"]) != 2 or not b.is_const(n["inputs"][1]):
+            continue
+        w = n["inputs"][1]
+        if b.example(w).ndim != 2:
+            continue
+        step = _step_slice(b, producer, n["inputs"][0])
+        if step is not None:
+            groups.setdefault((step[0], step[1], w), []).append((n, step[2]))
+    for (x, axis, w), steps in groups.items():
+        if len(steps) < 2:
+            continue
+        first = min(b.nodes.index(n) for n, _ in steps)
+        y = b._new(REFERENCE["matmul"](b.example(x), b.example(w)))
+        b.nodes.insert(first, {"op": "matmul", "inputs": [x, w], "outputs": [y], "attrs": {}})
+        for n, t in steps:
+            out = n["outputs"][0]
+            piece = b._new(REFERENCE["slice"](b.example(y), [axis], [t], [t + 1], [1]))
+            index = b.nodes.index(n)
+            b.nodes[index:index + 1] = [
+                {"op": "slice", "inputs": [y], "outputs": [piece],
+                 "attrs": {"axes": [axis], "starts": [t], "ends": [t + 1], "steps": [1]}},
+                {"op": "reshape", "inputs": [piece], "outputs": [out], "attrs": {"shape": list(b.shape(out))}},
+            ]
         return True
     return False
 
@@ -523,6 +586,6 @@ def eliminate_dead_code(b):
 def run_passes(b):
     while (simplify_shape_ops(b) or sink_transposes(b) or drop_implicit_broadcasts(b) or shrink_broadcast_constants(b)
            or fuse_reductions(b) or eliminate_common_subexpressions(b) or fuse_layer_norm(b) or fuse_gelu(b)
-           or unbatch_matmul_weights(b) or share_identical_constants(b)):
+           or unbatch_matmul_weights(b) or hoist_step_projections(b) or share_identical_constants(b)):
         eliminate_dead_code(b)
     eliminate_dead_code(b)
