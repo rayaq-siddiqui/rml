@@ -168,6 +168,7 @@ is one step, and noise is an input.
 - [x] bench: rml cells re-run on the current runtime (`--redo-rml`): rml leads the best framework mode on average at every batch (1 / 8 / 64) and thread count (1 / 4), 1.08–1.55× geometric mean, and wins 80 of 114 cells; still behind on lstm (0.76×), unet (0.79×), ssm, cnn, rnn and gcn
 - [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 38 of 171 cells, almost all sub-millisecond batch-1 cells
 - [x] bench: time the StableHLO route against the direct one (the "Direct and StableHLO routes" table in `docs/bench/frameworks.md`)
+- [x] example: `examples/tiny_net` defines x[2, 4] -> Dense(4, 8) -> ReLU -> Dense(8, 3) in PyTorch, JAX and TensorFlow (`tools/make_tiny_net.py`), lowers each to rml-graph and runs it from C++ (`tiny-net`, `tiny_net_test`); non-zero dyadic dummy weights make the output exact, so the tests compare bit for bit, fused and unfused
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the

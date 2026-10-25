@@ -1,0 +1,34 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "jax",
+  "values": [
+    {"name": "input0", "dtype": "f32", "shape": [2, 4]},
+    {"name": "v8", "dtype": "f32", "shape": [4, 8]},
+    {"name": "v9", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v11", "dtype": "f32", "shape": [1, 8]},
+    {"name": "v12", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v13", "dtype": "f32", "shape": []},
+    {"name": "v14", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v18", "dtype": "f32", "shape": [8, 3]},
+    {"name": "v19", "dtype": "f32", "shape": [2, 3]},
+    {"name": "v21", "dtype": "f32", "shape": [1, 3]},
+    {"name": "v22", "dtype": "f32", "shape": [2, 3]}
+  ],
+  "inputs": [0],
+  "outputs": [10],
+  "constants": [
+    {"value": 1, "tensor": "const.1"},
+    {"value": 3, "data": [0.125, 0.25, 0.375, 0.125, 0.25, 0.375, 0.125, 0.25]},
+    {"value": 5, "data": [0.0]},
+    {"value": 7, "tensor": "const.7"},
+    {"value": 9, "data": [-0.125, -0.25, -0.375]}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [0, 1], "outputs": [2], "attrs": {}},
+    {"op": "add", "inputs": [2, 3], "outputs": [4], "attrs": {}},
+    {"op": "maximum", "inputs": [4, 5], "outputs": [6], "attrs": {}},
+    {"op": "matmul", "inputs": [6, 7], "outputs": [8], "attrs": {}},
+    {"op": "add", "inputs": [8, 9], "outputs": [10], "attrs": {}}
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "tensorflow",
+  "values": [
+    {"name": "input0", "dtype": "f32", "shape": [2, 4]},
+    {"name": "dense_1/Cast/ReadVariableOp/resource", "dtype": "f32", "shape": [4, 8]},
+    {"name": "v2", "dtype": "f32", "shape": [8]},
+    {"name": "dense_1_2/Cast/ReadVariableOp/resource", "dtype": "f32", "shape": [8, 3]},
+    {"name": "v4", "dtype": "f32", "shape": [3]},
+    {"name": "v5", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v6", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v7", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v8", "dtype": "f32", "shape": [2, 3]},
+    {"name": "v9", "dtype": "f32", "shape": [2, 3]}
+  ],
+  "inputs": [0],
+  "outputs": [9],
+  "constants": [
+    {"value": 1, "tensor": "dense_1/Cast/ReadVariableOp/resource"},
+    {"value": 2, "data": [0.125, 0.25, 0.375, 0.125, 0.25, 0.375, 0.125, 0.25]},
+    {"value": 3, "tensor": "dense_1_2/Cast/ReadVariableOp/resource"},
+    {"value": 4, "data": [-0.125, -0.25, -0.375]}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [0, 1], "outputs": [5], "attrs": {}},
+    {"op": "add", "inputs": [5, 2], "outputs": [6], "attrs": {}},
+    {"op": "relu", "inputs": [6], "outputs": [7], "attrs": {}},
+    {"op": "matmul", "inputs": [7, 3], "outputs": [8], "attrs": {}},
+    {"op": "add", "inputs": [8, 4], "outputs": [9], "attrs": {}}
+  ]
+}

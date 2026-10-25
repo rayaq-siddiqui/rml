@@ -1,0 +1,49 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+# Written by tools/make_tiny_net.py.
+filegroup(
+    name = "testdata",
+    srcs = glob(["testdata/*"]),
+)
+
+rml_cc_library(
+    name = "tiny_net_lib",
+    srcs = ["tiny_net.cc"],
+    hdrs = ["tiny_net.h"],
+    deps = [
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/graph",
+        "//rml/graph:executor",
+    ],
+)
+
+rml_cc_binary(
+    name = "tiny-net",
+    srcs = ["main.cc"],
+    data = [":testdata"],
+    deps = [
+        ":tiny_net_lib",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "tiny_net_test",
+    data = [":testdata"],
+    deps = [
+        ":tiny_net_lib",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+        "//rml/graph:executor",
+    ],
+)

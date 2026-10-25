@@ -30,7 +30,8 @@ rml/<module>/foo_benchmark.cc Google Benchmark program
 rml/<module>/testdata/        Small committed fixtures
 rml/<module>/BUILD.bazel      One cc_library per header/source pair
 rml/copts/                    Shared warning flags and the rml_cc_* build macros
-examples/                     Small runnable programs (training demos, rml-chat, rml-graph-run)
+examples/                     Small runnable programs (training demos, rml-chat, rml-graph-run,
+                              tiny_net: one net from PyTorch / JAX / TF run from C++)
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
 docs/                         progress.md, architecture.md, models.md (memory math), kernels.md,
@@ -78,6 +79,8 @@ ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
 ~/.venvs/rml-export/bin/python tools/bench_frameworks.py     # framework vs rml timings -> docs/bench/frameworks.md
 ~/.venvs/rml-export/bin/python tools/rml_infer_example.py    # end to end: PyTorch / JAX / TF model -> rml inference
+~/.venvs/rml-export/bin/python tools/make_tiny_net.py        # re-export examples/tiny_net/testdata
+bazel run //examples/tiny_net:tiny-net                       # run the three tiny_net exports, check exact output
 ~/.venvs/rml-export/bin/python tools/cross_framework_test.py # every zoo model: PyTorch, JAX, TF and rml agree (RML_CROSS_BENCH=1 adds bench sizes)
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```

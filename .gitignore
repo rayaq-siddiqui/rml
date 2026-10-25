@@ -23,3 +23,4 @@ __pycache__/
 # ...except the toy models tools/make_llm_fixtures.py writes for tests
 !/rml/**/testdata/**/*.gguf
 !/rml/**/testdata/**/*.safetensors
+!/examples/**/testdata/**/*.safetensors

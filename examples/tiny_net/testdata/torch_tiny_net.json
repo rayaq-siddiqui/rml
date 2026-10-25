@@ -1,0 +1,32 @@
+{
+  "format": "rml-graph",
+  "version": 1,
+  "producer": "torch",
+  "values": [
+    {"name": "0.bias", "dtype": "f32", "shape": [8]},
+    {"name": "2.bias", "dtype": "f32", "shape": [3]},
+    {"name": "input", "dtype": "f32", "shape": [2, 4]},
+    {"name": "v5", "dtype": "f32", "shape": [4, 8]},
+    {"name": "v6", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v7", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v8", "dtype": "f32", "shape": [2, 8]},
+    {"name": "v9", "dtype": "f32", "shape": [8, 3]},
+    {"name": "v10", "dtype": "f32", "shape": [2, 3]},
+    {"name": "v11", "dtype": "f32", "shape": [2, 3]}
+  ],
+  "inputs": [2],
+  "outputs": [9],
+  "constants": [
+    {"value": 0, "tensor": "0.bias"},
+    {"value": 1, "tensor": "2.bias"},
+    {"value": 3, "tensor": "const.3"},
+    {"value": 7, "tensor": "const.7"}
+  ],
+  "nodes": [
+    {"op": "matmul", "inputs": [2, 3], "outputs": [4], "attrs": {}},
+    {"op": "add", "inputs": [4, 0], "outputs": [5], "attrs": {}},
+    {"op": "relu", "inputs": [5], "outputs": [6], "attrs": {}},
+    {"op": "matmul", "inputs": [6, 7], "outputs": [8], "attrs": {}},
+    {"op": "add", "inputs": [8, 1], "outputs": [9], "attrs": {}}
+  ]
+}
