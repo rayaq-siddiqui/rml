@@ -169,6 +169,7 @@ is one step, and noise is an input.
 - [ ] fast CPU: keep small ops on the calling thread; rml on 4 threads is slower than on 1 in 38 of 171 cells, almost all sub-millisecond batch-1 cells
 - [x] bench: time the StableHLO route against the direct one (the "Direct and StableHLO routes" table in `docs/bench/frameworks.md`)
 - [x] example: `examples/tiny_net` defines x[2, 4] -> Dense(4, 8) -> ReLU -> Dense(8, 3) in PyTorch, JAX and TensorFlow (`tools/make_tiny_net.py`), lowers each to rml-graph and runs it from C++ (`tiny-net`, `tiny_net_test`); non-zero dyadic dummy weights make the output exact, so the tests compare bit for bit, fused and unfused
+- [x] example: `examples/tiny_models` defines a CNN (conv 3x3 -> ReLU -> max pool -> dense), an LSTM (12 steps, then a dense head) and a pre-norm causal transformer block in PyTorch, JAX and TensorFlow (`tools/make_tiny_models.py`), lowers all nine to rml-graph and runs them from C++ (`tiny-models`, `tiny_models_test`). The non-zero dummy values keep every op exact in f32: gate pre-activations are 0 or saturated, layer-norm rows have variance 1 or 4, and attention is one-hot. So the outputs are compared bit for bit, fused and unfused, and they match. Finding: `torch.nn.LayerNorm`'s one-pass CPU kernel rounds the variance by an ulp once a row's mean exceeds about 1/6, so the PyTorch block uses a two-pass layer norm
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
