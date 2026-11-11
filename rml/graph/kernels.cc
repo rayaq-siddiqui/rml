@@ -456,37 +456,48 @@ RML_CLONES void Im2ColPositions(const float* x, std::int64_t channels, std::int6
   const auto floor_div = [](std::int64_t a, std::int64_t d) {
     return a >= 0 ? a / d : -((-a + d - 1) / d);
   };
-  for (std::int64_t c = 0; c < channels; ++c) {
-    for (std::int64_t i = 0; i < k; ++i) {
-      for (std::int64_t j = 0; j < k; ++j) {
-        float* row = cols + ((c * k + i) * k + j) * count;
-        // ix = ox stride + j - pad is inside the input row for ox in [lo, hi).
-        const std::int64_t lo_row = std::clamp<std::int64_t>(-floor_div(j - pad, stride), 0, ow);
-        const std::int64_t hi_row =
-            std::clamp<std::int64_t>(floor_div(w - 1 + pad - j, stride) + 1, lo_row, ow);
-        std::int64_t oy = first / ow;
-        std::int64_t ox0 = first % ow;
-        for (std::int64_t q = first; q < first + count; ++oy, ox0 = 0) {
-          const std::int64_t ox1 = std::min(ow, ox0 + (first + count - q));
-          float* out = row + (q - first);
-          const std::int64_t iy = oy * stride + i - pad;
-          if (iy < 0 || iy >= h) {
-            for (std::int64_t ox = ox0; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
-          } else {
-            const float* in = x + (c * h + iy) * w;
-            const std::int64_t shift = j - pad;
-            const std::int64_t lo = std::clamp(lo_row, ox0, ox1);
-            const std::int64_t hi = std::clamp(hi_row, lo, ox1);
-            for (std::int64_t ox = ox0; ox < lo; ++ox) out[ox - ox0] = 0.0f;
-            if (stride == 1) {
-              for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox + shift];
-            } else {
-              for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox * stride + shift];
-            }
-            for (std::int64_t ox = hi; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
-          }
-          q += ox1 - ox0;
+  // Nothing per row divides (a division costs as much as copying a short
+  // row): the tap (c, i, j) advances incrementally.
+  const std::int64_t oy_first = first / ow;
+  const std::int64_t ox_first = first % ow;
+  std::int64_t c = 0;
+  std::int64_t i = 0;
+  std::int64_t j = 0;
+  for (std::int64_t r = 0; r < channels * k * k; ++r) {
+    float* row = cols + r * count;
+    // ix = ox stride + j - pad is inside the input row for ox in [lo, hi).
+    const std::int64_t lo_row =
+        std::clamp<std::int64_t>(stride == 1 ? pad - j : -floor_div(j - pad, stride), 0, ow);
+    const std::int64_t hi_row = std::clamp<std::int64_t>(
+        stride == 1 ? w + pad - j : floor_div(w - 1 + pad - j, stride) + 1, lo_row, ow);
+    std::int64_t oy = oy_first;
+    std::int64_t ox0 = ox_first;
+    for (std::int64_t q = first; q < first + count; ++oy, ox0 = 0) {
+      const std::int64_t ox1 = std::min(ow, ox0 + (first + count - q));
+      float* out = row + (q - first);
+      const std::int64_t iy = oy * stride + i - pad;
+      if (iy < 0 || iy >= h) {
+        for (std::int64_t ox = ox0; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
+      } else {
+        const float* in = x + (c * h + iy) * w;
+        const std::int64_t shift = j - pad;
+        const std::int64_t lo = std::clamp(lo_row, ox0, ox1);
+        const std::int64_t hi = std::clamp(hi_row, lo, ox1);
+        for (std::int64_t ox = ox0; ox < lo; ++ox) out[ox - ox0] = 0.0f;
+        if (stride == 1) {
+          for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox + shift];
+        } else {
+          for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox * stride + shift];
         }
+        for (std::int64_t ox = hi; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
+      }
+      q += ox1 - ox0;
+    }
+    if (++j == k) {
+      j = 0;
+      if (++i == k) {
+        i = 0;
+        ++c;
       }
     }
   }

@@ -154,6 +154,90 @@ const std::map<std::string_view, kernels::Binary>& FastBinaryOps() {
   return *ops;
 }
 
+// Filter rows per product in ShiftedConv2d: at most Gemm's streaming-path
+// limit, so the shifted image is read in place rather than packed.
+constexpr std::int64_t kShiftedConvGroup = 32;
+
+// Whether a convolution takes ShiftedConv2d: stride 1, a kernel wider than 1,
+// few discarded columns (k - 1 of every Wp = OW + k - 1), and enough channels
+// that each tap's product is not a thin rank-C update (im2col wins below 8).
+bool UseShiftedConv(std::int64_t c, std::int64_t k, std::int64_t stride, std::int64_t ow) {
+  return c >= 8 && stride == 1 && k > 1 && (k - 1) * 4 <= ow;
+}
+
+// Stride-1 k x k convolution without a patch matrix. With the input padded to
+// Hp x Wp, tap (i, j) of the output at padded position oy Wp + ox reads padded
+// position (oy + i) Wp + ox + j: for every tap, the patch columns are the
+// padded image itself, shifted by i Wp + j. So the convolution is k k matrix
+// products, one tap's filters [O, C] (a strided view of w) times the shifted
+// image [C, n] read in place, summed into an [O, n] buffer whose rows hold OH
+// runs of Wp columns. The first OW of each run are outputs; the last k - 1
+// wrap into the next row and are dropped. Each task pads one band of output
+// rows (C (band + k - 1) Wp floats, sized to stay in L2) and splits the
+// filters into groups small enough for Gemm's streaming path, which reads B
+// where it lies instead of packing it.
+void ShiftedConv2d(const float* x, const float* w, const float* bias, std::int64_t n,
+                   std::int64_t c, std::int64_t h, std::int64_t wd, std::int64_t o, std::int64_t k,
+                   std::int64_t pad, float* y) {
+  RML_DCHECK(!linalg::GemmPacksB(kShiftedConvGroup));
+  const std::int64_t wp = wd + 2 * pad;
+  const std::int64_t oh = h + 2 * pad - k + 1;
+  const std::int64_t ow = wp - k + 1;
+  ThreadPool& pool = ThreadPool::Default();
+  std::int64_t band = std::clamp<std::int64_t>(kConvColsFloats / (c * wp) - (k - 1), 1, oh);
+  // Too few images for the threads: split each into more bands instead of
+  // threading every small product.
+  const std::int64_t bands_per_thread = (pool.num_threads() + n - 1) / n;
+  band = std::min(band, (oh + bands_per_thread - 1) / bands_per_thread);
+  const std::int64_t bands = (oh + band - 1) / band;
+  const std::int64_t groups = (o + kShiftedConvGroup - 1) / kShiftedConvGroup;
+  const std::int64_t group = (o + groups - 1) / groups;
+  const auto task = [&](std::int64_t unit, std::vector<float>& padded, std::vector<float>& acc) {
+    const std::int64_t image = unit / bands;
+    const std::int64_t oy0 = (unit % bands) * band;
+    const std::int64_t rows = std::min(band, oh - oy0);
+    const std::int64_t in_rows = rows + k - 1;
+    padded.assign(static_cast<std::size_t>(c * in_rows * wp), 0.0f);
+    for (std::int64_t ch = 0; ch < c; ++ch) {
+      for (std::int64_t r = 0; r < in_rows; ++r) {
+        const std::int64_t iy = oy0 + r - pad;
+        if (iy < 0 || iy >= h) continue;
+        const float* src = x + ((image * c + ch) * h + iy) * wd;
+        std::copy(src, src + wd, padded.data() + (ch * in_rows + r) * wp + pad);
+      }
+    }
+    const std::int64_t cols = (rows - 1) * wp + ow;
+    acc.resize(static_cast<std::size_t>(o * cols));
+    for (std::int64_t g0 = 0; g0 < o; g0 += group) {
+      const std::int64_t gm = std::min(group, o - g0);
+      for (std::int64_t t = 0; t < k * k; ++t) {
+        const linalg::MatrixView filters{w + g0 * c * k * k + t, gm, c, c * k * k, k * k};
+        const linalg::MatrixView shifted =
+            linalg::RowMajor(padded.data() + (t / k) * wp + t % k, c, cols, in_rows * wp);
+        linalg::Gemm(filters, shifted, acc.data() + g0 * cols, cols, 1.0f, t == 0 ? 0.0f : 1.0f,
+                     pool);
+      }
+    }
+    for (std::int64_t f = 0; f < o; ++f) {
+      const float b = bias != nullptr ? bias[f] : 0.0f;
+      for (std::int64_t r = 0; r < rows; ++r) {
+        const float* src = acc.data() + f * cols + r * wp;
+        float* dst = y + ((image * o + f) * oh + oy0 + r) * ow;
+        for (std::int64_t ox = 0; ox < ow; ++ox) dst[ox] = src[ox] + b;
+      }
+    }
+  };
+  if (n * bands >= pool.num_threads()) {
+    pool.ParallelFor(0, n * bands, 1, [&](std::int64_t begin, std::int64_t end) {
+      std::vector<float> padded, acc;
+      for (std::int64_t unit = begin; unit < end; ++unit) task(unit, padded, acc);
+    });
+  } else {
+    std::vector<float> padded, acc;
+    for (std::int64_t unit = 0; unit < n * bands; ++unit) task(unit, padded, acc);
+  }
+}
+
 // NCHW convolution as one matrix product per image: the filters [O, C k k]
 // times the image's patch columns [C k k, OH OW] gives [O, OH OW], already in
 // NCHW order. Images run in parallel through the batched matmul.
@@ -166,6 +250,14 @@ Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, st
   const std::int64_t positions = out_shape[2] * out_shape[3];
   const std::int64_t patch = c * k * k;
   const bool direct = k == 1 && stride == 1 && padding == 0;
+  if (UseShiftedConv(c, k, stride, out_shape[3])) {
+    Tensor b;
+    if (bias != nullptr) b = bias->Contiguous();
+    Tensor y = Tensor::Empty(out_shape);
+    ShiftedConv2d(x.data<float>(), w.data<float>(), bias != nullptr ? b.data<float>() : nullptr, n,
+                  c, h, wd, o, k, padding, y.data<float>());
+    return y;
+  }
   // Each task builds the patches of one image's run of output positions and
   // multiplies them at once, so the patch matrix (at most kConvColsFloats,
   // 1 MB) is still in L2 when the GEMM reads it.

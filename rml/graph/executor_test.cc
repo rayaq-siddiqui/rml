@@ -6,6 +6,7 @@
 #include <functional>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -332,6 +333,24 @@ TEST(ExecutorTest, Conv2dMatchesDirectLoop) {
       ConvReference(x, w, &b, 2, 1), 1e-5f);
   ExpectTensorNear(RunOne("conv2d", {x, w}, DType::kF32, Shape{2, 4, 5, 4}),
                    ConvReference(x, w, nullptr, 1, 0), 1e-5f);
+}
+
+// Stride-1 convolutions over wide enough rows run as shifted products of the
+// padded image; cover padding 0, 1 and 2, filter groups and one image.
+TEST(ExecutorTest, ShiftedConv2dMatchesDirectLoop) {
+  for (const auto& [n, o, k, pad] :
+       {std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>{2, 40, 3, 1},
+        {3, 8, 3, 0},
+        {1, 70, 5, 2},
+        {1, 4, 3, 1}}) {
+    const std::int64_t c = 8, h = 9, wd = 20;
+    const Tensor x = Sample({n, c, h, wd});
+    const Tensor w = Sample({o, c, k, k}, 0.5f);
+    const Tensor b = Sample({o});
+    const Shape out{n, o, h + 2 * pad - k + 1, wd + 2 * pad - k + 1};
+    ExpectTensorNear(RunOne("conv2d", {x, w, b}, DType::kF32, out, {{"padding", pad}}),
+                     ConvReference(x, w, &b, 1, pad), 1e-5f);
+  }
 }
 
 TEST(ExecutorTest, Pools) {
