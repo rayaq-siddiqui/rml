@@ -80,9 +80,13 @@ constexpr std::int64_t kNc = 192;
 
 // Waking the pool's workers costs tens of microseconds, so each parallel task
 // gets at least about a million multiply-adds (some tens of microseconds on
-// one core) and smaller products run on the calling thread. Packing threads
-// only for a B panel of at least this many elements.
+// one core) and smaller products run on the calling thread. The few-row paths,
+// which stream B, take a 16x smaller task: they are bound by the bandwidth of
+// reading B, and each core's cache adds its own (an LSTM step with B = 1 MB
+// runs 1.7x faster on 4 threads than on 1). Packing threads only for a B
+// panel of at least kParallelPackElements.
 constexpr std::int64_t kMinTaskMacs = std::int64_t{1} << 20;
+constexpr std::int64_t kMinStreamTaskMacs = std::int64_t{1} << 16;
 constexpr std::int64_t kParallelPackElements = std::int64_t{1} << 18;
 
 using Vec4 = float __attribute__((vector_size(16)));
@@ -383,7 +387,7 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
   const std::int64_t chunk_size =
       std::clamp<std::int64_t>((n + want - 1) / want, 256, kMaxChunk) & ~std::int64_t{15};
   const std::int64_t chunks = (n + chunk_size - 1) / chunk_size;
-  const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / (k * chunk_size));
+  const std::int64_t grain = std::max<std::int64_t>(1, kMinStreamTaskMacs / (k * chunk_size));
   pool.ParallelFor(0, chunks, grain, [&](std::int64_t begin, std::int64_t end) {
     alignas(64) float y[kMaxChunk];
     for (std::int64_t chunk = begin; chunk < end; ++chunk) {
@@ -557,7 +561,8 @@ void SmallM(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc
   const std::int64_t k = a.cols;
   const std::int64_t row_tiles = (m + tile_rows - 1) / tile_rows;
   const std::int64_t col_tiles = (n + tile_cols - 1) / tile_cols;
-  const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / (tile_rows * tile_cols * k));
+  const std::int64_t grain =
+      std::max<std::int64_t>(1, kMinStreamTaskMacs / (tile_rows * tile_cols * k));
   // Row tiles vary fastest, so the row tiles sharing a column panel of B run
   // back to back while it is in cache.
   pool.ParallelFor(0, row_tiles * col_tiles, grain, [&](std::int64_t begin, std::int64_t end) {
