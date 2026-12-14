@@ -165,18 +165,34 @@ bool UseShiftedConv(std::int64_t c, std::int64_t k, std::int64_t stride, std::in
   return c >= 8 && stride == 1 && k > 1 && (k - 1) * 4 <= ow;
 }
 
+// Filters [O, C, k, k] as k k tap-major blocks [O, C], so each tap's product in
+// ShiftedConv2d reads a dense A: with the filters' own layout it reads one
+// float in every k k, and a tile's A rows no longer fit in L1 beside the
+// shifted image.
+std::vector<float> TapMajorFilters(const float* w, std::int64_t o, std::int64_t c, std::int64_t k) {
+  std::vector<float> taps(static_cast<std::size_t>(k * k * o * c));
+  for (std::int64_t f = 0; f < o; ++f) {
+    for (std::int64_t ch = 0; ch < c; ++ch) {
+      for (std::int64_t t = 0; t < k * k; ++t) {
+        taps[static_cast<std::size_t>((t * o + f) * c + ch)] = w[(f * c + ch) * k * k + t];
+      }
+    }
+  }
+  return taps;
+}
+
 // Stride-1 k x k convolution without a patch matrix. With the input padded to
 // Hp x Wp, tap (i, j) of the output at padded position oy Wp + ox reads padded
 // position (oy + i) Wp + ox + j: for every tap, the patch columns are the
 // padded image itself, shifted by i Wp + j. So the convolution is k k matrix
-// products, one tap's filters [O, C] (a strided view of w) times the shifted
+// products, one tap's filters [O, C] (from TapMajorFilters) times the shifted
 // image [C, n] read in place, summed into an [O, n] buffer whose rows hold OH
 // runs of Wp columns. The first OW of each run are outputs; the last k - 1
 // wrap into the next row and are dropped. Each task pads one band of output
 // rows (C (band + k - 1) Wp floats, sized to stay in L2) and splits the
 // filters into groups small enough for Gemm's streaming path, which reads B
 // where it lies instead of packing it.
-void ShiftedConv2d(const float* x, const float* w, const float* bias, std::int64_t n,
+void ShiftedConv2d(const float* x, const float* taps, const float* bias, std::int64_t n,
                    std::int64_t c, std::int64_t h, std::int64_t wd, std::int64_t o, std::int64_t k,
                    std::int64_t pad, float* y) {
   RML_DCHECK(!linalg::GemmPacksB(kShiftedConvGroup));
@@ -211,7 +227,7 @@ void ShiftedConv2d(const float* x, const float* w, const float* bias, std::int64
     for (std::int64_t g0 = 0; g0 < o; g0 += group) {
       const std::int64_t gm = std::min(group, o - g0);
       for (std::int64_t t = 0; t < k * k; ++t) {
-        const linalg::MatrixView filters{w + g0 * c * k * k + t, gm, c, c * k * k, k * k};
+        const linalg::MatrixView filters = linalg::RowMajor(taps + (t * o + g0) * c, gm, c, c);
         const linalg::MatrixView shifted =
             linalg::RowMajor(padded.data() + (t / k) * wp + t % k, c, cols, in_rows * wp);
         linalg::Gemm(filters, shifted, acc.data() + g0 * cols, cols, 1.0f, t == 0 ? 0.0f : 1.0f,
@@ -241,8 +257,10 @@ void ShiftedConv2d(const float* x, const float* w, const float* bias, std::int64
 // NCHW convolution as one matrix product per image: the filters [O, C k k]
 // times the image's patch columns [C k k, OH OW] gives [O, OH OW], already in
 // NCHW order. Images run in parallel through the batched matmul.
+// `taps`, when given, holds TapMajorFilters of w for the ShiftedConv2d path.
 Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, std::int64_t stride,
-                  std::int64_t padding, const Shape& out_shape) {
+                  std::int64_t padding, const Shape& out_shape,
+                  const std::vector<float>* taps = nullptr) {
   const Tensor x = x_in.Contiguous();
   const Tensor w = w_in.Contiguous();
   const std::int64_t n = x.dim(0), c = x.dim(1), h = x.dim(2), wd = x.dim(3);
@@ -253,9 +271,14 @@ Tensor FastConv2d(const Tensor& x_in, const Tensor& w_in, const Tensor* bias, st
   if (UseShiftedConv(c, k, stride, out_shape[3])) {
     Tensor b;
     if (bias != nullptr) b = bias->Contiguous();
+    std::vector<float> own;
+    if (taps == nullptr) {
+      own = TapMajorFilters(w.data<float>(), o, c, k);
+      taps = &own;
+    }
     Tensor y = Tensor::Empty(out_shape);
-    ShiftedConv2d(x.data<float>(), w.data<float>(), bias != nullptr ? b.data<float>() : nullptr, n,
-                  c, h, wd, o, k, padding, y.data<float>());
+    ShiftedConv2d(x.data<float>(), taps->data(), bias != nullptr ? b.data<float>() : nullptr, n, c,
+                  h, wd, o, k, padding, y.data<float>());
     return y;
   }
   // Each task builds the patches of one image's run of output positions and
@@ -1082,6 +1105,25 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
       }
       op.kernel = [b](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
         out[0] = linalg::MatMulPacked(in[0], *b);
+        return OkStatus();
+      };
+    }
+  }
+  if (node.op == "conv2d" && constants.size() >= 2 && constants[1] != nullptr) {
+    // A shifted convolution against constant filters: lay them out tap-major
+    // once now.
+    const Tensor w = constants[1]->Contiguous();
+    const Shape out = op.outputs[0].shape;
+    const Attrs attrs(node);
+    const std::int64_t stride = *attrs.Int("stride", 1);
+    const std::int64_t padding = *attrs.Int("padding", 0);
+    if (w.dtype() == DType::kF32 && UseShiftedConv(w.dim(1), w.dim(2), stride, out[3])) {
+      const auto taps = std::make_shared<const std::vector<float>>(
+          TapMajorFilters(w.data<float>(), w.dim(0), w.dim(1), w.dim(2)));
+      op.kernel = [taps, stride, padding, out](std::span<const Tensor> in,
+                                               std::span<Tensor> outs) -> Status {
+        outs[0] = FastConv2d(in[0], in[1], in.size() == 3 ? &in[2] : nullptr, stride, padding, out,
+                             taps.get());
         return OkStatus();
       };
     }

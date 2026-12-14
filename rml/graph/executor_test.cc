@@ -409,6 +409,49 @@ TEST(ExecutorTest, ShiftedConv2dMatchesDirectLoop) {
   }
 }
 
+// Constant filters are laid out tap-major when the graph loads; check that path
+// with and without a constant bias, over two runs.
+TEST(ExecutorTest, ShiftedConv2dWithConstantFiltersMatchesDirectLoop) {
+  const Tensor x = Sample({2, 8, 9, 20});
+  const Tensor w = Sample({40, 8, 3, 3}, 0.5f);
+  const Tensor b = Sample({40});
+  const Shape out{2, 40, 9, 20};
+  for (const bool with_bias : {false, true}) {
+    Json values = {TypeJson(DType::kF32, x.shape()), TypeJson(DType::kF32, w.shape())};
+    Json ids = {0, 1};
+    Json constants = Json::array();
+    for (const Tensor* t : {&w, &b}) {
+      if (t == &b && !with_bias) continue;
+      Json data = Json::array();
+      for (std::int64_t i = 0; i < t->numel(); ++i) data.push_back(t->data<float>()[i]);
+      constants.push_back({{"value", t == &w ? 1 : 2}, {"data", data}});
+    }
+    if (with_bias) {
+      values.push_back(TypeJson(DType::kF32, b.shape()));
+      ids.push_back(2);
+    }
+    const int y = with_bias ? 3 : 2;
+    values.push_back(TypeJson(DType::kF32, out));
+    const Json j = {
+        {"format", "rml-graph"},
+        {"version", 1},
+        {"values", values},
+        {"inputs", {0}},
+        {"outputs", {y}},
+        {"constants", constants},
+        {"nodes",
+         {{{"op", "conv2d"}, {"inputs", ids}, {"outputs", {y}}, {"attrs", {{"padding", 1}}}}}}};
+    Expected<Executor> e = Build(j);
+    ASSERT_TRUE(e.has_value()) << e.status().ToString();
+    const std::vector<Tensor> inputs = {x};
+    for (int run = 0; run < 2; ++run) {
+      Expected<std::vector<Tensor>> got = e->Run(inputs);
+      ASSERT_TRUE(got.has_value()) << got.status().ToString();
+      ExpectTensorNear((*got)[0], ConvReference(x, w, with_bias ? &b : nullptr, 1, 1), 1e-5f);
+    }
+  }
+}
+
 TEST(ExecutorTest, Pools) {
   const Tensor x = Tensor::Arange(16).Reshape({1, 1, 4, 4});
   ExpectTensorNear(RunOne("max_pool2d", {x}, DType::kF32, Shape{1, 1, 2, 2}, {{"kernel", 2}}),
