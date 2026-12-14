@@ -92,6 +92,14 @@ TEST(MatMulTest, ManySmallBatchesMatchReference) {
   EXPECT_TRUE(AllClose(MatMul(q, k_shared_heads), MatMulRef(q, k_shared_heads), 1e-5f, 1e-5f));
 }
 
+// Many large products, as in a graph layer applied over a batch with a shared
+// adjacency, also run in parallel by batch.
+TEST(MatMulTest, ManyLargeBatchesWithSharedLeftMatchReference) {
+  const Tensor adjacency = Seq({1, 128, 256}, 1e-4f).Expand({64, 128, 256});
+  const Tensor features = Seq({64, 256, 128}, -1e-4f);
+  EXPECT_TRUE(AllClose(MatMul(adjacency, features), MatMulRef(adjacency, features), 1e-4f, 1e-4f));
+}
+
 TEST(MatMulTest, LargeMatchesReference) {
   const Tensor a = Seq({65, 300}, 1e-3f);
   const Tensor b = Seq({300, 47}, -1e-3f);

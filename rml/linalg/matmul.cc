@@ -98,10 +98,13 @@ Tensor BatchedMatMul(Tensor a, Tensor b, GemmFn gemm) {
     const MatrixView bv{b_data + o[1], k, n, bs[b.rank() - 2], bs[b.rank() - 1]};
     gemm(av, bv, out_data + o[2], n, 1.0f, 0.0f);
   };
-  // Many small products (attention heads) are split across threads by batch;
-  // each product then runs on one thread, since a parallel loop nested in a
-  // running chunk executes inline.
-  if (gemm != GemmRef && batches > 1 && m * n * k < (std::int64_t{1} << 22)) {
+  // Many small products (attention heads), or enough products of any size to
+  // keep every thread busy (a graph layer over a batch), are split across
+  // threads by batch; each product then runs on one thread, since a parallel
+  // loop nested in a running chunk executes inline.
+  const std::int64_t threads = ThreadPool::Default().num_threads();
+  if (gemm != GemmRef && batches > 1 &&
+      (m * n * k < (std::int64_t{1} << 22) || batches >= 4 * threads)) {
     // At least about a million multiply-adds per task, as in gemm.cc.
     const std::int64_t grain =
         std::max<std::int64_t>(1, (std::int64_t{1} << 20) / std::max<std::int64_t>(m * n * k, 1));
