@@ -617,6 +617,44 @@ Expected<CompiledOp> CompileSlice(const Attrs& attrs, const Node&, std::span<con
               }));
 }
 
+// f32 concat as block copies: viewed as [outer, dim(axis) * inner], each part
+// contributes one contiguous block per outer index, so the whole op is
+// outer * parts memcpys, split across the pool when there is enough to copy.
+Tensor ConcatBlocks(std::span<const Tensor> parts, int axis, const Shape& out_shape) {
+  std::vector<Tensor> dense;
+  dense.reserve(parts.size());
+  for (const Tensor& p : parts) dense.push_back(p.IsContiguous() ? p : p.Contiguous());
+  std::int64_t outer = 1;
+  for (int i = 0; i < axis; ++i) outer *= out_shape[i];
+  std::int64_t inner = 1;
+  for (int i = axis + 1; i < out_shape.rank(); ++i) inner *= out_shape[i];
+  const auto num_parts = static_cast<std::int64_t>(dense.size());
+  std::vector<std::int64_t> block(dense.size()), start(dense.size());
+  std::int64_t row = 0;
+  for (std::size_t p = 0; p < dense.size(); ++p) {
+    block[p] = dense[p].dim(axis) * inner;
+    start[p] = row;
+    row += block[p];
+  }
+  Tensor out = Tensor::Empty(out_shape);
+  float* y = out.data<float>();
+  const auto copy = [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t unit = begin; unit < end; ++unit) {
+      const std::int64_t o = unit / num_parts;
+      const auto p = static_cast<std::size_t>(unit % num_parts);
+      const float* src = dense[p].data<float>() + o * block[p];
+      std::copy(src, src + block[p], y + o * row + start[p]);
+    }
+  };
+  constexpr std::int64_t kParallelFloats = 1 << 16;
+  if (outer * row >= kParallelFloats) {
+    ThreadPool::Default().ParallelFor(0, outer * num_parts, 1, copy);
+  } else {
+    copy(0, outer * num_parts);
+  }
+  return out;
+}
+
 Expected<CompiledOp> CompileConcat(const Attrs& attrs, const Node&, std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::int64_t raw_axis, attrs.Int("axis"));
   const int rank = in[0].shape.rank();
@@ -636,8 +674,15 @@ Expected<CompiledOp> CompileConcat(const Attrs& attrs, const Node&, std::span<co
     }
     dims[static_cast<std::size_t>(axis)] += v.shape[axis];
   }
-  return Make(in[0].dtype, MakeShape(dims),
-              [axis](std::span<const Tensor> x) -> Expected<Tensor> { return Concat(x, axis); });
+  if (in[0].dtype != DType::kF32) {
+    return Make(in[0].dtype, MakeShape(dims),
+                [axis](std::span<const Tensor> x) -> Expected<Tensor> { return Concat(x, axis); });
+  }
+  const Shape out_shape = MakeShape(dims);
+  return Make(in[0].dtype, out_shape,
+              [axis, out_shape](std::span<const Tensor> x) -> Expected<Tensor> {
+                return ConcatBlocks(x, axis, out_shape);
+              });
 }
 
 Expected<CompiledOp> CompileSqueeze(const Attrs& attrs, const Node&,

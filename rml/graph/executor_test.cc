@@ -284,6 +284,26 @@ TEST(ExecutorTest, ConcatJoinsParts) {
                    Tensor::FromValues(Shape{2, 3}, {0, 1, 9, 2, 3, 8}));
 }
 
+// The f32 block-copy concat must match core Concat exactly on every axis, for
+// strided inputs, and above the size where it splits across threads.
+TEST(ExecutorTest, ConcatBlocksMatchesCoreConcat) {
+  for (const std::int64_t scale : {1, 300}) {
+    const Tensor a = Tensor::Arange(2 * 3 * 4 * 8 * scale).Reshape({2, 3, 4, 8 * scale});
+    const Tensor b = Neg(a);
+    for (const int axis : {0, 1, 3}) {
+      SCOPED_TRACE("axis " + std::to_string(axis) + " scale " + std::to_string(scale));
+      const Tensor want = Concat(std::vector<Tensor>{a, b, a}, axis);
+      ExpectTensorNear(RunOne("concat", {a, b, a}, DType::kF32, want.shape(), {{"axis", axis}}),
+                       want, 0.0f);
+    }
+    const Tensor t = a.Transpose(2, 3);
+    const Tensor u = b.Transpose(2, 3);
+    const Tensor want = Concat(std::vector<Tensor>{t, u}, 1);
+    ExpectTensorNear(RunOne("concat", {t, u}, DType::kF32, want.shape(), {{"axis", 1}}), want,
+                     0.0f);
+  }
+}
+
 TEST(ExecutorTest, IotaCountsAlongItsAxis) {
   ExpectTensorNear(
       RunOne("iota", {}, DType::kI32, Shape{2, 3},
