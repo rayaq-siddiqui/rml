@@ -17,6 +17,7 @@
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
+#include "rml/graph/ops.h"
 #include "rml/graph/shape_inference.h"
 #include "rml/linalg/matmul.h"
 
@@ -247,6 +248,41 @@ TEST(ExecutorTest, MatMulAgainstAConstantWeightPacksItOnce) {
     ASSERT_TRUE(out.has_value()) << out.status().ToString();
     ExpectTensorNear((*out)[0], linalg::MatMulRef(a, w), 1e-5f);
   }
+}
+
+TEST(ExecutorTest, MatMulsSharingAConstantWeightShareOnePackedCopy) {
+  const Tensor a = Sample(Shape{48, 7});
+  const Tensor w = Sample(Shape{7, 7}, 0.5f, 0.1f);
+  Json data = Json::array();
+  for (std::int64_t i = 0; i < w.numel(); ++i) data.push_back(w.data<float>()[i]);
+  const Json node1 = {{"op", "matmul"}, {"inputs", {0, 1}}, {"outputs", {2}}};
+  const Json node2 = {{"op", "matmul"}, {"inputs", {2, 1}}, {"outputs", {3}}};
+  const Json j = {{"format", "rml-graph"},
+                  {"version", 1},
+                  {"values",
+                   {TypeJson(DType::kF32, a.shape()), TypeJson(DType::kF32, w.shape()),
+                    TypeJson(DType::kF32, a.shape()), TypeJson(DType::kF32, a.shape())}},
+                  {"inputs", {0}},
+                  {"outputs", {3}},
+                  {"constants", {{{"value", 1}, {"data", data}}}},
+                  {"nodes", {node1, node2}}};
+  Expected<Executor> e = Build(j);
+  ASSERT_TRUE(e.has_value()) << e.status().ToString();
+  const std::vector<Tensor> inputs = {a};
+  Expected<std::vector<Tensor>> out = e->Run(inputs);
+  ASSERT_TRUE(out.has_value()) << out.status().ToString();
+  ExpectTensorNear((*out)[0], linalg::MatMulRef(linalg::MatMulRef(a, w), w), 1e-5f);
+
+  const std::vector<ValueInfo> in = {{"", DType::kF32, a.shape()}, {"", DType::kF32, w.shape()}};
+  const std::vector<const Tensor*> constants = {nullptr, &w};
+  Node node;
+  node.op = "matmul";
+  node.inputs = {0, 1};
+  node.outputs = {2};
+  PackedWeights packed;
+  ASSERT_TRUE(CompileOp(node, in, constants, &packed).has_value());
+  ASSERT_TRUE(CompileOp(node, in, constants, &packed).has_value());
+  EXPECT_EQ(packed.size(), 1u);
 }
 
 TEST(ExecutorTest, ShapeOps) {

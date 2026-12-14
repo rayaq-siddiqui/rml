@@ -72,6 +72,7 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
   if (options.fuse) groups = FindFusionGroups(graph, types);
   for (const FusedGroup& g : groups) group_at[g.nodes.front()] = &g;
 
+  PackedWeights packed_weights;
   std::vector<bool> grouped(graph.nodes.size(), false);
   for (const FusedGroup& g : groups) {
     for (int node : g.nodes) grouped[static_cast<std::size_t>(node)] = true;
@@ -122,7 +123,7 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
       const auto it = constants.find(id);
       constant_inputs.push_back(it == constants.end() ? nullptr : it->second);
     }
-    Expected<CompiledOp> op = CompileOp(node, in, constant_inputs);
+    Expected<CompiledOp> op = CompileOp(node, in, constant_inputs, &packed_weights);
     if (!op) return op.status();
     e.steps_.push_back(Step{{node.op, 1}, std::move(op->kernel), node.inputs, node.outputs, {}});
   }

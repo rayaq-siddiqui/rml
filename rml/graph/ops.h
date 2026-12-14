@@ -6,6 +6,8 @@
 // runs it on rml's existing ops.
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -16,6 +18,7 @@
 #include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
+#include "rml/linalg/gemm.h"
 
 namespace rml::graph {
 
@@ -33,9 +36,13 @@ struct CompiledOp {
 // types and kernel. The node must list as many outputs as the op produces.
 // `constants` holds, for each input that is a graph constant, its tensor (else
 // null, or the span is empty): a kernel may prepare such an input once, as
-// matmul packs a constant weight for its GEMM.
+// matmul packs a constant weight for its GEMM. Nodes compiled with the same
+// `packed` cache share one packed copy of a weight they all read, so a
+// recurrence unrolled over many steps keeps a single copy hot in cache.
+using PackedWeights = std::map<const Tensor*, std::shared_ptr<const linalg::PackedB>>;
 Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs,
-                               std::span<const Tensor* const> constants = {});
+                               std::span<const Tensor* const> constants = {},
+                               PackedWeights* packed = nullptr);
 
 // How an operand of a broadcasting binary op lies against the op's output
 // viewed as [rows, last axis]: the whole output shape, a row repeated per row,

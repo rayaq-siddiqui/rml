@@ -1057,7 +1057,7 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
 }  // namespace
 
 Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs,
-                               std::span<const Tensor* const> constants) {
+                               std::span<const Tensor* const> constants, PackedWeights* packed) {
   RML_ASSIGN_OR_RETURN(CompiledOp op, CompileAny(node, inputs));
   if (op.outputs.size() != node.outputs.size()) {
     return InvalidArgumentError(node.op + ": produces " + std::to_string(op.outputs.size()) +
@@ -1070,11 +1070,18 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
     const Shape& a = inputs[0].shape;
     if (w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&
         linalg::GemmPacksB(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1))) {
-      const Tensor weight = w.Contiguous();
-      auto packed = std::make_shared<const linalg::PackedB>(
-          linalg::RowMajor(weight.data<float>(), weight.dim(0), weight.dim(1), weight.dim(1)));
-      op.kernel = [weight, packed](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
-        out[0] = linalg::MatMulPacked(in[0], *packed);
+      std::shared_ptr<const linalg::PackedB> b;
+      if (packed != nullptr) {
+        if (const auto it = packed->find(&w); it != packed->end()) b = it->second;
+      }
+      if (b == nullptr) {
+        const Tensor weight = w.Contiguous();
+        b = std::make_shared<const linalg::PackedB>(
+            linalg::RowMajor(weight.data<float>(), weight.dim(0), weight.dim(1), weight.dim(1)));
+        if (packed != nullptr) (*packed)[&w] = b;
+      }
+      op.kernel = [b](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+        out[0] = linalg::MatMulPacked(in[0], *b);
         return OkStatus();
       };
     }
