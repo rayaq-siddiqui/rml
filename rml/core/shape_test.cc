@@ -67,5 +67,27 @@ TEST(BroadcastTest, Strides) {
   EXPECT_DEATH(BroadcastStrides(Shape{3}, Strides{1}, Shape{4}), "broadcast");
 }
 
+TEST(ViewStridesTest, SplitsAndMergesDimensionsLaidOutTogether) {
+  // Columns [2, 6) of a [4, 8] matrix, split into [4, 2, 2].
+  EXPECT_EQ(ViewStrides(Shape{4, 4}, Strides{8, 1}, Shape{4, 2, 2}), (Strides{8, 2, 1}));
+  // Merging the two leading dimensions of a [2, 3, 4] slice of a [2, 3, 10].
+  EXPECT_EQ(ViewStrides(Shape{2, 3, 4}, Strides{30, 10, 1}, Shape{6, 4}), (Strides{10, 1}));
+  // Size-1 dimensions anywhere.
+  EXPECT_EQ(ViewStrides(Shape{4, 1, 4}, Strides{8, 99, 1}, Shape{1, 4, 4, 1}),
+            (Strides{32, 8, 1, 1}));
+  // A broadcast row keeps its zero stride.
+  EXPECT_EQ(ViewStrides(Shape{3, 4}, Strides{0, 1}, Shape{3, 2, 2}), (Strides{0, 2, 1}));
+}
+
+TEST(ViewStridesTest, RejectsMergesAcrossAGap) {
+  // Flattening a transposed [3, 2] matrix.
+  EXPECT_EQ(ViewStrides(Shape{3, 2}, Strides{1, 3}, Shape{6}), std::nullopt);
+  // Merging rows of a column slice.
+  EXPECT_EQ(ViewStrides(Shape{4, 4}, Strides{8, 1}, Shape{16}), std::nullopt);
+  // A split that straddles two runs.
+  EXPECT_EQ(ViewStrides(Shape{2, 3}, Strides{6, 1}, Shape{3, 2}), std::nullopt);
+  EXPECT_EQ(ViewStrides(Shape{2, 3}, Strides{3, 1}, Shape{7}), std::nullopt);
+}
+
 }  // namespace
 }  // namespace rml

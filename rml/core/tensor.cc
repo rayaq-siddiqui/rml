@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -359,6 +360,15 @@ Tensor Tensor::View(const Shape& shape) const {
 
 Tensor Tensor::View(std::initializer_list<std::int64_t> dims) const {
   return View(InferShape(dims, numel()));
+}
+
+std::optional<Tensor> Tensor::TryView(const Shape& shape) const {
+  RML_CHECK(shape.NumElements() == numel(), "reshape must keep the number of elements");
+  if (IsContiguous()) return View(shape);
+  if (DTypeIsQuantized(dtype_)) return std::nullopt;
+  std::optional<Strides> strides = ViewStrides(shape_, strides_, shape);
+  if (!strides) return std::nullopt;
+  return Tensor(storage_, offset_, shape, *strides, dtype_);
 }
 
 Tensor Tensor::Reshape(const Shape& shape) const {

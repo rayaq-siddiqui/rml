@@ -570,7 +570,10 @@ Expected<CompiledOp> CompileReshape(const Attrs& attrs, const Node&,
   if (out.NumElements() != in[0].shape.NumElements()) {
     return attrs.Error("cannot reshape " + in[0].shape.ToString() + " to " + out.ToString());
   }
-  return Make(in[0].dtype, out, Wrap([out](const Tensor& x) { return x.Reshape(out); }));
+  return Make(in[0].dtype, out, Wrap([out](const Tensor& x) {
+                std::optional<Tensor> view = x.TryView(out);
+                return view ? *std::move(view) : x.Reshape(out);
+              }));
 }
 
 Expected<CompiledOp> CompileTranspose(const Attrs& attrs, const Node&,

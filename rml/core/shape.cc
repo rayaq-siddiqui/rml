@@ -105,4 +105,32 @@ Strides BroadcastStrides(const Shape& shape, const Strides& strides, const Shape
   return out;
 }
 
+std::optional<Strides> ViewStrides(const Shape& shape, const Strides& strides,
+                                   const Shape& target) {
+  if (shape.NumElements() != target.NumElements()) return std::nullopt;
+  if (target.NumElements() == 0) return ContiguousStrides(target);
+  // Walk runs of source dimensions that sit back to back in memory, innermost
+  // first, and give each run the target dimensions whose product it covers.
+  Strides out = target;
+  int t = target.rank() - 1;
+  int s = shape.rank() - 1;
+  while (s >= 0) {
+    if (shape[s] == 1) {
+      --s;
+      continue;
+    }
+    const std::int64_t base = strides[s];
+    std::int64_t run = shape[s];
+    for (--s; s >= 0 && (shape[s] == 1 || strides[s] == base * run); --s) run *= shape[s];
+    std::int64_t covered = 1;
+    for (; t >= 0 && covered < run; --t) {
+      out[t] = base * covered;
+      covered *= target[t];
+    }
+    if (covered != run) return std::nullopt;
+  }
+  for (; t >= 0; --t) out[t] = t + 1 < target.rank() ? out[t + 1] * target[t + 1] : 1;
+  return out;
+}
+
 }  // namespace rml

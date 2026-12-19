@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -87,6 +88,20 @@ TEST(TensorTest, ReshapeOfNonContiguousCopies) {
   const std::vector<float> expected = {0, 3, 1, 4, 2, 5};
   for (int i = 0; i < 6; ++i) EXPECT_EQ(flat.At<float>({i}), expected[static_cast<size_t>(i)]);
   EXPECT_DEATH(tt.View(Shape{6}), "contiguous");
+}
+
+TEST(TensorTest, TryViewSplitsASliceWithoutCopying) {
+  Tensor t = Tensor::Arange(32).View(Shape{4, 8});
+  Tensor cols = t.Slice(1, 2, 6);
+  std::optional<Tensor> v = cols.TryView(Shape{4, 2, 2});
+  ASSERT_TRUE(v.has_value());
+  EXPECT_TRUE(v->SharesStorageWith(t));
+  Tensor copy = cols.Reshape(Shape{4, 2, 2});
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 2; ++j)
+      for (int k = 0; k < 2; ++k) EXPECT_EQ(v->At<float>({i, j, k}), copy.At<float>({i, j, k}));
+  EXPECT_FALSE(Matrix2x3().Transpose(0, 1).TryView(Shape{6}).has_value());
+  EXPECT_TRUE(Matrix2x3().TryView(Shape{6})->IsContiguous());
 }
 
 TEST(TensorTest, Permute) {

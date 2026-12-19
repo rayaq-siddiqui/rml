@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -129,6 +130,9 @@ class Tensor {
   // Like Reshape but never copies; RML_CHECKs that the tensor is contiguous.
   Tensor View(const Shape& shape) const;
   Tensor View(std::initializer_list<std::int64_t> dims) const;
+  // A view with `shape` when the strides allow one (see ViewStrides), even if
+  // the tensor is not contiguous; nullopt when only a copy would do.
+  std::optional<Tensor> TryView(const Shape& shape) const;
   Tensor Transpose(int axis0, int axis1) const;
   // `order[i]` is the input axis that becomes output axis i.
   Tensor Permute(std::initializer_list<int> order) const;

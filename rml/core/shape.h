@@ -69,6 +69,13 @@ std::optional<Shape> BroadcastShapes(const Shape& a, const Shape& b);
 // `target` (which `shape` must broadcast to): stretched dimensions get stride 0.
 Strides BroadcastStrides(const Shape& shape, const Strides& strides, const Shape& target);
 
+// Strides that read the elements of a tensor of `shape` with `strides`, in
+// row-major order, as a tensor of shape `target`, or nullopt when no strides
+// can. Dimensions can be split or merged only where they are laid out
+// together: splitting the last axis of a column slice works, flattening a
+// transpose does not.
+std::optional<Strides> ViewStrides(const Shape& shape, const Strides& strides, const Shape& target);
+
 }  // namespace rml
 
 #endif  // RML_CORE_SHAPE_H_
