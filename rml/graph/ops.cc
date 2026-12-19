@@ -669,7 +669,9 @@ Tensor ConcatBlocks(std::span<const Tensor> parts, int axis, const Shape& out_sh
       std::copy(src, src + block[p], y + o * row + start[p]);
     }
   };
-  constexpr std::int64_t kParallelFloats = 1 << 16;
+  // Below 1 MB a single thread copies in well under the time it takes to wake
+  // pool workers that went idle during the serial ops before the concat.
+  constexpr std::int64_t kParallelFloats = 1 << 18;
   if (outer * row >= kParallelFloats) {
     ThreadPool::Default().ParallelFor(0, outer * num_parts, 1, copy);
   } else {

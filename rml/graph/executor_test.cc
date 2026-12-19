@@ -323,7 +323,7 @@ TEST(ExecutorTest, ConcatJoinsParts) {
 // The f32 block-copy concat must match core Concat exactly on every axis, for
 // strided inputs, and above the size where it splits across threads.
 TEST(ExecutorTest, ConcatBlocksMatchesCoreConcat) {
-  for (const std::int64_t scale : {1, 300}) {
+  for (const std::int64_t scale : {1, 600}) {
     const Tensor a = Tensor::Arange(2 * 3 * 4 * 8 * scale).Reshape({2, 3, 4, 8 * scale});
     const Tensor b = Neg(a);
     for (const int axis : {0, 1, 3}) {
