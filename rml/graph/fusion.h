@@ -11,12 +11,13 @@
 // That removes the intermediate tensors and all but one pass over memory,
 // whichever framework the graph came from.
 //
-// Shapes are compared without leading 1s, so a reshape that only adds or drops
-// them joins the group as a copy. Members need not depend on each other: an
-// LSTM cell's four gate activations and its state update form one group, and
-// every member read outside the group (the cell state and the hidden state)
-// becomes one of its outputs. Inputs that are row-strided views, such as the
-// gate slices of one matmul result, are read in place.
+// Members share their element count and last dimension, so a reshape that
+// keeps the rows ([B * S, D] to [B, S, D]) joins the group as a copy.
+// Members need not depend on each other: an LSTM cell's four gate activations
+// and its state update form one group, and every member read outside the
+// group (the cell state and the hidden state) becomes one of its outputs.
+// Inputs that are row-strided views, such as the gate slices of one matmul
+// result, are read in place.
 
 #include <string>
 #include <vector>

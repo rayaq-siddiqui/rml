@@ -95,12 +95,21 @@ Shape Canonical(const Shape& shape) {
   return Shape(std::span<const std::int64_t>(shape.dims()).subspan(static_cast<std::size_t>(lead)));
 }
 
+// The fused kernel walks rows of the last dimension in row-major order, so
+// any two shapes with the same element count and last dimension name the same
+// rows: [4160, 768] and [64, 65, 768] fuse into one group.
+bool SameRows(const Shape& a, const Shape& b) {
+  const std::int64_t last_a = a.rank() == 0 ? 1 : a[a.rank() - 1];
+  const std::int64_t last_b = b.rank() == 0 ? 1 : b[b.rank() - 1];
+  return a.NumElements() == b.NumElements() && last_a == last_b;
+}
+
 bool IsReshape(const Node& node) {
   return node.op == "reshape" || node.op == "squeeze" || node.op == "unsqueeze";
 }
 
-// Whether node n can join a group of shape `shape` (canonical): a fusible op
-// on f32 data whose inputs all have a layout the tile loops take. A reshape
+// Whether node n can join a group with the rows of `shape`: a fusible op on
+// f32 data whose inputs all have a layout the tile loops take. A reshape
 // joins only when it reads a value the group made, so a reshape of an outside
 // value stays a free view.
 bool Fusible(const Graph& graph, const std::vector<ValueInfo>& types, std::size_t n,
@@ -108,19 +117,20 @@ bool Fusible(const Graph& graph, const std::vector<ValueInfo>& types, std::size_
   const Node& node = graph.nodes[n];
   if (node.outputs.size() != 1) return false;
   const ValueInfo& out = types[static_cast<std::size_t>(node.outputs[0])];
-  if (out.dtype != DType::kF32 || Canonical(out.shape) != shape) return false;
+  if (out.dtype != DType::kF32 || !SameRows(out.shape, shape)) return false;
   if (IsReshape(node)) {
     return !node.inputs.empty() && made.contains(node.inputs[0]) &&
-           Canonical(types[static_cast<std::size_t>(node.inputs[0])].shape) == shape;
+           SameRows(types[static_cast<std::size_t>(node.inputs[0])].shape, shape);
   }
+  const Shape out_shape = Canonical(out.shape);
   const std::optional<FusibleOp> op = Classify(node);
   if (!op || node.inputs.size() != (op->unary ? 1u : 2u)) return false;
   for (int id : node.inputs) {
     const ValueInfo& in = types[static_cast<std::size_t>(id)];
     if (in.dtype != DType::kF32) return false;
     const Shape canonical = Canonical(in.shape);
-    if (op->unary && canonical != shape) return false;
-    if (!FastOperandLayout(canonical, shape)) return false;
+    if (op->unary && canonical != out_shape) return false;
+    if (!FastOperandLayout(canonical, out_shape)) return false;
   }
   return true;
 }
@@ -225,7 +235,8 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
           operand.kind = FusedOperand::Kind::kInput;
           operand.index = it2->second;
           operand.layout =
-              *FastOperandLayout(Canonical(types[static_cast<std::size_t>(id)].shape), shape);
+              *FastOperandLayout(Canonical(types[static_cast<std::size_t>(id)].shape),
+                                 Canonical(types[static_cast<std::size_t>(node.outputs[0])].shape));
         }
         operands.push_back(operand);
       }

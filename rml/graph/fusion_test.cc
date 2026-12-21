@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -184,6 +185,34 @@ Json LstmCell(std::int64_t batch, std::int64_t hidden) {
   return {{"format", "rml-graph"},  {"version", 1},        {"values", values},
           {"inputs", {0, 1, 2, 3}}, {"outputs", {19, 17}}, {"constants", Json::array()},
           {"nodes", nodes}};
+}
+
+// A transformer MLP's bias add on the flat [batch * seq, d] matmul result, the
+// reshape back to [batch, seq, d], then GELU and a per-token scale.
+TEST(FusionTest, FusesAcrossAReshapeThatKeepsTheRows) {
+  for (const auto& [batch, seq, d] : {std::tuple{2, 3, 8}, std::tuple{4, 65, 96}}) {
+    const Shape flat{batch * seq, d};
+    const Shape split{batch, seq, d};
+    const Json j = {
+        {"format", "rml-graph"},
+        {"version", 1},
+        {"values",
+         {TypeJson(flat), TypeJson(Shape{d}), TypeJson(Shape{batch, seq, 1}), TypeJson(flat),
+          TypeJson(split), TypeJson(split), TypeJson(split)}},
+        {"inputs", {0, 1, 2}},
+        {"outputs", {6}},
+        {"constants", Json::array()},
+        {"nodes",
+         {NodeJson("add", {0, 1}, 3), NodeJson("reshape", {3}, 4, {{"shape", {batch, seq, d}}}),
+          NodeJson("gelu", {4}, 5, {{"approximate", "tanh"}}), NodeJson("mul", {5, 2}, 6)}}};
+    const Executor fused = Build(j, true);
+    const Executor plain = Build(j, false);
+    ASSERT_EQ(fused.step_info().size(), 1u) << split.ToString();
+    EXPECT_EQ(fused.step_info()[0].nodes, 4);
+    const std::vector<Tensor> inputs = {Sample(flat, 2.0f), Sample(Shape{d}, 1.0f),
+                                        Sample(Shape{batch, seq, 1}, 0.5f, 1)};
+    ExpectSameOutputs(fused, plain, inputs, 1e-6f, split.ToString());
+  }
 }
 
 TEST(FusionTest, FusesAnLstmCellAcrossItsGateSlices) {
