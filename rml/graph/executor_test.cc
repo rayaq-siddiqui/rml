@@ -150,6 +150,31 @@ TEST_P(BinaryOpTest, BroadcastsLikeCoreOp) {
   ExpectTensorNear(RunOne(c.op, {a, b}, DType::kF32, Shape{2, 4, 3}), c.reference(a, b));
 }
 
+TEST_P(BinaryOpTest, BroadcastsAPerChannelOperand) {
+  const BinaryCase& c = GetParam();
+  const Tensor x = Sample({2, 3, 4, 5}, 2.0f, 2.5f);
+  const Tensor per_channel = Sample({2, 3, 1, 1}, 1.0f, 2.5f);
+  const Tensor channel_only = Sample({3, 1, 1}, 1.0f, 2.5f);
+  ExpectTensorNear(RunOne(c.op, {x, per_channel}, DType::kF32, Shape{2, 3, 4, 5}),
+                   c.reference(x, per_channel));
+  ExpectTensorNear(RunOne(c.op, {per_channel, x}, DType::kF32, Shape{2, 3, 4, 5}),
+                   c.reference(per_channel, x));
+  ExpectTensorNear(RunOne(c.op, {x, channel_only}, DType::kF32, Shape{2, 3, 4, 5}),
+                   c.reference(x, channel_only));
+}
+
+TEST(ExecutorTest, ColumnSplitFindsTheTrailingOnes) {
+  EXPECT_EQ(ColumnSplit(Shape{2, 3, 1, 1}, Shape{2, 3, 4, 5}), 20);
+  EXPECT_EQ(ColumnSplit(Shape{3, 1}, Shape{2, 3, 4}), std::nullopt);
+  EXPECT_EQ(ColumnSplit(Shape{2, 3, 1}, Shape{2, 3, 4}), 4);
+  EXPECT_EQ(ColumnSplit(Shape{1, 3, 1, 1}, Shape{2, 3, 4, 5}), std::nullopt);
+  EXPECT_EQ(ColumnSplit(Shape{1}, Shape{2, 3}), std::nullopt);
+  EXPECT_EQ(ColumnSplit(Shape{2, 3}, Shape{2, 3}), std::nullopt);
+  EXPECT_EQ(SplitLayout(Shape{2, 3, 1, 1}, Shape{2, 3, 4, 5}, 20), kernels::Operand::kColumn);
+  EXPECT_EQ(SplitLayout(Shape{2, 3, 4, 5}, Shape{2, 3, 4, 5}, 20), kernels::Operand::kFull);
+  EXPECT_EQ(SplitLayout(Shape{1, 3, 4, 5}, Shape{2, 3, 4, 5}, 20), std::nullopt);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Ops, BinaryOpTest,
     testing::Values(BinaryCase{"add", Add}, BinaryCase{"sub", Sub}, BinaryCase{"mul", Mul},

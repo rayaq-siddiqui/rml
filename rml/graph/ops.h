@@ -49,6 +49,16 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
 // one value per row, or a scalar. Nullopt for any other broadcast.
 std::optional<kernels::Operand> FastOperandLayout(const Shape& operand, const Shape& out);
 
+// The row length n at which a broadcast operand holds one value per row of
+// `out` viewed as [rows, n]: its leading axes match out's and the rest are 1,
+// as [N, C, 1, 1] against [N, C, H, W] (n = H W). Nullopt for a scalar, a
+// full-size operand, or any other broadcast.
+std::optional<std::int64_t> ColumnSplit(const Shape& operand, const Shape& out);
+
+// How an operand lies against out viewed as [rows, n] with n from ColumnSplit:
+// full, a scalar, or one value per row.
+std::optional<kernels::Operand> SplitLayout(const Shape& operand, const Shape& out, std::int64_t n);
+
 // Whether `op` names an op in the set.
 bool IsKnownOp(std::string_view op);
 

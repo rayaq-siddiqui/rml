@@ -1074,6 +1074,32 @@ std::optional<kernels::Operand> FastOperandLayout(const Shape& operand, const Sh
   return std::nullopt;
 }
 
+std::optional<std::int64_t> ColumnSplit(const Shape& operand, const Shape& out) {
+  const int rank = out.rank();
+  if (operand.rank() > rank || operand.NumElements() == 1 ||
+      operand.NumElements() == out.NumElements()) {
+    return std::nullopt;
+  }
+  std::vector<std::int64_t> padded(static_cast<std::size_t>(rank - operand.rank()), 1);
+  for (std::int64_t d : operand.dims()) padded.push_back(d);
+  int p = rank;
+  while (p > 0 && padded[static_cast<std::size_t>(p - 1)] == 1) --p;
+  std::int64_t n = 1;
+  for (int i = p; i < rank; ++i) n *= out[i];
+  for (int i = 0; i < p; ++i) {
+    if (padded[static_cast<std::size_t>(i)] != out[i]) return std::nullopt;
+  }
+  return n;
+}
+
+std::optional<kernels::Operand> SplitLayout(const Shape& operand, const Shape& out,
+                                            std::int64_t n) {
+  if (operand.NumElements() == 1) return kernels::Operand::kScalar;
+  if (operand.NumElements() == out.NumElements()) return kernels::Operand::kFull;
+  if (ColumnSplit(operand, out) == n) return kernels::Operand::kColumn;
+  return std::nullopt;
+}
+
 bool IsKnownOp(std::string_view op) {
   return UnaryOps().contains(op) || BinaryOps().contains(op) || OtherOps().contains(op);
 }
@@ -1158,11 +1184,23 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
     RML_ASSIGN_OR_RETURN(Shape shape, Broadcast(attrs, inputs));
     const BinaryFn fn = it->second;
     const auto fast = FastBinaryOps().find(node.op);
-    const std::optional<kernels::Operand> al = FastOperandLayout(inputs[0].shape, shape);
-    const std::optional<kernels::Operand> bl = FastOperandLayout(inputs[1].shape, shape);
+    std::optional<kernels::Operand> al = FastOperandLayout(inputs[0].shape, shape);
+    std::optional<kernels::Operand> bl = FastOperandLayout(inputs[1].shape, shape);
+    std::int64_t n = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];
+    if (!al || !bl) {
+      // A per-channel operand such as [N, C, 1, 1] against [N, C, H, W] is
+      // one value per row of the [N C, H W] view.
+      for (const ValueInfo& in : inputs) {
+        const std::optional<std::int64_t> split = ColumnSplit(in.shape, shape);
+        if (!split) continue;
+        al = SplitLayout(inputs[0].shape, shape, *split);
+        bl = SplitLayout(inputs[1].shape, shape, *split);
+        n = *split;
+        break;
+      }
+    }
     if (fast != FastBinaryOps().end() && al && bl) {
       const kernels::Binary op = fast->second;
-      const std::int64_t n = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];
       const std::int64_t rows = n == 0 ? 0 : shape.NumElements() / n;
       return Make(DType::kF32, shape,
                   [op, a_layout = *al, b_layout = *bl, rows, n,
