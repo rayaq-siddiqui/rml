@@ -410,7 +410,7 @@ std::vector<float> PackAllA(const MatrixView& a) {
 // The first R rows of the AVX-512 tile against a scattered panel. The register
 // budget is the packed kernel's; the two B vectors are loaded through the
 // offset table, masked so that nothing past a run is read.
-template <int R>
+template <int R, bool kFull>
 __attribute__((target("avx512f"))) void ScatteredTile(std::int64_t kc, const float* __restrict a,
                                                       const ScatteredPanel& panel,
                                                       const std::int64_t* offsets, std::int64_t row,
@@ -430,8 +430,12 @@ __attribute__((target("avx512f"))) void ScatteredTile(std::int64_t kc, const flo
 #pragma GCC unroll 12
   for (int i = 0; i < R; ++i) acc[i][0] = acc[i][1] = _mm512_setzero_ps();
   for (std::int64_t p = 0; p < kc; ++p) {
-    const __m512 b0 = _mm512_maskz_loadu_ps(lo, base0 + offsets[p]);
-    const __m512 b1 = _mm512_maskz_loadu_ps(hi, base1 + offsets[p]);
+    // Masks only where a run is short: GCC reloads them every step, on a port
+    // the FMAs need.
+    const __m512 b0 =
+        kFull ? _mm512_loadu_ps(base0 + offsets[p]) : _mm512_maskz_loadu_ps(lo, base0 + offsets[p]);
+    const __m512 b1 =
+        kFull ? _mm512_loadu_ps(base1 + offsets[p]) : _mm512_maskz_loadu_ps(hi, base1 + offsets[p]);
 #pragma GCC unroll 12
     for (int i = 0; i < R; ++i) {
       const __m512 ai = _mm512_set1_ps(a[i]);
@@ -843,7 +847,9 @@ struct InPlaceTile {
   float alpha, beta;  // Of this k slice: beta is 1 after the first.
 };
 
-template <int R, int V>
+// kFull: B's vectors may all be read whole, whatever `cols` is. Masks are kept
+// out of that loop because GCC reloads them every step, on an FMA port.
+template <int R, int V, bool kFull>
 __attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
   __mmask16 mask[V];
   for (int v = 0; v < V; ++v) {
@@ -866,7 +872,8 @@ __attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
     __m512 bv[V];
 #pragma GCC unroll 8
     for (int v = 0; v < V; ++v) {
-      bv[v] = _mm512_maskz_loadu_ps(mask[v], b + v / 2 * t.b_panel + v % 2 * 16);
+      const float* from = b + v / 2 * t.b_panel + v % 2 * 16;
+      bv[v] = kFull ? _mm512_loadu_ps(from) : _mm512_maskz_loadu_ps(mask[v], from);
     }
 #pragma GCC unroll 12
     for (int i = 0; i < R; ++i) {
@@ -905,15 +912,21 @@ void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t l
   using TileFn = void (*)(const InPlaceTile&);
   constexpr int kMr = Avx512Kernel::kMr;
   constexpr std::int64_t kNr = Avx512Kernel::kNr;
-  // kTiles[q][r - 1]: r rows by 16 << q columns, null where registers run out.
-  static constexpr auto kTiles = []<int... I>(std::integer_sequence<int, I...>) {
-    return std::array<std::array<TileFn, kMr>, 4>{{
-        {&RunInPlaceTile<I + 1, 1>...},
-        {&RunInPlaceTile<I + 1, 2>...},
-        {(I < 6 ? &RunInPlaceTile<std::min(I + 1, 6), 4> : nullptr)...},
-        {(I < 2 ? &RunInPlaceTile<std::min(I + 1, 2), 8> : nullptr)...},
-    }};
-  }(std::make_integer_sequence<int, kMr>{});
+  // tiles[full][q][r - 1]: r rows by 16 << q columns, null where registers run
+  // out.
+  static constexpr auto kTiles = []<bool... kFull>(std::integer_sequence<bool, kFull...>) {
+    const auto shapes = []<bool kF, int... I>(std::integer_sequence<int, I...>) {
+      return std::array<std::array<TileFn, kMr>, 4>{{
+          {&RunInPlaceTile<I + 1, 1, kF>...},
+          {&RunInPlaceTile<I + 1, 2, kF>...},
+          {(I < 6 ? &RunInPlaceTile<std::min(I + 1, 6), 4, kF> : nullptr)...},
+          {(I < 2 ? &RunInPlaceTile<std::min(I + 1, 2), 8, kF> : nullptr)...},
+      }};
+    };
+    return std::array {
+      shapes.template operator()<kFull>(std::make_integer_sequence<int, kMr>{})...
+    };
+  }(std::integer_sequence<bool, false, true>{});
   const std::int64_t m = a.rows, n = b.cols, k = a.cols;
   const std::int64_t padded_n = (n + kNc - 1) / kNc * kNc;
   const std::int64_t unit_n = m <= 2 ? 4 * kNr : (m <= 6 ? 2 * kNr : kNr);
@@ -929,6 +942,9 @@ void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t l
       const std::int64_t j0 = unit % col_units * unit_n;
       const std::int64_t cols = std::min(unit_n, n - j0);
       const int width = cols > 64 ? 3 : (cols > 32 ? 2 : (cols > 16 ? 1 : 0));
+      // Packed panels are padded to full width.
+      const bool full = prepacked != nullptr || cols == std::int64_t{16} << width;
+      const auto& tiles = kTiles[full ? 1 : 0][static_cast<std::size_t>(width)];
       for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
         InPlaceTile tile;
         tile.kc = std::min(kKc, k - p0);
@@ -951,7 +967,7 @@ void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t l
           tile.a = a.data + (i0 + ir) * a.row_stride + p0;
           tile.c = c + (i0 + ir) * ldc + j0;
           PrefetchTile(tile.c, ldc, rows, cols);
-          kTiles[static_cast<std::size_t>(width)][static_cast<std::size_t>(rows - 1)](tile);
+          tiles[static_cast<std::size_t>(rows - 1)](tile);
         }
       }
     }
@@ -1157,15 +1173,18 @@ void GemmScatteredPanel(const PackedA& a, std::int64_t p0, const ScatteredPanel&
   using TileFn = void (*)(std::int64_t, const float* __restrict, const ScatteredPanel&,
                           const std::int64_t*, std::int64_t, std::int64_t, const float*, bool);
   static constexpr auto kTiles = []<int... I>(std::integer_sequence<int, I...>) {
-    return std::array<TileFn, sizeof...(I)>{&ScatteredTile<I + 1>...};
+    return std::array<std::array<TileFn, sizeof...(I)>, 2>{
+        {{&ScatteredTile<I + 1, false>...}, {&ScatteredTile<I + 1, true>...}}};
   }(std::make_integer_sequence<int, Avx512Kernel::kMr>{});
+  const std::size_t full = panel.cols[0] == 16 && panel.cols[1] == 16 ? 1 : 0;
   constexpr std::int64_t kMr = Avx512Kernel::kMr;
   const std::int64_t m = a.rows();
   const std::int64_t kc = std::min(PackedA::kDepth, a.cols() - p0);
   const float* packed = a.data() + p0 * ((m + kMr - 1) / kMr * kMr);
   for (std::int64_t ir = 0, rows = 0; ir < m; ir += rows, packed += kMr * kc) {
     rows = PanelRows<Avx512Kernel>(m, ir);
-    kTiles[static_cast<std::size_t>(rows - 1)](kc, packed, panel, offsets, ir, ldc, bias, p0 == 0);
+    kTiles[full][static_cast<std::size_t>(rows - 1)](kc, packed, panel, offsets, ir, ldc, bias,
+                                                     p0 == 0);
   }
 #else
   static_cast<void>(p0), static_cast<void>(panel), static_cast<void>(offsets);
