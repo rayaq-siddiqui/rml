@@ -89,6 +89,11 @@ void ReduceRowsRef(Reduce op, const float* x, float* y, std::int64_t rows, std::
 void ReduceRowsFast(Reduce op, const float* x, float* y, std::int64_t rows, std::int64_t n,
                     ThreadPool& pool);
 
+// y[i] = x[index[i]]; the indices must be in range.
+void Gather(const float* x, const std::int32_t* index, float* y, std::int64_t n);
+// Whether every index is in [0, size).
+bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::int64_t size);
+
 // One image's patches as columns, for convolution by matrix product:
 // cols[(c k + i) k + j][oy ow + ox] = x[c][oy stride + i - pad][ox stride + j - pad],
 // or 0 outside the image. x is [channels, h, w]; cols is

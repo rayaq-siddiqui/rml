@@ -503,6 +503,21 @@ __attribute__((target("avx512f"))) void MaxPoolRowAvx512(const float* x, std::in
 
 }  // namespace
 
+RML_CLONES void Gather(const float* __restrict x, const std::int32_t* __restrict index,
+                       float* __restrict y, std::int64_t n) {
+  for (std::int64_t i = 0; i < n; ++i) y[i] = x[index[i]];
+}
+
+RML_CLONES bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::int64_t size) {
+  std::int32_t lo = 0;
+  std::int32_t hi = -1;
+  for (std::int64_t i = 0; i < n; ++i) {
+    lo = std::min(lo, index[i]);
+    hi = std::max(hi, index[i]);
+  }
+  return lo >= 0 && hi < size;
+}
+
 void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
             std::int64_t stride, std::int64_t pad, float* cols) {
   const std::int64_t oh = (h + 2 * pad - k) / stride + 1;

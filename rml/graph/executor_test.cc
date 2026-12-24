@@ -496,6 +496,23 @@ TEST(ExecutorTest, GatherTakesAlongAnAxis) {
                    Tensor::FromValues(Shape{2, 2, 2}, {4, 5, 0, 1, 2, 3, 2, 3}));
 }
 
+TEST(ExecutorTest, GatherMatchesIndexSelect) {
+  const Tensor x = Sample({3, 70, 5}, 1.0f, 0.0f);
+  // Enough indices to split across threads: single floats (the last axis),
+  // several outer slices, and whole rows.
+  for (const auto& [axis, count] : {std::pair<int, std::int64_t>{2, 9001}, {1, 4001}, {0, 301}}) {
+    std::vector<std::int32_t> values(static_cast<std::size_t>(count));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      values[i] =
+          static_cast<std::int32_t>((i * 7919 + i / 3) % static_cast<std::size_t>(x.dim(axis)));
+    }
+    const Tensor index = Tensor::FromValues<std::int32_t>(Shape{count}, values);
+    const Tensor want = IndexSelect(x, axis, index);
+    ExpectTensorNear(RunOne("gather", {x, index}, DType::kF32, want.shape(), {{"axis", axis}}),
+                     want, 0.0f);
+  }
+}
+
 TEST(ExecutorTest, GatherReportsAnOutOfRangeIndex) {
   const Tensor x = Tensor::Arange(6).Reshape({3, 2});
   const Tensor index = Tensor::FromValues<std::int32_t>(Shape{1}, std::vector<std::int32_t>{3});

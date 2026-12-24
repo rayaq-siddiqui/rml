@@ -1,6 +1,7 @@
 #include "rml/graph/ops.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -340,6 +341,53 @@ Tensor FastPool2d(const Tensor& x_in, std::int64_t kernel, std::int64_t stride, 
       Shape{x.dim(0), x.dim(1), (h - kernel) / stride + 1, (w - kernel) / stride + 1});
   kernels::Pool2dFast(x.data<float>(), x.dim(0) * x.dim(1), h, w, kernel, stride, max,
                       y.data<float>(), ThreadPool::Default());
+  return y;
+}
+
+// x's slices along `axis` at the indices, in parallel. Upsampling exported as
+// a gather of single floats runs over millions of indices.
+Expected<Tensor> FastGather(const Tensor& x_in, int axis, const Tensor& index_in,
+                            const Shape& out) {
+  const Tensor x = x_in.Contiguous();
+  const Tensor index = index_in.Contiguous();
+  const std::int32_t* idx = index.data<std::int32_t>();
+  const std::int64_t count = index.numel();
+  const std::int64_t size = x.dim(axis);
+  std::int64_t inner = 1;
+  for (int d = axis + 1; d < x.rank(); ++d) inner *= x.dim(d);
+  Tensor y = Tensor::Empty(out);
+  const float* src = x.data<float>();
+  float* dst = y.data<float>();
+  constexpr std::int64_t kTaskFloats = 1 << 14;
+  ThreadPool& pool = ThreadPool::Default();
+  std::atomic<bool> in_range = true;
+  pool.ParallelFor(0, count, kTaskFloats, [&](std::int64_t begin, std::int64_t end) {
+    if (!kernels::IndicesInRange(idx + begin, end - begin, size)) in_range = false;
+  });
+  if (!in_range) {
+    const auto* bad =
+        std::find_if(idx, idx + count, [size](std::int32_t i) { return i < 0 || i >= size; });
+    return OutOfRangeError("gather: index " + std::to_string(*bad) + " outside [0, " +
+                           std::to_string(size) + ")");
+  }
+  if (y.numel() == 0) return y;
+  const std::int64_t rows = y.numel() / inner;  // (outer, index) pairs.
+  const std::int64_t grain = std::max<std::int64_t>(1, kTaskFloats / inner);
+  pool.ParallelFor(0, rows, grain, [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t r = begin; r < end;) {
+      const std::int64_t j = r % count;
+      const std::int64_t n = std::min(count - j, end - r);
+      const float* plane = src + r / count * size * inner;
+      if (inner == 1) {
+        kernels::Gather(plane, idx + j, dst + r, n);
+      } else {
+        for (std::int64_t i = 0; i < n; ++i) {
+          std::copy_n(plane + idx[j + i] * inner, inner, dst + (r + i) * inner);
+        }
+      }
+      r += n;
+    }
+  });
   return y;
 }
 
@@ -849,19 +897,10 @@ Expected<CompiledOp> CompileGather(const Attrs& attrs, const Node&, std::span<co
   dims.insert(dims.end(), x.begin(), x.begin() + axis);
   for (std::int64_t d : in[1].shape.dims()) dims.push_back(d);
   dims.insert(dims.end(), x.begin() + axis + 1, x.end());
-  const std::int64_t size = in[0].shape[axis];
-  return Make(DType::kF32, MakeShape(dims),
-              [axis, size](std::span<const Tensor> t) -> Expected<Tensor> {
-                const Tensor index = t[1].Contiguous();
-                const std::int32_t* idx = index.data<std::int32_t>();
-                for (std::int64_t i = 0; i < index.numel(); ++i) {
-                  if (idx[i] < 0 || idx[i] >= size) {
-                    return OutOfRangeError("gather: index " + std::to_string(idx[i]) +
-                                           " outside [0, " + std::to_string(size) + ")");
-                  }
-                }
-                return IndexSelect(t[0], axis, index);
-              });
+  const Shape out = MakeShape(dims);
+  return Make(DType::kF32, out, [axis, out](std::span<const Tensor> t) -> Expected<Tensor> {
+    return FastGather(t[0], axis, t[1], out);
+  });
 }
 
 Expected<CompiledOp> CompileRmsNorm(const Attrs& attrs, const Node&,
