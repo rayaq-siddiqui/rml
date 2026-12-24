@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 #include <vector>
 
 #if defined(__x86_64__)
@@ -191,13 +192,73 @@ struct Avx512Kernel {
 };
 #endif
 
-// Rows [i0, i0 + mc) and depth [p0, p0 + kc) of A as panels of kMr rows,
-// each stored k-major: panel[p * kMr + i].
-template <std::int64_t kMr>
+#if defined(__x86_64__)
+// Packs `rows` <= 12 contiguous rows of A, `stride` floats apart, as one
+// 12-row panel: a 16 x 16 transpose per 16 steps of k (the missing rows are
+// zero), storing 12 floats of each result. Element by element, packing A costs
+// a quarter to a half as much as the product itself when B has only 64-128
+// columns.
+__attribute__((target("avx512f"))) void PackPanelAvx512(const float* a, std::int64_t stride,
+                                                        std::int64_t rows, std::int64_t kc,
+                                                        float* out) {
+  constexpr std::int64_t kMr = Avx512Kernel::kMr;
+  constexpr __mmask16 kRowMask = (1u << kMr) - 1u;
+  for (std::int64_t p = 0; p < kc; p += 16) {
+    const std::int64_t cols = std::min<std::int64_t>(16, kc - p);
+    const auto col_mask = static_cast<__mmask16>((1u << cols) - 1u);
+    __m512 r[16];
+    for (std::int64_t i = 0; i < 16; ++i) {
+      r[i] = i < rows ? _mm512_maskz_loadu_ps(col_mask, a + i * stride + p) : _mm512_setzero_ps();
+    }
+    // Transpose 4 x 4 blocks within each 128-bit lane, then the lanes.
+    __m512 t[16];
+#pragma GCC unroll 4
+    for (int g = 0; g < 16; g += 4) {
+      const __m512d lo01 = _mm512_castps_pd(_mm512_unpacklo_ps(r[g], r[g + 1]));
+      const __m512d hi01 = _mm512_castps_pd(_mm512_unpackhi_ps(r[g], r[g + 1]));
+      const __m512d lo23 = _mm512_castps_pd(_mm512_unpacklo_ps(r[g + 2], r[g + 3]));
+      const __m512d hi23 = _mm512_castps_pd(_mm512_unpackhi_ps(r[g + 2], r[g + 3]));
+      t[g] = _mm512_castpd_ps(_mm512_unpacklo_pd(lo01, lo23));
+      t[g + 1] = _mm512_castpd_ps(_mm512_unpackhi_pd(lo01, lo23));
+      t[g + 2] = _mm512_castpd_ps(_mm512_unpacklo_pd(hi01, hi23));
+      t[g + 3] = _mm512_castpd_ps(_mm512_unpackhi_pd(hi01, hi23));
+    }
+    __m512 y[16];
+#pragma GCC unroll 4
+    for (int q = 0; q < 4; ++q) {
+      const __m512 even_lo = _mm512_shuffle_f32x4(t[q], t[4 + q], 0x88);
+      const __m512 odd_lo = _mm512_shuffle_f32x4(t[q], t[4 + q], 0xdd);
+      const __m512 even_hi = _mm512_shuffle_f32x4(t[8 + q], t[12 + q], 0x88);
+      const __m512 odd_hi = _mm512_shuffle_f32x4(t[8 + q], t[12 + q], 0xdd);
+      y[q] = _mm512_shuffle_f32x4(even_lo, even_hi, 0x88);
+      y[4 + q] = _mm512_shuffle_f32x4(odd_lo, odd_hi, 0x88);
+      y[8 + q] = _mm512_shuffle_f32x4(even_lo, even_hi, 0xdd);
+      y[12 + q] = _mm512_shuffle_f32x4(odd_lo, odd_hi, 0xdd);
+    }
+    for (std::int64_t q = 0; q < cols; ++q) {
+      _mm512_mask_storeu_ps(out + (p + q) * kMr, kRowMask, y[q]);
+    }
+  }
+}
+#endif
+
+// Rows [i0, i0 + mc) and depth [p0, p0 + kc) of A as panels of Kernel::kMr
+// rows, each stored k-major: panel[p * kMr + i].
+template <class Kernel>
 void PackA(const MatrixView& a, std::int64_t i0, std::int64_t mc, std::int64_t p0, std::int64_t kc,
            float* out) {
+  constexpr std::int64_t kMr = Kernel::kMr;
   for (std::int64_t ir = 0; ir < mc; ir += kMr) {
     const std::int64_t rows = std::min(kMr, mc - ir);
+#if defined(__x86_64__)
+    if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
+      if (a.col_stride == 1) {
+        PackPanelAvx512(a.data + (i0 + ir) * a.row_stride + p0, a.row_stride, rows, kc, out);
+        out += kMr * kc;
+        continue;
+      }
+    }
+#endif
     for (std::int64_t p = 0; p < kc; ++p) {
       for (std::int64_t i = 0; i < kMr; ++i) {
         *out++ = i < rows ? a(i0 + ir + i, p0 + p) : 0.0f;
@@ -333,7 +394,7 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
         const std::int64_t i0 = block * kMc;
         const std::int64_t mc = std::min(kMc, m - i0);
         if (block != packed_block) {
-          PackA<kMr>(a, i0, mc, p0, kc, packed_a);
+          PackA<Kernel>(a, i0, mc, p0, kc, packed_a);
           packed_block = block;
         }
         const std::int64_t j0 = chunk * unit_n;
