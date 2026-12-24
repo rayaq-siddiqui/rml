@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rml/core/dtype.h"
@@ -84,8 +85,8 @@ std::optional<FusibleOp> Classify(const Node& node) {
   return std::nullopt;
 }
 
-// Tile buffers for this many steps stay within L2.
-constexpr std::size_t kMaxSteps = 48;
+// Enough for a recurrence of a few hundred steps in one program.
+constexpr std::size_t kMaxSteps = 1024;
 
 // The shape without leading 1s: [1, 64, 256] and [64, 256] hold the same
 // elements in the same order.
@@ -156,15 +157,120 @@ std::optional<std::int64_t> RowStride(const Tensor& t, std::int64_t n) {
   return row.value_or(n);
 }
 
+// The tile buffer each step without an output writes to, and how many there
+// are. A buffer is reused once its last reader has run, so that a long program
+// stays in L1.
+std::pair<std::vector<std::int64_t>, std::int64_t> AssignBuffers(
+    const std::vector<FusedStep>& program) {
+  std::vector<std::size_t> last_reader(program.size(), 0);
+  for (std::size_t s = 0; s < program.size(); ++s) {
+    last_reader[s] = s;
+    for (const FusedOperand* o : {&program[s].a, &program[s].b}) {
+      if (o->kind == FusedOperand::Kind::kStep) last_reader[static_cast<std::size_t>(o->index)] = s;
+    }
+  }
+  std::vector<std::vector<std::int64_t>> released(program.size());
+  std::vector<std::int64_t> slots(program.size(), -1);
+  std::vector<std::int64_t> free;
+  std::int64_t count = 0;
+  for (std::size_t s = 0; s < program.size(); ++s) {
+    if (program[s].output < 0) {
+      if (free.empty()) free.push_back(count++);
+      slots[s] = free.back();
+      free.pop_back();
+      released[last_reader[s]].push_back(slots[s]);
+    }
+    free.insert(free.end(), released[s].begin(), released[s].end());
+  }
+  return {std::move(slots), count};
+}
+
+// If the node after the group joins results that nothing else reads, row by row,
+// makes it part of the group.
+void AbsorbConcat(const Graph& graph, const std::vector<ValueInfo>& types,
+                  const std::vector<std::vector<std::size_t>>& readers,
+                  const std::set<int>& graph_outputs, FusedGroup* group) {
+  const auto next = static_cast<std::size_t>(group->nodes.back()) + 1;
+  if (next >= graph.nodes.size() || graph.nodes[next].op != "concat") return;
+  const Node& concat = graph.nodes[next];
+  const auto axis_attr = concat.attrs.find("axis");
+  if (axis_attr == concat.attrs.end() || !axis_attr->is_number_integer()) return;
+  const Shape& out = types[static_cast<std::size_t>(concat.outputs[0])].shape;
+  std::int64_t axis = axis_attr->get<std::int64_t>();
+  if (axis < 0) axis += out.rank();
+  std::int64_t rows = 1;
+  for (int i = 0; i < axis; ++i) rows *= out[i];
+  const std::int64_t last = group->shape.rank() == 0 ? 1 : group->shape[group->shape.rank() - 1];
+  if (group->shape.NumElements() == 0 || rows * last != group->shape.NumElements()) return;
+
+  // Every result must go to the concat and nowhere else.
+  std::map<int, std::int64_t> offset_of;
+  for (std::size_t i = 0; i < concat.inputs.size(); ++i) {
+    offset_of[concat.inputs[i]] = static_cast<std::int64_t>(i) * last;
+  }
+  if (offset_of.size() != concat.inputs.size() || offset_of.size() != group->outputs.size()) return;
+  for (const int id : group->outputs) {
+    const std::vector<std::size_t>& r = readers[static_cast<std::size_t>(id)];
+    const bool only_here =
+        std::none_of(r.begin(), r.end(), [&](std::size_t n) { return n > next; });
+    if (!offset_of.contains(id) || !only_here || graph_outputs.contains(id)) return;
+  }
+  const std::int64_t row_stride = static_cast<std::int64_t>(concat.inputs.size()) * last;
+  for (std::size_t o = 0; o < group->outputs.size(); ++o) {
+    group->targets[o] = {0, offset_of.at(group->outputs[o]), row_stride};
+  }
+  group->outputs = {concat.outputs[0]};
+  group->output_shapes = {out};
+  group->nodes.push_back(static_cast<int>(next));
+}
+
 }  // namespace
 
 std::string FusedGroup::Label(const Graph& graph) const {
+  constexpr std::size_t kNamed = 12;
   std::string label = "fused(";
   for (std::size_t i = 0; i < nodes.size(); ++i) {
+    if (i == kNamed) return label + ",... " + std::to_string(nodes.size()) + " ops)";
     if (i > 0) label += ",";
     label += graph.nodes[static_cast<std::size_t>(nodes[i])].op;
   }
   return label + ")";
+}
+
+void HoistViews(Graph* graph) {
+  const std::vector<Node>& nodes = graph->nodes;
+  const auto is_view = [](const Node& node) {
+    return node.op == "slice" || node.op == "squeeze" || node.op == "unsqueeze";
+  };
+  std::vector<std::vector<std::size_t>> views(graph->values.size());  // Of each value.
+  std::vector<bool> made(graph->values.size(), false);                // By a node.
+  for (std::size_t n = 0; n < nodes.size(); ++n) {
+    if (is_view(nodes[n])) views[static_cast<std::size_t>(nodes[n].inputs[0])].push_back(n);
+    for (int id : nodes[n].outputs) made[static_cast<std::size_t>(id)] = true;
+  }
+  std::vector<std::size_t> order;
+  // Appends the views of the values made at order[from] and later.
+  const auto append_views = [&](std::size_t from) {
+    for (std::size_t i = from; i < order.size(); ++i) {
+      for (int id : nodes[order[i]].outputs) {
+        const std::vector<std::size_t>& v = views[static_cast<std::size_t>(id)];
+        order.insert(order.end(), v.begin(), v.end());
+      }
+    }
+  };
+  for (std::size_t id = 0; id < views.size(); ++id) {
+    if (!made[id]) order.insert(order.end(), views[id].begin(), views[id].end());
+  }
+  append_views(0);
+  for (std::size_t n = 0; n < nodes.size(); ++n) {
+    if (is_view(nodes[n])) continue;
+    order.push_back(n);
+    append_views(order.size() - 1);
+  }
+  std::vector<Node> sorted;
+  sorted.reserve(nodes.size());
+  for (const std::size_t n : order) sorted.push_back(std::move(graph->nodes[n]));
+  graph->nodes = std::move(sorted);
 }
 
 std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<ValueInfo>& types) {
@@ -246,7 +352,8 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
       const std::vector<std::size_t>& r = readers[static_cast<std::size_t>(id)];
       if (n == last || graph_outputs.contains(id) || r.empty() ||
           std::any_of(r.begin(), r.end(), [&](std::size_t reader) { return reader > last; })) {
-        step.output = static_cast<int>(group.outputs.size());
+        step.output = static_cast<int>(group.targets.size());
+        group.targets.push_back({static_cast<int>(group.outputs.size()), 0, 0});
         group.outputs.push_back(id);
         group.output_shapes.push_back(types[static_cast<std::size_t>(id)].shape);
       }
@@ -254,8 +361,9 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
       group.program.push_back(step);
       group.nodes.push_back(static_cast<int>(n));
     }
+    AbsorbConcat(graph, types, readers, graph_outputs, &group);
+    i = static_cast<std::size_t>(group.nodes.back()) + 1;
     groups.push_back(std::move(group));
-    i = last + 1;
   }
   return groups;
 }
@@ -263,7 +371,7 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
 Kernel MakeFusedKernel(const FusedGroup& group) {
   const Shape shape = group.shape;
   const std::int64_t numel = shape.NumElements();
-  bool broadcast = false;  // Row or column operands need the real row length.
+  bool broadcast = false;  // Whether tiles must stay within the real rows.
   for (const FusedStep& step : group.program) {
     for (const FusedOperand* o : {&step.a, &step.b}) {
       if (o->kind == FusedOperand::Kind::kInput &&
@@ -283,8 +391,12 @@ Kernel MakeFusedKernel(const FusedGroup& group) {
   }
   const std::vector<FusedStep> program = group.program;
   const std::vector<Shape> output_shapes = group.output_shapes;
-  return [program, output_shapes, layouts, numel, last, broadcast](
-             std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+  const auto [slots, num_slots] = AssignBuffers(program);
+  const std::vector<FusedTarget> targets = group.targets;
+  // Rows that are not adjacent in an output set the tiling too.
+  for (const FusedTarget& target : targets) broadcast = broadcast || target.row_stride != 0;
+  return [program, targets, output_shapes, layouts, numel, last, broadcast, slots = slots,
+          num_slots = num_slots](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
     // Full-size inputs that are row-strided views are read in place; their
     // rows then set the tiling, as row and column operands do.
     std::vector<Tensor> inputs;
@@ -308,7 +420,11 @@ Kernel MakeFusedKernel(const FusedGroup& group) {
     std::vector<float*> outputs;
     for (std::size_t o = 0; o < output_shapes.size(); ++o) {
       out[o] = Tensor::Empty(output_shapes[o]);
-      outputs.push_back(out[o].data<float>());
+    }
+    std::vector<std::int64_t> output_stride;
+    for (const FusedTarget& target : targets) {
+      outputs.push_back(out[static_cast<std::size_t>(target.output)].data<float>() + target.offset);
+      output_stride.push_back(target.row_stride != 0 ? target.row_stride : n);
     }
     const std::int64_t tiles_per_row = (n + kTile - 1) / kTile;
     const std::int64_t steps = static_cast<std::int64_t>(program.size());
@@ -317,7 +433,7 @@ Kernel MakeFusedKernel(const FusedGroup& group) {
         1, (std::int64_t{1} << 16) / (kTile * std::max<std::int64_t>(steps, 1)));
     ThreadPool::Default().ParallelFor(
         0, rows * tiles_per_row, grain, [&](std::int64_t begin, std::int64_t end) {
-          std::vector<float> buffers(static_cast<std::size_t>(steps * kTile));
+          std::vector<float> buffers(static_cast<std::size_t>(num_slots * kTile));
           std::vector<const float*> made(static_cast<std::size_t>(steps));
           for (std::int64_t t = begin; t < end; ++t) {
             const std::int64_t r = t / tiles_per_row;
@@ -348,9 +464,10 @@ Kernel MakeFusedKernel(const FusedGroup& group) {
             };
             for (std::int64_t s = 0; s < steps; ++s) {
               const FusedStep& step = program[static_cast<std::size_t>(s)];
+              const auto target = static_cast<std::size_t>(step.output);
               float* dst = step.output >= 0
-                               ? outputs[static_cast<std::size_t>(step.output)] + r * n + j0
-                               : buffers.data() + s * kTile;
+                               ? outputs[target] + r * output_stride[target] + j0
+                               : buffers.data() + slots[static_cast<std::size_t>(s)] * kTile;
               made[static_cast<std::size_t>(s)] = dst;
               bool a_vector = true;
               const float* a = operand(step.a, a_vector);

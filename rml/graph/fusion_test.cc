@@ -274,6 +274,66 @@ TEST(FusionTest, FoldsAPerChannelConstantAddIntoTheConv) {
 
 // Every committed fixture gives the same result fused and unfused, and fusion
 // shrinks the decomposed JAX and TensorFlow graphs.
+// h_t = decay * (h_{t-1} + x_t) unrolled over the slices of x [B, T, D], with
+// the h_t concatenated along the width.
+Json UnrolledScan(std::int64_t batch, int steps, std::int64_t width, bool expose_a_state) {
+  Json values = {TypeJson({batch, steps, width}), TypeJson({width}), TypeJson({batch, width})};
+  Json nodes = Json::array();
+  std::vector<int> states;
+  int h = 2;
+  const auto value = [&](const Shape& shape) {
+    values.push_back(TypeJson(shape));
+    return static_cast<int>(values.size()) - 1;
+  };
+  for (int t = 0; t < steps; ++t) {
+    const int cut = value({batch, 1, width});
+    nodes.push_back(NodeJson("slice", {0}, cut,
+                             {{"axes", {1}}, {"starts", {t}}, {"ends", {t + 1}}, {"steps", {1}}}));
+    const int x = value({batch, width});
+    nodes.push_back(NodeJson("squeeze", {cut}, x, {{"axis", 1}}));
+    const int sum = value({batch, width});
+    nodes.push_back(NodeJson("add", {h, x}, sum));
+    h = value({batch, width});
+    nodes.push_back(NodeJson("mul", {1, sum}, h));
+    states.push_back(h);
+  }
+  const int joined = value({batch, steps * width});
+  nodes.push_back(NodeJson("concat", states, joined, {{"axis", 1}}));
+  Json outputs = {joined};
+  if (expose_a_state) outputs.push_back(states[1]);
+  return {{"format", "rml-graph"}, {"version", 1},       {"values", values},
+          {"inputs", {0, 1, 2}},   {"outputs", outputs}, {"constants", Json::array()},
+          {"nodes", nodes}};
+}
+
+TEST(FusionTest, FusesAnUnrolledScanIntoItsConcatenatedStates) {
+  for (const std::int64_t batch : {std::int64_t{1}, std::int64_t{3}}) {
+    for (const std::int64_t width : {std::int64_t{5}, std::int64_t{700}}) {
+      for (const bool expose_a_state : {false, true}) {
+        const Json j = UnrolledScan(batch, 6, width, expose_a_state);
+        const Executor fused = Build(j, true);
+        const std::vector<Tensor> inputs = {Sample({batch, 6, width}, 1.0f), Sample({width}, 0.9f),
+                                            Sample({batch, width}, 0.5f)};
+        ExpectSameOutputs(fused, Build(j, false), inputs, 1e-6f, "scan");
+        // The slices and squeezes, the recurrence, and the concat only when it
+        // could not be written in place.
+        EXPECT_EQ(fused.step_info().size(), expose_a_state ? 14u : 13u);
+      }
+    }
+  }
+}
+
+TEST(FusionTest, HoistsViewsToJustAfterTheirInput) {
+  Expected<Graph> g = ParseGraph(UnrolledScan(2, 3, 4, false).dump(), nullptr);
+  ASSERT_TRUE(g.has_value()) << g.status().ToString();
+  HoistViews(&*g);
+  std::vector<std::string> ops;
+  for (const Node& node : g->nodes) ops.push_back(node.op);
+  EXPECT_EQ(ops,
+            (std::vector<std::string>{"slice", "slice", "slice", "squeeze", "squeeze", "squeeze",
+                                      "add", "mul", "add", "mul", "add", "mul", "concat"}));
+}
+
 TEST(FusionTest, FixturesAgreeFusedAndUnfused) {
   int fused_somewhere = 0;
   for (const auto& entry : std::filesystem::directory_iterator(kDir)) {

@@ -137,6 +137,7 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
 
 Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options) {
   RML_ASSIGN_OR_RETURN(const std::vector<ValueInfo> types, InferTypes(graph));
+  if (options.fuse) HoistViews(&graph);
   Executor e;
   const std::size_t num_values = graph.values.size();
   // Graph outputs and constants are never released.
