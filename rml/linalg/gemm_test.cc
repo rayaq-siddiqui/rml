@@ -135,6 +135,32 @@ INSTANTIATE_TEST_SUITE_P(
             // Few tasks per thread: the column chunks are rebalanced.
             GemmCase{64, 1024, 256, false, true, 4}, GemmCase{200, 1001, 70, false, false, 3})));
 
+// Every row count around the tile sizes, with full and partial column tiles, a
+// second k slice, and the blend with C.
+TEST(GemmPackedBTest, MatchesReferenceForFewRows) {
+  std::mt19937 rng(79);
+  ThreadPool pool(3);
+  for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {
+    if (!internal::GemmKernelSupported(kernel)) continue;
+    for (std::int64_t m = 1; m <= 33; ++m) {
+      for (const auto& [k, n] :
+           {std::pair<std::int64_t, std::int64_t>{7, 5}, {300, 150}, {64, 257}}) {
+        const std::vector<float> a = RandomMatrix(m * k, rng);
+        const std::vector<float> b = RandomMatrix(k * n, rng);
+        std::vector<float> want = RandomMatrix(m * n, rng), got = want;
+        GemmRef(RowMajor(a.data(), m, k, k), RowMajor(b.data(), k, n, n), want.data(), n, 1.5f,
+                0.5f);
+        const PackedB packed(RowMajor(b.data(), k, n, n), kernel);
+        GemmPackedB(RowMajor(a.data(), m, k, k), packed, got.data(), n, 1.5f, 0.5f, pool);
+        for (std::size_t i = 0; i < want.size(); ++i) {
+          ASSERT_NEAR(got[i], want[i], 4e-6f * static_cast<float>(k + 1))
+              << "m " << m << " k " << k << " n " << n << " at " << i;
+        }
+      }
+    }
+  }
+}
+
 TEST(GemmPanelTest, MatchesReferenceForEveryKernel) {
   std::mt19937 rng(77);
   for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {

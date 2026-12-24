@@ -60,8 +60,11 @@ benchmarks.
   16 and 32 rows (a conv's 32 output channels against 864 x 303 patches) the streaming
   path runs at 88–89 GFLOP/s on one core, against 41–60 packed. At 64 rows packing wins
   again (72 against 67).
-- Against a weight that is already packed there is no copy to save, so the packed kernel
-  takes over from 12 rows. A short remainder of rows is shared with the tile before it:
+- Against a weight that is already packed there is no copy to save, so few-row products
+  use the packed copy too: from 12 rows, or from a single row on AVX-512, where a tile that
+  reads A in place spans one, two or four panels so that few rows still fill two FMA ports.
+  It prefetches 16 steps ahead because the weights stream from L2. Unpacked products of at
+  most 128 columns use the same tile and copy neither side. A short remainder of rows is shared with the tile before it:
   16 rows run as 8 + 8, not 12 + 4.
 - A stride-1 convolution on AVX-512 skips packing altogether (`GemmScatteredPanel`): a run
   of 16 outputs reads 16 adjacent floats at each channel and tap, so the kernel loads them
@@ -71,6 +74,8 @@ benchmarks.
   need a quarter of its multiplies. A panel holds 32 tiles, taken across images when they
   are small. The price is accuracy: about 4x the rounding error of a direct float32 sum
   (relative RMS 2e-6 against 5e-7 at 96 channels, measured on uniform random data).
+- Sigmoid, tanh, erf, silu and gelu have AVX-512 versions that replace the divide (16 cycles
+  on one port) with a reciprocal estimate and a Newton step; tanh comes from expm1.
 - Each tile of C is prefetched before the micro-kernel computes it, since its lines are
   usually out of cache. The AVX-512 kernel has a version per edge size, so 64 rows cost
   5 1/3 tiles rather than 6.

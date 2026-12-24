@@ -659,6 +659,7 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
 // With B already packed there is no copy to save, and the packed kernel reads
 // it faster than the streaming one reads B in place, down to about a dozen rows.
 constexpr std::int64_t kPackedMinRows = 12;
+constexpr std::int64_t kPackedMinRowsAvx512 = 1;
 constexpr std::int64_t kPrefetchRows = 8;
 
 void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {
@@ -815,6 +816,153 @@ void SmallM(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc
   });
 }
 
+#if defined(__x86_64__)
+// --- A read in place ---------------------------------------------------------
+//
+// Packing A costs a copy per kNc columns of C, which narrow products cannot
+// spread and few-row ones do not need. These tiles broadcast A from where it
+// lies, R rows `lda` apart, and read B either packed or, when it is narrow
+// enough to sit in cache at a short row stride, in place as well.
+//
+// B comes in panels of 32 columns: vector v of step p is at b + p * b_step +
+// v / 2 * b_panel + v % 2 * 16. Register budget: R * V <= 24 accumulators, V
+// B vectors, one broadcast. Two FMA ports of latency 4 need 8 accumulators to
+// stay busy, so few rows take more columns: two panels (V = 4) for R <= 6 and
+// four (V = 8) for R <= 2.
+constexpr std::int64_t kInPlacePrefetch = 16;  // Steps of k.
+
+struct InPlaceTile {
+  std::int64_t kc;
+  const float* a;
+  std::int64_t lda;
+  const float* b;
+  std::int64_t b_step, b_panel;
+  std::int64_t cols;
+  float* c;
+  std::int64_t ldc;
+  float alpha, beta;  // Of this k slice: beta is 1 after the first.
+};
+
+template <int R, int V>
+__attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
+  __mmask16 mask[V];
+  for (int v = 0; v < V; ++v) {
+    const auto left = static_cast<unsigned>(std::clamp<std::int64_t>(t.cols - 16 * v, 0, 16));
+    mask[v] = static_cast<__mmask16>((1u << left) - 1u);
+  }
+  __m512 acc[R][V];
+#pragma GCC unroll 12
+  for (int i = 0; i < R; ++i) {
+#pragma GCC unroll 8
+    for (int v = 0; v < V; ++v) acc[i][v] = _mm512_setzero_ps();
+  }
+  // Rows in threes off a few base pointers, so every broadcast is a plain
+  // memory operand.
+  const float* a[(R + 2) / 3];
+  for (int g = 0; g < (R + 2) / 3; ++g) a[g] = t.a + 3 * g * t.lda;
+  const std::int64_t lda = t.lda;
+  const float* b = t.b;
+  for (std::int64_t p = 0; p < t.kc; ++p) {
+    __m512 bv[V];
+#pragma GCC unroll 8
+    for (int v = 0; v < V; ++v) {
+      bv[v] = _mm512_maskz_loadu_ps(mask[v], b + v / 2 * t.b_panel + v % 2 * 16);
+    }
+#pragma GCC unroll 12
+    for (int i = 0; i < R; ++i) {
+      const __m512 x = _mm512_set1_ps(a[i / 3][i % 3 * lda + p]);
+#pragma GCC unroll 8
+      for (int v = 0; v < V; ++v) acc[i][v] = _mm512_fmadd_ps(x, bv[v], acc[i][v]);
+    }
+    // The weights stream from L2, faster than the hardware prefetchers fetch.
+#pragma GCC unroll 8
+    for (int v = 0; v < V; ++v) {
+      const float* ahead = b + kInPlacePrefetch * t.b_step + v / 2 * t.b_panel + v % 2 * 16;
+      _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+    }
+    b += t.b_step;
+  }
+  const __m512 va = _mm512_set1_ps(t.alpha);
+  const __m512 vb = _mm512_set1_ps(t.beta);
+#pragma GCC unroll 12
+  for (int i = 0; i < R; ++i) {
+    float* out = t.c + i * t.ldc;
+#pragma GCC unroll 8
+    for (int v = 0; v < V; ++v) {
+      __m512 y = _mm512_mul_ps(va, acc[i][v]);
+      if (t.beta != 0.0f) {
+        y = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(mask[v], out + 16 * v), y);
+      }
+      _mm512_mask_storeu_ps(out + 16 * v, mask[v], y);
+    }
+  }
+}
+
+// C = alpha A B + beta C with A in place. `prepacked` is B packed by PackAllB,
+// or null to read B in place.
+void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
+              float beta, ThreadPool& pool, const float* prepacked) {
+  using TileFn = void (*)(const InPlaceTile&);
+  constexpr int kMr = Avx512Kernel::kMr;
+  constexpr std::int64_t kNr = Avx512Kernel::kNr;
+  // kTiles[q][r - 1]: r rows by 16 << q columns, null where registers run out.
+  static constexpr auto kTiles = []<int... I>(std::integer_sequence<int, I...>) {
+    return std::array<std::array<TileFn, kMr>, 4>{{
+        {&RunInPlaceTile<I + 1, 1>...},
+        {&RunInPlaceTile<I + 1, 2>...},
+        {(I < 6 ? &RunInPlaceTile<std::min(I + 1, 6), 4> : nullptr)...},
+        {(I < 2 ? &RunInPlaceTile<std::min(I + 1, 2), 8> : nullptr)...},
+    }};
+  }(std::make_integer_sequence<int, kMr>{});
+  const std::int64_t m = a.rows, n = b.cols, k = a.cols;
+  const std::int64_t padded_n = (n + kNc - 1) / kNc * kNc;
+  const std::int64_t unit_n = m <= 2 ? 4 * kNr : (m <= 6 ? 2 * kNr : kNr);
+  const std::int64_t row_blocks = (m + kMc - 1) / kMc;
+  const std::int64_t col_units = (n + unit_n - 1) / unit_n;
+  const std::int64_t min_task = m <= kSmallM ? kMinStreamTaskMacs : kMinTaskMacs;
+  const std::int64_t grain =
+      std::max<std::int64_t>(1, min_task / (std::min(kMc, m) * std::min(unit_n, n) * k));
+  pool.ParallelFor(0, row_blocks * col_units, grain, [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t unit = begin; unit < end; ++unit) {
+      const std::int64_t i0 = unit / col_units * kMc;
+      const std::int64_t mc = std::min(kMc, m - i0);
+      const std::int64_t j0 = unit % col_units * unit_n;
+      const std::int64_t cols = std::min(unit_n, n - j0);
+      const int width = cols > 64 ? 3 : (cols > 32 ? 2 : (cols > 16 ? 1 : 0));
+      for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
+        InPlaceTile tile;
+        tile.kc = std::min(kKc, k - p0);
+        tile.lda = a.row_stride;
+        if (prepacked != nullptr) {
+          tile.b = prepacked + p0 * padded_n + j0 * tile.kc;
+          tile.b_step = kNr;
+          tile.b_panel = kNr * tile.kc;
+        } else {
+          tile.b = b.data + p0 * b.row_stride + j0;
+          tile.b_step = b.row_stride;
+          tile.b_panel = kNr;
+        }
+        tile.cols = cols;
+        tile.ldc = ldc;
+        tile.alpha = alpha;
+        tile.beta = p0 == 0 ? beta : 1.0f;
+        for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
+          rows = PanelRows<Avx512Kernel>(mc, ir);
+          tile.a = a.data + (i0 + ir) * a.row_stride + p0;
+          tile.c = c + (i0 + ir) * ldc + j0;
+          PrefetchTile(tile.c, ldc, rows, cols);
+          kTiles[static_cast<std::size_t>(width)][static_cast<std::size_t>(rows - 1)](tile);
+        }
+      }
+    }
+  });
+}
+
+// Columns of B up to which an unpacked product reads both sides in place.
+constexpr std::int64_t kInPlaceCols = 128;
+constexpr std::int64_t kInPlaceStride = 512;  // And its longest row stride.
+#endif
+
 }  // namespace
 
 namespace internal {
@@ -882,6 +1030,12 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
     static constexpr SmallTileFn kPortableTiles[] = RML_SMALL_TILES(SmallTilePortable);
     return SmallM(a, b, c, ldc, alpha, beta, pool, 8, 64, kPortableTiles);
   }
+#if defined(__x86_64__)
+  if (kernel == GemmKernel::kAvx512 && n <= kInPlaceCols && a.col_stride == 1 &&
+      b.col_stride == 1 && b.row_stride <= kInPlaceStride) {
+    return AInPlace(a, b, c, ldc, alpha, beta, pool, nullptr);
+  }
+#endif
   switch (kernel) {
 #if defined(__x86_64__)
     case GemmKernel::kAvx512:
@@ -905,7 +1059,10 @@ void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, f
 
 bool GemmPacksB(std::int64_t rows) { return rows > kSmallM; }
 
-bool PackedBPays(std::int64_t rows) { return rows >= kPackedMinRows; }
+bool PackedBPays(std::int64_t rows) {
+  return rows >= (internal::BestGemmKernel() == internal::GemmKernel::kAvx512 ? kPackedMinRowsAvx512
+                                                                              : kPackedMinRows);
+}
 
 PackedB::PackedB(MatrixView b) : PackedB(b, internal::BestGemmKernel()) {}
 
@@ -938,6 +1095,9 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
   switch (b.kernel()) {
 #if defined(__x86_64__)
     case internal::GemmKernel::kAvx512:
+      if (a.col_stride == 1 && a.rows <= kSmallM) {
+        return AInPlace(a, bv, c, ldc, alpha, beta, pool, b.data());
+      }
       return Blocked<Avx512Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
     case internal::GemmKernel::kAvx2:
       return Blocked<Avx2Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
