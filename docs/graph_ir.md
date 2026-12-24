@@ -118,4 +118,12 @@ not its total size. Views (`reshape` of a contiguous tensor, `transpose`, `slice
 `broadcast_to`) cost no copy. The executor allocates its outputs. It is a general model
 runner, not the allocation-free LLM decode loop, which stays in `rml/llm`.
 
+When every example of the batch is computed independently, the executor splits the batch
+instead of each op (`rml/graph/batch_split.h`). A pass follows the batch axis through
+every node, including reshapes that merge it with the sequence. If each op provably keeps
+examples apart, the graph is rewritten for a part of the batch, and the threads take
+parts in turn. That replaces a fork and join per op with one per run, and keeps a part's
+activations in its own core's cache. A graph with an op that mixes examples, a batch of 1
+or little work runs op by op as before. `ExecutorOptions::split_batch` turns it off.
+
 Thread count comes from `RML_NUM_THREADS`, the same as the rest of rml.

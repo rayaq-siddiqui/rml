@@ -60,6 +60,9 @@ benchmarks.
   16 and 32 rows (a conv's 32 output channels against 864 x 303 patches) the streaming
   path runs at 88–89 GFLOP/s on one core, against 41–60 packed. At 64 rows packing wins
   again (72 against 67).
+- Against a weight that is already packed there is no copy to save, so the packed kernel
+  takes over from 12 rows. A short remainder of rows is shared with the tile before it:
+  16 rows run as 8 + 8, not 12 + 4.
 - Each tile of C is prefetched before the micro-kernel computes it, since its lines are
   usually out of cache. The AVX-512 kernel has a version per edge size, so 64 rows cost
   5 1/3 tiles rather than 6.

@@ -81,11 +81,12 @@ namespace {
 constexpr std::int64_t kMc = 96;
 constexpr std::int64_t kKc = 256;
 constexpr std::int64_t kNc = 192;
+constexpr std::int64_t kSmallM = 32;  // Few rows: see SmallM below.
 
 // Waking the pool's workers costs tens of microseconds, so each parallel task
 // gets at least about a million multiply-adds (some tens of microseconds on
-// one core) and smaller products run on the calling thread. The few-row paths,
-// which stream B, take a 16x smaller task: they are bound by the bandwidth of
+// one core) and smaller products run on the calling thread. Products of few
+// rows take a 16x smaller task: they are bound by the bandwidth of
 // reading B, and each core's cache adds its own (an LSTM step with B = 1 MB
 // runs 1.7x faster on 4 threads than on 1). Packing threads only for a B
 // panel of at least kParallelPackElements.
@@ -265,14 +266,26 @@ __attribute__((target("avx512f"))) void PackPanelAvx512(const float* a, std::int
 }
 #endif
 
+// The rows the panel starting at row `ir` of an mc-row block of A covers: kMr,
+// except that a remainder of less than half a tile shares its rows with the
+// tile before it. 16 rows run as 8 + 8 rather than 12 + 4, since a 4-row tile
+// loads B's panel again for a third of the work.
+template <class Kernel>
+std::int64_t PanelRows(std::int64_t mc, std::int64_t ir) {
+  constexpr std::int64_t kMr = Kernel::kMr;
+  const std::int64_t left = mc - ir;
+  if (left > kMr && left < kMr + kMr / 2) return (left + 1) / 2;
+  return std::min(kMr, left);
+}
+
 // Rows [i0, i0 + mc) and depth [p0, p0 + kc) of A as panels of Kernel::kMr
 // rows, each stored k-major: panel[p * kMr + i].
 template <class Kernel>
 void PackA(const MatrixView& a, std::int64_t i0, std::int64_t mc, std::int64_t p0, std::int64_t kc,
            float* out) {
   constexpr std::int64_t kMr = Kernel::kMr;
-  for (std::int64_t ir = 0; ir < mc; ir += kMr) {
-    const std::int64_t rows = std::min(kMr, mc - ir);
+  for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
+    rows = PanelRows<Kernel>(mc, ir);
 #if defined(__x86_64__)
     if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
       if (a.col_stride == 1) {
@@ -401,11 +414,11 @@ void PanelProduct(const PackedA& a, std::int64_t p0, const float* panel, std::in
   const std::int64_t kc = std::min(PackedA::kDepth, a.cols() - p0);
   const float* packed = a.data() + p0 * ((m + kMr - 1) / kMr * kMr);
   alignas(64) float acc[kMr * Kernel::kNr];
-  for (std::int64_t ir = 0; ir < m; ir += kMr) {
-    const std::int64_t rows = std::min(kMr, m - ir);
+  for (std::int64_t ir = 0, rows = 0; ir < m; ir += rows, packed += kMr * kc) {
+    rows = PanelRows<Kernel>(m, ir);
     float* tile = c + ir * ldc;
     PrefetchTile(tile, ldc, rows, cols);
-    Kernel::Run(kc, packed + ir * kc, panel, acc, rows, cols);
+    Kernel::Run(kc, packed, panel, acc, rows, cols);
     StoreTile<Kernel>(acc, rows, cols, tile, ldc, 1.0f, 0.0f, p0 == 0,
                       p0 == 0 && bias != nullptr ? bias + ir : nullptr);
   }
@@ -488,7 +501,8 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
       });
     }
     const std::int64_t unit_flops = std::min(kMc, m) * std::min(unit_n, n) * kc;
-    const std::int64_t grain = std::max<std::int64_t>(1, kMinTaskMacs / unit_flops);
+    const std::int64_t min_task = m <= kSmallM ? kMinStreamTaskMacs : kMinTaskMacs;
+    const std::int64_t grain = std::max<std::int64_t>(1, min_task / unit_flops);
     pool.ParallelFor(0, row_blocks * unit_chunks, grain, [&](std::int64_t begin, std::int64_t end) {
       alignas(64) float packed_a[kMc * kKc];
       alignas(64) float acc[kMr * kNr];
@@ -506,12 +520,13 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
         const std::int64_t nc = std::min(unit_n, n - j0);
         for (std::int64_t jr = 0; jr < nc; jr += kNr) {
           const float* b_panel = packed_b + (j0 + jr) * kc;
-          for (std::int64_t ir = 0; ir < mc; ir += kMr) {
+          const float* a_panel = packed_a;
+          for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows, a_panel += kMr * kc) {
+            rows = PanelRows<Kernel>(mc, ir);
             float* tile = c + (i0 + ir) * ldc + j0 + jr;
-            const std::int64_t rows = std::min(kMr, mc - ir);
             const std::int64_t cols = std::min(kNr, nc - jr);
             PrefetchTile(tile, ldc, rows, cols);
-            Kernel::Run(kc, packed_a + ir * kc, b_panel, acc, rows, cols);
+            Kernel::Run(kc, a_panel, b_panel, acc, rows, cols);
             StoreTile<Kernel>(acc, rows, cols, tile, ldc, alpha, beta, p0 == 0);
           }
         }
@@ -587,7 +602,10 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
 // broadcast = 28 of the 32 zmm registers. AVX2: R <= 4, V = 3 (24 columns):
 // 12 + 3 + 1 = 16 ymm registers. Partial column tiles use masked loads and
 // stores, so there is no scalar tail.
-constexpr std::int64_t kSmallM = 32;
+
+// With B already packed there is no copy to save, and the packed kernel reads
+// it faster than the streaming one reads B in place, down to about a dozen rows.
+constexpr std::int64_t kPackedMinRows = 12;
 constexpr std::int64_t kPrefetchRows = 8;
 
 void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {
@@ -834,6 +852,8 @@ void Gemm(MatrixView a, MatrixView b, float* c, std::int64_t ldc, float alpha, f
 
 bool GemmPacksB(std::int64_t rows) { return rows > kSmallM; }
 
+bool PackedBPays(std::int64_t rows) { return rows >= kPackedMinRows; }
+
 PackedB::PackedB(MatrixView b) : PackedB(b, internal::BestGemmKernel()) {}
 
 PackedB::PackedB(MatrixView b, internal::GemmKernel kernel) : b_(b), kernel_(kernel) {
@@ -858,7 +878,7 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
                  float beta, ThreadPool& pool) {
   const MatrixView bv = b.view();
   CheckShapes(a, bv, ldc);
-  if (!GemmPacksB(a.rows) || bv.cols == 0 || a.cols == 0) {
+  if (!PackedBPays(a.rows) || bv.cols == 0 || a.cols == 0) {
     internal::GemmWithKernel(b.kernel(), a, bv, c, ldc, alpha, beta, pool);
     return;
   }

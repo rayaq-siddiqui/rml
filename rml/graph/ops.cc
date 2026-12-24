@@ -1067,12 +1067,12 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
                                 " outputs, the node lists " + std::to_string(node.outputs.size()));
   }
   if (node.op == "matmul" && constants.size() == 2 && constants[1] != nullptr) {
-    // A product against a constant weight, with enough rows that Gemm would
-    // pack the weight on every call: pack it once now.
+    // A product against a constant weight, with enough rows to gain from a
+    // packed copy: pack it once now.
     const Tensor& w = *constants[1];
     const Shape& a = inputs[0].shape;
     if (w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&
-        linalg::GemmPacksB(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1))) {
+        linalg::PackedBPays(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1))) {
       std::shared_ptr<const linalg::PackedB> b;
       if (packed != nullptr) {
         if (const auto it = packed->find(&w); it != packed->end()) b = it->second;

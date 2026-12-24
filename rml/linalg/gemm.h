@@ -111,9 +111,11 @@ class PackedA {
 void GemmPanel(const PackedA& a, std::int64_t p0, const float* panel, std::int64_t cols, float* c,
                std::int64_t ldc, const float* bias);
 
-// Whether Gemm packs B for an A of `rows` rows: only then is a PackedB worth
-// making.
+// Whether Gemm packs B for an A of `rows` rows.
 bool GemmPacksB(std::int64_t rows);
+// Whether GemmPackedB reads the packed copy for an A of `rows` rows, rather
+// than B itself: only then is a PackedB worth making.
+bool PackedBPays(std::int64_t rows);
 
 namespace internal {
 
