@@ -165,6 +165,50 @@ TEST(GemmPanelTest, MatchesReferenceForEveryKernel) {
   }
 }
 
+TEST(GemmPanelTest, ScatteredPanelMatchesReference) {
+  if (!internal::GemmKernelSupported(GemmKernel::kAvx512)) GTEST_SKIP() << "needs AVX-512";
+  std::mt19937 rng(78);
+  using Runs = std::pair<std::int64_t, std::int64_t>;
+  for (const auto& [m, k] : {Runs{1, 1}, Runs{13, 256}, Runs{64, 600}}) {
+    const std::vector<float> a = RandomMatrix(m * k, rng);
+    const std::vector<float> bias = RandomMatrix(m, rng);
+    const PackedA packed(RowMajor(a.data(), m, k, k), GemmKernel::kAvx512);
+    ASSERT_TRUE(ScatteredPanelSupported(packed));
+    // B's rows lie in reverse order, 40 floats apart: the second run of each
+    // starts 20 floats after the first. The last row ends the buffer, so a read
+    // past a run shows under asan.
+    std::vector<std::int64_t> offsets;
+    for (std::int64_t p = 0; p < k; ++p) offsets.push_back((k - 1 - p) * 40);
+    for (const auto& [n0, n1] : {Runs{16, 16}, Runs{16, 3}, Runs{7, 16}, Runs{5, 0}, Runs{1, 1}}) {
+      const std::int64_t cols = n0 + n1;
+      const std::vector<float> image = RandomMatrix((k - 1) * 40 + (n1 > 0 ? 20 + n1 : n0), rng);
+      std::vector<float> b;
+      for (const std::int64_t offset : offsets) {
+        const float* row = image.data() + offset;
+        b.insert(b.end(), row, row + n0);
+        if (n1 > 0) b.insert(b.end(), row + 20, row + 20 + n1);
+      }
+      const std::int64_t ldc = cols + 2;
+      std::vector<float> want(static_cast<std::size_t>(m * ldc), 9.0f), got = want;
+      GemmRef(RowMajor(a.data(), m, k, k), RowMajor(b.data(), k, cols, cols), want.data(), ldc);
+      const float* second = n1 > 0 ? image.data() + 20 : image.data();
+      const ScatteredPanel panel{{image.data(), second}, {n0, n1}, {got.data(), got.data() + n0}};
+      for (std::int64_t p0 = 0; p0 < k; p0 += PackedA::kDepth) {
+        GemmScatteredPanel(packed, p0, panel, offsets.data() + p0, ldc, bias.data());
+      }
+      for (std::int64_t i = 0; i < m; ++i) {
+        for (std::int64_t j = 0; j < ldc; ++j) {
+          const auto at = static_cast<std::size_t>(i * ldc + j);
+          const float add = j < cols ? bias[static_cast<std::size_t>(i)] : 0.0f;
+          ASSERT_NEAR(got[at], want[at] + add, 4e-6f * static_cast<float>(k + 1))
+              << "m " << m << " k " << k << " runs " << n0 << ", " << n1 << " at " << i << ", "
+              << j;
+        }
+      }
+    }
+  }
+}
+
 TEST(GemmKernelTest, AutoPicksASupportedKernel) {
   EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));
   EXPECT_NE(internal::BestGemmKernel(), GemmKernel::kAuto);

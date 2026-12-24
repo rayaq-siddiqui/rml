@@ -169,7 +169,8 @@ linalg::PackedA PackFilters(const Tensor& w_in) {
 // NCHW order. No patch matrix is formed: for each panel of output positions
 // (the micro-kernel's width, 32 columns with AVX-512) and each slice of C k k,
 // the patches are copied from the image straight into the packed panel, which
-// is then in L1 for all O filters. A task covers a run of panels of one image
+// is then in L1 for all O filters. At stride 1 with AVX-512 even that copy goes:
+// the kernel reads the patches where they lie. A task covers a run of panels of one image
 // and first copies the input rows they read into a zero-padded band.
 Tensor FastConv2d(const Tensor& x_in, const linalg::PackedA& filters, const Tensor* bias_in,
                   std::int64_t k, std::int64_t stride, std::int64_t pad, const Shape& out_shape) {
@@ -197,8 +198,13 @@ Tensor FastConv2d(const Tensor& x_in, const linalg::PackedA& filters, const Tens
   const float* xv = x.data<float>();
   const float* bv = bias_in != nullptr ? bias.data<float>() : nullptr;
   float* yv = y.data<float>();
+  // At stride 1 a run of outputs reads a run of the image at every channel and
+  // tap, so the kernel can read the patches where they lie.
+  // Rows that would leave the vectors a quarter empty or more are packed.
+  const bool in_place =
+      stride == 1 && 4 * ow > 3 * ((ow + 15) / 16 * 16) && linalg::ScatteredPanelSupported(filters);
   const auto task = [&](std::int64_t unit, std::vector<float>& band, std::vector<float>& packed,
-                        kernels::PatchPanel& panel) {
+                        std::vector<std::int64_t>& offsets, kernels::PatchPanel& panel) {
     const float* in = xv + unit / runs * c * h * wd;
     float* out = yv + unit / runs * o * positions;
     const std::int64_t begin = unit % runs * run * width;
@@ -222,6 +228,30 @@ Tensor FastConv2d(const Tensor& x_in, const linalg::PackedA& filters, const Tens
       }
       image = band.data();
     }
+    if (in_place) {
+      std::int64_t* offset = offsets.data();
+      for (std::int64_t ch = 0; ch < c; ++ch) {
+        for (std::int64_t ky = 0; ky < k; ++ky) {
+          for (std::int64_t kx = 0; kx < k; ++kx) *offset++ = ch * plane + ky * row + kx;
+        }
+      }
+      // Runs of up to 16 outputs within one output row, two at a time.
+      const auto run_length = [&](std::int64_t q) {
+        return q < end ? std::min({std::int64_t{16}, ow - q % ow, end - q}) : std::int64_t{0};
+      };
+      const auto source = [&](std::int64_t q) { return image + (q / ow - oy0) * row + q % ow; };
+      for (std::int64_t q = begin; q < end;) {
+        const std::int64_t n0 = run_length(q);
+        const std::int64_t n1 = run_length(q + n0);
+        const std::int64_t q1 = n1 > 0 ? q + n0 : q;
+        const linalg::ScatteredPanel runs2{{source(q), source(q1)}, {n0, n1}, {out + q, out + q1}};
+        for (std::int64_t p0 = 0; p0 < patch; p0 += linalg::PackedA::kDepth) {
+          linalg::GemmScatteredPanel(filters, p0, runs2, offsets.data() + p0, positions, bv);
+        }
+        q += n0 + n1;
+      }
+      return;
+    }
     for (std::int64_t q = begin; q < end; q += width) {
       const std::int64_t count = std::min(width, end - q);
       kernels::SetPatchPanel(q - oy0 * ow, count, ow, row, stride, width, &panel);
@@ -237,8 +267,9 @@ Tensor FastConv2d(const Tensor& x_in, const linalg::PackedA& filters, const Tens
   pool.ParallelFor(0, n * runs, grain, [&](std::int64_t begin, std::int64_t end) {
     std::vector<float> band;
     std::vector<float> packed(static_cast<std::size_t>(linalg::PackedA::kDepth * width));
+    std::vector<std::int64_t> offsets(static_cast<std::size_t>(in_place ? patch : 0));
     kernels::PatchPanel panel;
-    for (std::int64_t unit = begin; unit < end; ++unit) task(unit, band, packed, panel);
+    for (std::int64_t unit = begin; unit < end; ++unit) task(unit, band, packed, offsets, panel);
   });
   return y;
 }

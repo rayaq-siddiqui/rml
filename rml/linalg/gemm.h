@@ -117,6 +117,22 @@ bool GemmPacksB(std::int64_t rows);
 // than B itself: only then is a PackedB worth making.
 bool PackedBPays(std::int64_t rows);
 
+// GemmPanel for a B that lies scattered in memory, read in place instead of
+// packed: B's row p is offsets[p] past each of two base pointers, `cols[0]`
+// floats from base[0] and `cols[1]` from base[1] (each at most 16; cols[1] may
+// be 0), and the results go to c[0] and c[1]. A stride-1 convolution's patches
+// have this form: base points at two runs of output positions in the image and
+// `offsets` lists the channels and kernel taps. Only where
+// ScatteredPanelSupported(a).
+struct ScatteredPanel {
+  const float* base[2];
+  std::int64_t cols[2];
+  float* c[2];
+};
+bool ScatteredPanelSupported(const PackedA& a);
+void GemmScatteredPanel(const PackedA& a, std::int64_t p0, const ScatteredPanel& panel,
+                        const std::int64_t* offsets, std::int64_t ldc, const float* bias);
+
 namespace internal {
 
 // The micro-kernels behind Gemm. kAuto is the widest one the CPU supports;

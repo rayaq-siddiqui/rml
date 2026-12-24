@@ -406,6 +406,58 @@ std::vector<float> PackAllA(const MatrixView& a) {
   return out;
 }
 
+#if defined(__x86_64__)
+// The first R rows of the AVX-512 tile against a scattered panel. The register
+// budget is the packed kernel's; the two B vectors are loaded through the
+// offset table, masked so that nothing past a run is read.
+template <int R>
+__attribute__((target("avx512f"))) void ScatteredTile(std::int64_t kc, const float* __restrict a,
+                                                      const ScatteredPanel& panel,
+                                                      const std::int64_t* offsets, std::int64_t row,
+                                                      std::int64_t ldc, const float* bias,
+                                                      bool first_slice) {
+  const auto lo = static_cast<__mmask16>((1u << panel.cols[0]) - 1u);
+  const auto hi = static_cast<__mmask16>((1u << panel.cols[1]) - 1u);
+  const float* base0 = panel.base[0];
+  const float* base1 = panel.base[1];
+  float* c0 = panel.c[0] + row * ldc;
+  float* c1 = panel.c[1] + row * ldc;
+  for (int i = 0; i < R; ++i) {
+    __builtin_prefetch(c0 + i * ldc, 1);
+    __builtin_prefetch(c1 + i * ldc, 1);
+  }
+  __m512 acc[R][2];
+#pragma GCC unroll 12
+  for (int i = 0; i < R; ++i) acc[i][0] = acc[i][1] = _mm512_setzero_ps();
+  for (std::int64_t p = 0; p < kc; ++p) {
+    const __m512 b0 = _mm512_maskz_loadu_ps(lo, base0 + offsets[p]);
+    const __m512 b1 = _mm512_maskz_loadu_ps(hi, base1 + offsets[p]);
+#pragma GCC unroll 12
+    for (int i = 0; i < R; ++i) {
+      const __m512 ai = _mm512_set1_ps(a[i]);
+      acc[i][0] = _mm512_fmadd_ps(ai, b0, acc[i][0]);
+      acc[i][1] = _mm512_fmadd_ps(ai, b1, acc[i][1]);
+    }
+    a += Avx512Kernel::kMr;
+  }
+#pragma GCC unroll 12
+  for (int i = 0; i < R; ++i) {
+    __m512 y0 = acc[i][0];
+    __m512 y1 = acc[i][1];
+    if (!first_slice) {
+      y0 = _mm512_add_ps(y0, _mm512_maskz_loadu_ps(lo, c0 + i * ldc));
+      y1 = _mm512_add_ps(y1, _mm512_maskz_loadu_ps(hi, c1 + i * ldc));
+    } else if (bias != nullptr) {
+      const __m512 b = _mm512_set1_ps(bias[row + i]);
+      y0 = _mm512_add_ps(y0, b);
+      y1 = _mm512_add_ps(y1, b);
+    }
+    _mm512_mask_storeu_ps(c0 + i * ldc, lo, y0);
+    _mm512_mask_storeu_ps(c1 + i * ldc, hi, y1);
+  }
+}
+#endif
+
 template <class Kernel>
 void PanelProduct(const PackedA& a, std::int64_t p0, const float* panel, std::int64_t cols,
                   float* c, std::int64_t ldc, const float* bias) {
@@ -931,6 +983,33 @@ void GemmPanel(const PackedA& a, std::int64_t p0, const float* panel, std::int64
     default:
       return PanelProduct<PortableKernel>(a, p0, panel, cols, c, ldc, bias);
   }
+}
+
+bool ScatteredPanelSupported(const PackedA& a) {
+  return a.kernel() == internal::GemmKernel::kAvx512;
+}
+
+void GemmScatteredPanel(const PackedA& a, std::int64_t p0, const ScatteredPanel& panel,
+                        const std::int64_t* offsets, std::int64_t ldc, const float* bias) {
+  RML_CHECK(ScatteredPanelSupported(a), "gemm: no scattered-panel kernel for this CPU");
+#if defined(__x86_64__)
+  using TileFn = void (*)(std::int64_t, const float* __restrict, const ScatteredPanel&,
+                          const std::int64_t*, std::int64_t, std::int64_t, const float*, bool);
+  static constexpr auto kTiles = []<int... I>(std::integer_sequence<int, I...>) {
+    return std::array<TileFn, sizeof...(I)>{&ScatteredTile<I + 1>...};
+  }(std::make_integer_sequence<int, Avx512Kernel::kMr>{});
+  constexpr std::int64_t kMr = Avx512Kernel::kMr;
+  const std::int64_t m = a.rows();
+  const std::int64_t kc = std::min(PackedA::kDepth, a.cols() - p0);
+  const float* packed = a.data() + p0 * ((m + kMr - 1) / kMr * kMr);
+  for (std::int64_t ir = 0, rows = 0; ir < m; ir += rows, packed += kMr * kc) {
+    rows = PanelRows<Avx512Kernel>(m, ir);
+    kTiles[static_cast<std::size_t>(rows - 1)](kc, packed, panel, offsets, ir, ldc, bias, p0 == 0);
+  }
+#else
+  static_cast<void>(p0), static_cast<void>(panel), static_cast<void>(offsets);
+  static_cast<void>(ldc), static_cast<void>(bias);
+#endif
 }
 
 }  // namespace rml::linalg

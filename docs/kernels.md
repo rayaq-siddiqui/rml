@@ -63,6 +63,9 @@ benchmarks.
 - Against a weight that is already packed there is no copy to save, so the packed kernel
   takes over from 12 rows. A short remainder of rows is shared with the tile before it:
   16 rows run as 8 + 8, not 12 + 4.
+- A stride-1 convolution on AVX-512 skips packing altogether (`GemmScatteredPanel`): a run
+  of 16 outputs reads 16 adjacent floats at each channel and tap, so the kernel loads them
+  from the image through a table of offsets, masked at the end of an output row.
 - Each tile of C is prefetched before the micro-kernel computes it, since its lines are
   usually out of cache. The AVX-512 kernel has a version per edge size, so 64 rows cost
   5 1/3 tiles rather than 6.
