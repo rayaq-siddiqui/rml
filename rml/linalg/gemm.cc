@@ -1,10 +1,13 @@
 #include "rml/linalg/gemm.h"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(__x86_64__)
@@ -109,9 +112,10 @@ struct PortableKernel {
   static constexpr std::int64_t kNv = kNr / 4;
 
   // acc[kMr][kNr] = sum over p of a[p][i] * b[p][j], for packed panels a (kc x
-  // kMr) and b (kc x kNr).
+  // kMr) and b (kc x kNr). Only the first `rows` x `cols` are needed; a kernel
+  // may compute the rest too.
   static void Run(std::int64_t kc, const float* __restrict a, const float* __restrict b,
-                  float* __restrict acc) {
+                  float* __restrict acc, std::int64_t /*rows*/, std::int64_t /*cols*/) {
     Vec4 c[kMr][kNv] = {};
     for (std::int64_t p = 0; p < kc; ++p) {
       Vec4 bv[kNv];
@@ -137,7 +141,8 @@ struct Avx2Kernel {
 
   __attribute__((target("avx2,fma"))) static void Run(std::int64_t kc, const float* __restrict a,
                                                       const float* __restrict b,
-                                                      float* __restrict acc) {
+                                                      float* __restrict acc, std::int64_t /*rows*/,
+                                                      std::int64_t /*cols*/) {
     __m256 c[kMr][2];
 #pragma GCC unroll 6
     for (std::int64_t i = 0; i < kMr; ++i) c[i][0] = c[i][1] = _mm256_setzero_ps();
@@ -165,29 +170,47 @@ struct Avx512Kernel {
   static constexpr std::int64_t kMr = 12;
   static constexpr std::int64_t kNr = 32;
 
-  __attribute__((target("avx512f"))) static void Run(std::int64_t kc, const float* __restrict a,
-                                                     const float* __restrict b,
-                                                     float* __restrict acc) {
-    __m512 c[kMr][2];
+  // The tile's first R rows and V vectors of columns, from the same panels.
+  template <int R, int V>
+  __attribute__((target("avx512f"))) static void Tile(std::int64_t kc, const float* __restrict a,
+                                                      const float* __restrict b,
+                                                      float* __restrict acc) {
+    __m512 c[R][V];
 #pragma GCC unroll 12
-    for (std::int64_t i = 0; i < kMr; ++i) c[i][0] = c[i][1] = _mm512_setzero_ps();
+    for (int i = 0; i < R; ++i) {
+#pragma GCC unroll 2
+      for (int v = 0; v < V; ++v) c[i][v] = _mm512_setzero_ps();
+    }
     for (std::int64_t p = 0; p < kc; ++p) {
-      const __m512 b0 = _mm512_loadu_ps(b);
-      const __m512 b1 = _mm512_loadu_ps(b + 16);
+      __m512 bv[V];
+#pragma GCC unroll 2
+      for (int v = 0; v < V; ++v) bv[v] = _mm512_loadu_ps(b + 16 * v);
 #pragma GCC unroll 12
-      for (std::int64_t i = 0; i < kMr; ++i) {
+      for (int i = 0; i < R; ++i) {
         const __m512 ai = _mm512_set1_ps(a[i]);
-        c[i][0] = _mm512_fmadd_ps(ai, b0, c[i][0]);
-        c[i][1] = _mm512_fmadd_ps(ai, b1, c[i][1]);
+#pragma GCC unroll 2
+        for (int v = 0; v < V; ++v) c[i][v] = _mm512_fmadd_ps(ai, bv[v], c[i][v]);
       }
       a += kMr;
       b += kNr;
     }
 #pragma GCC unroll 12
-    for (std::int64_t i = 0; i < kMr; ++i) {
-      _mm512_storeu_ps(acc + i * kNr, c[i][0]);
-      _mm512_storeu_ps(acc + i * kNr + 16, c[i][1]);
+    for (int i = 0; i < R; ++i) {
+#pragma GCC unroll 2
+      for (int v = 0; v < V; ++v) _mm512_storeu_ps(acc + i * kNr + 16 * v, c[i][v]);
     }
+  }
+
+  // A tile at the edge of C computes only what it needs: 64 rows are five
+  // full tiles and one of 4 rows, which would otherwise cost as much as 12.
+  static void Run(std::int64_t kc, const float* __restrict a, const float* __restrict b,
+                  float* __restrict acc, std::int64_t rows, std::int64_t cols) {
+    using TileFn =
+        void (*)(std::int64_t, const float* __restrict, const float* __restrict, float* __restrict);
+    static constexpr auto kTiles = []<int... I>(std::integer_sequence<int, I...>) {
+      return std::array<TileFn, sizeof...(I)>{&Tile<I / 2 + 1, I % 2 + 1>...};
+    }(std::make_integer_sequence<int, 2 * kMr>{});
+    kTiles[static_cast<std::size_t>(2 * (rows - 1) + (cols > 16 ? 1 : 0))](kc, a, b, acc);
   }
 };
 #endif
@@ -435,9 +458,19 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
         for (std::int64_t jr = 0; jr < nc; jr += kNr) {
           const float* b_panel = packed_b + (j0 + jr) * kc;
           for (std::int64_t ir = 0; ir < mc; ir += kMr) {
-            Kernel::Run(kc, packed_a + ir * kc, b_panel, acc);
-            StoreTile<Kernel>(acc, std::min(kMr, mc - ir), std::min(kNr, nc - jr),
-                              c + (i0 + ir) * ldc + j0 + jr, ldc, alpha, beta, p0 == 0);
+            float* tile = c + (i0 + ir) * ldc + j0 + jr;
+            const std::int64_t rows = std::min(kMr, mc - ir);
+            const std::int64_t cols = std::min(kNr, nc - jr);
+            // C's tile is usually out of cache, a miss per line at the store;
+            // fetch it while the kernel computes.
+            for (std::int64_t i = 0; i < rows; ++i) {
+              for (std::int64_t j = 0; j < cols; j += 16) {
+                __builtin_prefetch(tile + i * ldc + j, 1);
+              }
+              __builtin_prefetch(tile + i * ldc + cols - 1, 1);
+            }
+            Kernel::Run(kc, packed_a + ir * kc, b_panel, acc, rows, cols);
+            StoreTile<Kernel>(acc, rows, cols, tile, ldc, alpha, beta, p0 == 0);
           }
         }
       }
