@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -93,6 +94,12 @@ constexpr std::int64_t kSmallM = 32;  // Few rows: see SmallM below.
 constexpr std::int64_t kMinTaskMacs = std::int64_t{1} << 20;
 constexpr std::int64_t kMinStreamTaskMacs = std::int64_t{1} << 16;
 constexpr std::int64_t kParallelPackElements = std::int64_t{1} << 18;
+
+// The addends of the tile of C that starts at row i and column j.
+GemmAddends AddendsAt(const GemmAddends& all, std::int64_t i, std::int64_t j) {
+  return {all.row != nullptr ? all.row + j : nullptr,
+          all.full != nullptr ? all.full + i * all.full_stride + j : nullptr, all.full_stride};
+}
 
 using Vec4 = float __attribute__((vector_size(16)));
 
@@ -329,7 +336,8 @@ void PackB(const MatrixView& b, std::int64_t p0, std::int64_t kc, std::int64_t j
 __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::int64_t rows,
                                                         std::int64_t cols, float* c,
                                                         std::int64_t ldc, float alpha, float beta,
-                                                        bool first_slice, const float* bias) {
+                                                        bool first_slice, const float* bias,
+                                                        const GemmAddends& addends) {
   static_assert(Avx512Kernel::kNr == 32);
   const std::uint32_t mask = cols >= 32 ? ~0u : (1u << cols) - 1u;
   const auto lo = static_cast<__mmask16>(mask & 0xffffu);
@@ -346,6 +354,15 @@ __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::i
       y0 = _mm512_add_ps(y0, b);
       y1 = _mm512_add_ps(y1, b);
     }
+    if (addends.row != nullptr) {
+      y0 = _mm512_add_ps(y0, _mm512_maskz_loadu_ps(lo, addends.row));
+      y1 = _mm512_add_ps(y1, _mm512_maskz_loadu_ps(hi, addends.row + 16));
+    }
+    if (addends.full != nullptr) {
+      const float* full = addends.full + i * addends.full_stride;
+      y0 = _mm512_add_ps(y0, _mm512_maskz_loadu_ps(lo, full));
+      y1 = _mm512_add_ps(y1, _mm512_maskz_loadu_ps(hi, full + 16));
+    }
     if (!overwrite) {
       y0 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(lo, c_row), y0);
       y1 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(hi, c_row + 16), y1);
@@ -361,13 +378,15 @@ __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::i
 // i when given.
 template <class Kernel>
 void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c, std::int64_t ldc,
-               float alpha, float beta, bool first_slice, const float* bias = nullptr) {
+               float alpha, float beta, bool first_slice, const float* bias = nullptr,
+               const GemmAddends& addends = {}) {
 #if defined(__x86_64__)
   if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
-    StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice, bias);
+    StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice, bias, addends);
     return;
   }
 #endif
+  RML_DCHECK(addends.row == nullptr && addends.full == nullptr);
   for (std::int64_t i = 0; i < rows; ++i) {
     float* c_row = c + i * ldc;
     const float* acc_row = acc + i * Kernel::kNr;
@@ -528,7 +547,8 @@ std::int64_t UnitColumns(std::int64_t row_blocks, std::int64_t panels, std::int6
 // `prepacked` is B packed by PackAllB<Kernel>, or null to pack it here.
 template <class Kernel>
 void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
-             float beta, ThreadPool& pool, const float* prepacked = nullptr) {
+             float beta, ThreadPool& pool, const float* prepacked = nullptr,
+             const GemmAddends& addends = {}) {
   constexpr std::int64_t kMr = Kernel::kMr;
   constexpr std::int64_t kNr = Kernel::kNr;
   static_assert(kMc % kMr == 0 && kNc % kNr == 0);
@@ -583,7 +603,8 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
             const std::int64_t cols = std::min(kNr, nc - jr);
             PrefetchTile(tile, ldc, rows, cols);
             Kernel::Run(kc, a_panel, b_panel, acc, rows, cols);
-            StoreTile<Kernel>(acc, rows, cols, tile, ldc, alpha, beta, p0 == 0);
+            StoreTile<Kernel>(acc, rows, cols, tile, ldc, alpha, beta, p0 == 0, nullptr,
+                              p0 == 0 ? AddendsAt(addends, i0 + ir, j0 + jr) : GemmAddends{});
           }
         }
       }
@@ -844,7 +865,8 @@ struct InPlaceTile {
   std::int64_t cols;
   float* c;
   std::int64_t ldc;
-  float alpha, beta;  // Of this k slice: beta is 1 after the first.
+  float alpha, beta;    // Of this k slice: beta is 1 after the first.
+  GemmAddends addends;  // Empty after the first.
 };
 
 // kFull: B's vectors may all be read whole, whatever `cols` is. Masks are kept
@@ -897,6 +919,13 @@ __attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
 #pragma GCC unroll 8
     for (int v = 0; v < V; ++v) {
       __m512 y = _mm512_mul_ps(va, acc[i][v]);
+      if (t.addends.row != nullptr) {
+        y = _mm512_add_ps(y, _mm512_maskz_loadu_ps(mask[v], t.addends.row + 16 * v));
+      }
+      if (t.addends.full != nullptr) {
+        const float* full = t.addends.full + i * t.addends.full_stride;
+        y = _mm512_add_ps(y, _mm512_maskz_loadu_ps(mask[v], full + 16 * v));
+      }
       if (t.beta != 0.0f) {
         y = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(mask[v], out + 16 * v), y);
       }
@@ -905,10 +934,15 @@ __attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
   }
 }
 
-// C = alpha A B + beta C with A in place. `prepacked` is B packed by PackAllB,
-// or null to read B in place.
-void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc, float alpha,
-              float beta, ThreadPool& pool, const float* prepacked) {
+struct InPlaceTerm {
+  MatrixView a;
+  MatrixView b;
+  const float* packed_b;  // B packed by PackAllB, or null to read B in place.
+};
+
+// C = alpha (sum of A B over terms) + beta C + addends, with each A in place.
+void AInPlace(std::span<const InPlaceTerm> terms, float* c, std::int64_t ldc, float alpha,
+              float beta, ThreadPool& pool, const GemmAddends& addends = {}) {
   using TileFn = void (*)(const InPlaceTile&);
   constexpr int kMr = Avx512Kernel::kMr;
   constexpr std::int64_t kNr = Avx512Kernel::kNr;
@@ -927,14 +961,20 @@ void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t l
       shapes.template operator()<kFull>(std::make_integer_sequence<int, kMr>{})...
     };
   }(std::integer_sequence<bool, false, true>{});
-  const std::int64_t m = a.rows, n = b.cols, k = a.cols;
+  const std::int64_t m = terms[0].a.rows, n = terms[0].b.cols;
+  std::int64_t total_k = 0;
+  bool all_packed = true;
+  for (const InPlaceTerm& term : terms) {
+    total_k += term.a.cols;
+    all_packed = all_packed && term.packed_b != nullptr;
+  }
   const std::int64_t padded_n = (n + kNc - 1) / kNc * kNc;
   const std::int64_t unit_n = m <= 2 ? 4 * kNr : (m <= 6 ? 2 * kNr : kNr);
   const std::int64_t row_blocks = (m + kMc - 1) / kMc;
   const std::int64_t col_units = (n + unit_n - 1) / unit_n;
   const std::int64_t min_task = m <= kSmallM ? kMinStreamTaskMacs : kMinTaskMacs;
   const std::int64_t grain =
-      std::max<std::int64_t>(1, min_task / (std::min(kMc, m) * std::min(unit_n, n) * k));
+      std::max<std::int64_t>(1, min_task / (std::min(kMc, m) * std::min(unit_n, n) * total_k));
   pool.ParallelFor(0, row_blocks * col_units, grain, [&](std::int64_t begin, std::int64_t end) {
     for (std::int64_t unit = begin; unit < end; ++unit) {
       const std::int64_t i0 = unit / col_units * kMc;
@@ -943,31 +983,38 @@ void AInPlace(const MatrixView& a, const MatrixView& b, float* c, std::int64_t l
       const std::int64_t cols = std::min(unit_n, n - j0);
       const int width = cols > 64 ? 3 : (cols > 32 ? 2 : (cols > 16 ? 1 : 0));
       // Packed panels are padded to full width.
-      const bool full = prepacked != nullptr || cols == std::int64_t{16} << width;
+      const bool full = all_packed || cols == std::int64_t{16} << width;
       const auto& tiles = kTiles[full ? 1 : 0][static_cast<std::size_t>(width)];
-      for (std::int64_t p0 = 0; p0 < k; p0 += kKc) {
-        InPlaceTile tile;
-        tile.kc = std::min(kKc, k - p0);
-        tile.lda = a.row_stride;
-        if (prepacked != nullptr) {
-          tile.b = prepacked + p0 * padded_n + j0 * tile.kc;
-          tile.b_step = kNr;
-          tile.b_panel = kNr * tile.kc;
-        } else {
-          tile.b = b.data + p0 * b.row_stride + j0;
-          tile.b_step = b.row_stride;
-          tile.b_panel = kNr;
-        }
-        tile.cols = cols;
-        tile.ldc = ldc;
-        tile.alpha = alpha;
-        tile.beta = p0 == 0 ? beta : 1.0f;
-        for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
-          rows = PanelRows<Avx512Kernel>(mc, ir);
-          tile.a = a.data + (i0 + ir) * a.row_stride + p0;
-          tile.c = c + (i0 + ir) * ldc + j0;
-          PrefetchTile(tile.c, ldc, rows, cols);
-          tiles[static_cast<std::size_t>(rows - 1)](tile);
+      bool first = true;
+      for (const auto& [a, b, packed_b] : terms) {
+        for (std::int64_t p0 = 0; p0 < a.cols; p0 += kKc) {
+          InPlaceTile tile;
+          tile.kc = std::min(kKc, a.cols - p0);
+          tile.lda = a.row_stride;
+          if (packed_b != nullptr) {
+            tile.b = packed_b + p0 * padded_n + j0 * tile.kc;
+            tile.b_step = kNr;
+            tile.b_panel = kNr * tile.kc;
+          } else {
+            tile.b = b.data + p0 * b.row_stride + j0;
+            tile.b_step = b.row_stride;
+            tile.b_panel = kNr;
+          }
+          tile.cols = cols;
+          tile.ldc = ldc;
+          tile.alpha = alpha;
+          tile.beta = first ? beta : 1.0f;
+          for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
+            rows = PanelRows<Avx512Kernel>(mc, ir);
+            tile.a = a.data + (i0 + ir) * a.row_stride + p0;
+            tile.c = c + (i0 + ir) * ldc + j0;
+            if (first) {
+              tile.addends = AddendsAt(addends, i0 + ir, j0);
+            }
+            PrefetchTile(tile.c, ldc, rows, cols);
+            tiles[static_cast<std::size_t>(rows - 1)](tile);
+          }
+          first = false;
         }
       }
     }
@@ -1049,7 +1096,8 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
 #if defined(__x86_64__)
   if (kernel == GemmKernel::kAvx512 && n <= kInPlaceCols && a.col_stride == 1 &&
       b.col_stride == 1 && b.row_stride <= kInPlaceStride) {
-    return AInPlace(a, b, c, ldc, alpha, beta, pool, nullptr);
+    const InPlaceTerm term{a, b, nullptr};
+    return AInPlace({&term, 1}, c, ldc, alpha, beta, pool);
   }
 #endif
   switch (kernel) {
@@ -1112,7 +1160,8 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
 #if defined(__x86_64__)
     case internal::GemmKernel::kAvx512:
       if (a.col_stride == 1 && a.rows <= kSmallM) {
-        return AInPlace(a, bv, c, ldc, alpha, beta, pool, b.data());
+        const InPlaceTerm term{a, bv, b.data()};
+        return AInPlace({&term, 1}, c, ldc, alpha, beta, pool);
       }
       return Blocked<Avx512Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
     case internal::GemmKernel::kAvx2:
@@ -1120,6 +1169,54 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
 #endif
     default:
       return Blocked<PortableKernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
+  }
+}
+
+void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc,
+                 const GemmAddends& addends, ThreadPool& pool) {
+  const MatrixView bv = b.view();
+#if defined(__x86_64__)
+  if (b.kernel() == internal::GemmKernel::kAvx512 && a.rows > 0 && a.cols > 0 && bv.cols > 0) {
+    CheckShapes(a, bv, ldc);
+    if (a.col_stride == 1 && a.rows <= kSmallM) {
+      const InPlaceTerm term{a, bv, b.data()};
+      return AInPlace({&term, 1}, c, ldc, 1.0f, 0.0f, pool, addends);
+    }
+    return Blocked<Avx512Kernel>(a, bv, c, ldc, 1.0f, 0.0f, pool, b.data(), addends);
+  }
+#endif
+  GemmPackedB(a, b, c, ldc, 1.0f, 0.0f, pool);
+  const std::int64_t grain =
+      std::max<std::int64_t>(1, kMinTaskMacs / std::max<std::int64_t>(bv.cols, 1));
+  pool.ParallelFor(0, a.rows, grain, [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t i = begin; i < end; ++i) {
+      const GemmAddends at = AddendsAt(addends, i, 0);
+      float* row = c + i * ldc;
+      for (std::int64_t j = 0; at.row != nullptr && j < bv.cols; ++j) row[j] += at.row[j];
+      for (std::int64_t j = 0; at.full != nullptr && j < bv.cols; ++j) row[j] += at.full[j];
+    }
+  });
+}
+
+void GemmPackedB(std::span<const GemmTerm> terms, float* c, std::int64_t ldc,
+                 const GemmAddends& addends, ThreadPool& pool) {
+  RML_CHECK(!terms.empty(), "gemm: no terms");
+#if defined(__x86_64__)
+  bool in_place = terms[0].a.rows > 0 && terms[0].a.rows <= kSmallM;
+  std::vector<InPlaceTerm> tiled;
+  for (const GemmTerm& term : terms) {
+    CheckShapes(term.a, term.b->view(), ldc);
+    RML_CHECK(term.a.rows == terms[0].a.rows && term.b->view().cols == terms[0].b->view().cols,
+              "gemm: terms of different shapes");
+    in_place = in_place && term.b->kernel() == internal::GemmKernel::kAvx512 &&
+               term.a.col_stride == 1 && term.a.cols > 0 && term.b->view().cols > 0;
+    tiled.push_back({term.a, term.b->view(), term.b->data()});
+  }
+  if (in_place) return AInPlace(tiled, c, ldc, 1.0f, 0.0f, pool, addends);
+#endif
+  GemmPackedB(terms[0].a, *terms[0].b, c, ldc, addends, pool);
+  for (const GemmTerm& term : terms.subspan(1)) {
+    GemmPackedB(term.a, *term.b, c, ldc, 1.0f, 1.0f, pool);
   }
 }
 

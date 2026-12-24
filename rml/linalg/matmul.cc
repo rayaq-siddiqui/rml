@@ -132,17 +132,34 @@ Tensor MatMul(const Tensor& a, const Tensor& b) { return BatchedMatMul(a, b, Gem
 
 Tensor MatMulRef(const Tensor& a, const Tensor& b) { return BatchedMatMul(a, b, GemmRef); }
 
-Tensor MatMulPacked(const Tensor& a_in, const PackedB& b) {
-  RML_CHECK(a_in.dtype() == DType::kF32 && a_in.rank() >= 2, "matmul: a must be f32 of rank >= 2");
-  const MatrixView bv = b.view();
-  const std::int64_t k = a_in.dim(a_in.rank() - 1);
-  RML_CHECK(k == bv.rows, "matmul: inner dimensions differ");
-  const Tensor a = a_in.Contiguous();
-  const std::int64_t rows = a.numel() / std::max<std::int64_t>(k, 1);
-  std::vector<std::int64_t> dims(a.shape().dims().begin(), a.shape().dims().end());
-  dims.back() = bv.cols;
+Tensor MatMulPacked(const Tensor& a, const PackedB& b) {
+  const PackedProduct term{&a, &b};
+  return MatMulPacked({&term, 1}, nullptr, nullptr);
+}
+
+Tensor MatMulPacked(std::span<const PackedProduct> terms, const Tensor* row, const Tensor* full) {
+  const Tensor& first = *terms[0].a;
+  const std::int64_t n = terms[0].b->view().cols;
+  std::vector<Tensor> operands;
+  std::vector<GemmTerm> products;
+  for (const auto& [a, b] : terms) {
+    RML_CHECK(a->dtype() == DType::kF32 && a->rank() >= 2, "matmul: a must be f32 of rank >= 2");
+    const std::int64_t k = a->dim(a->rank() - 1);
+    RML_CHECK(k == b->view().rows, "matmul: inner dimensions differ");
+    operands.push_back(a->Contiguous());
+    const std::int64_t rows = a->numel() / std::max<std::int64_t>(k, 1);
+    products.push_back({RowMajor(operands.back().data<float>(), rows, k, k), b});
+  }
+  std::vector<std::int64_t> dims(first.shape().dims().begin(), first.shape().dims().end());
+  dims.back() = n;
   Tensor out = Tensor::Empty(Shape(std::span<const std::int64_t>(dims)));
-  GemmPackedB(RowMajor(a.data<float>(), rows, k, k), b, out.data<float>(), bv.cols);
+  RML_CHECK(row == nullptr || row->numel() == n, "matmul: the row addend does not match");
+  RML_CHECK(full == nullptr || full->numel() == out.numel(), "matmul: the addend does not match");
+  const Tensor r = row != nullptr ? row->Contiguous() : Tensor();
+  const Tensor f = full != nullptr ? full->Contiguous() : Tensor();
+  const GemmAddends addends{row != nullptr ? r.data<float>() : nullptr,
+                            full != nullptr ? f.data<float>() : nullptr, n};
+  GemmPackedB(products, out.data<float>(), n, addends, ThreadPool::Default());
   return out;
 }
 

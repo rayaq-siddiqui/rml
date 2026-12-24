@@ -161,6 +161,53 @@ TEST(GemmPackedBTest, MatchesReferenceForFewRows) {
   }
 }
 
+// C = A B + X W + row + full, with each addend present and absent, over the row
+// counts of every path and k slices past the first.
+TEST(GemmPackedBTest, SumsProductsAndAddends) {
+  std::mt19937 rng(83);
+  ThreadPool pool(3);
+  for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {
+    if (!internal::GemmKernelSupported(kernel)) continue;
+    for (const std::int64_t m : {1, 2, 5, 8, 13, 32, 33, 101}) {
+      for (const std::int64_t n : {5, 64, 257}) {
+        const std::int64_t k1 = 300, k2 = 64, stride = n + 3;
+        const std::vector<float> a = RandomMatrix(m * k1, rng), x = RandomMatrix(m * k2, rng);
+        const std::vector<float> b = RandomMatrix(k1 * n, rng), w = RandomMatrix(k2 * n, rng);
+        const std::vector<float> row = RandomMatrix(n, rng), full = RandomMatrix(m * stride, rng);
+        const PackedB packed_b(RowMajor(b.data(), k1, n, n), kernel);
+        const PackedB packed_w(RowMajor(w.data(), k2, n, n), kernel);
+        const GemmTerm terms[] = {{RowMajor(a.data(), m, k1, k1), &packed_b},
+                                  {RowMajor(x.data(), m, k2, k2), &packed_w}};
+        for (int mask = 0; mask < 8; ++mask) {
+          const bool two = (mask & 4) != 0;
+          std::vector<float> want(static_cast<std::size_t>(m * n));
+          GemmRef(terms[0].a, RowMajor(b.data(), k1, n, n), want.data(), n, 1.0f, 0.0f);
+          if (two) GemmRef(terms[1].a, RowMajor(w.data(), k2, n, n), want.data(), n, 1.0f, 1.0f);
+          GemmAddends addends;
+          if ((mask & 1) != 0) addends.row = row.data();
+          if ((mask & 2) != 0) {
+            addends.full = full.data();
+            addends.full_stride = stride;
+          }
+          std::vector<float> got = RandomMatrix(m * n, rng);
+          if (two) {
+            GemmPackedB(terms, got.data(), n, addends, pool);
+          } else {
+            GemmPackedB(terms[0].a, packed_b, got.data(), n, addends, pool);
+          }
+          for (std::int64_t i = 0; i < m * n; ++i) {
+            const auto at = static_cast<std::size_t>(i);
+            if (addends.row != nullptr) want[at] += addends.row[i % n];
+            if (addends.full != nullptr) want[at] += addends.full[i / n * stride + i % n];
+            ASSERT_NEAR(got[at], want[at], 4e-6f * static_cast<float>(k1 + k2))
+                << "m " << m << " n " << n << " mask " << mask << " at " << i;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(GemmPanelTest, MatchesReferenceForEveryKernel) {
   std::mt19937 rng(77);
   for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {

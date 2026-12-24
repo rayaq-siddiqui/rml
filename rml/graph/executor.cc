@@ -24,6 +24,7 @@
 #include "rml/graph/batch_split.h"
 #include "rml/graph/fusion.h"
 #include "rml/graph/graph.h"
+#include "rml/graph/matmul_fusion.h"
 #include "rml/graph/ops.h"
 #include "rml/graph/shape_inference.h"
 
@@ -136,13 +137,11 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
 }
 
 Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options) {
-  RML_ASSIGN_OR_RETURN(const std::vector<ValueInfo> types, InferTypes(graph));
+  RML_ASSIGN_OR_RETURN(std::vector<ValueInfo> types, InferTypes(graph));
   if (options.fuse) HoistViews(&graph);
   Executor e;
-  const std::size_t num_values = graph.values.size();
   // Graph outputs and constants are never released.
-  std::vector<int> last_reader(num_values, -1);
-  std::vector<bool> pinned(num_values, false);
+  std::vector<bool> pinned(graph.values.size(), false);
   for (int id : graph.outputs) pinned[static_cast<std::size_t>(id)] = true;
   std::map<int, const Tensor*> constants;
   for (const auto& [id, tensor] : graph.constants) {
@@ -150,6 +149,13 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
     constants[id] = &tensor;
   }
 
+  if (options.fuse) {
+    FuseMatMuls(&graph, &types, &pinned);
+    // Adding constants may have moved the others.
+    for (const auto& [id, tensor] : graph.constants) constants[id] = &tensor;
+  }
+  const std::size_t num_values = graph.values.size();
+  std::vector<int> last_reader(num_values, -1);
   std::map<int, const FusedGroup*> group_at;  // First node of a group -> the group.
   std::vector<FusedGroup> groups;
   if (options.fuse) groups = FindFusionGroups(graph, types);
@@ -203,6 +209,22 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
       continue;
     }
     const Node& node = graph.nodes[n];
+    if (node.op == kMatMulAdd) {
+      for (int id : node.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
+      e.steps_.push_back(
+          Step{{node.op, node.attrs.at("nodes").get<int>()},
+               MatMulAddKernel(
+                   {constants.at(node.attrs.at("weight").get<int>()),
+                    node.attrs.at("row").get<bool>(), node.attrs.at("full").get<bool>(),
+                    node.attrs.contains("second") ? constants.at(node.attrs.at("second").get<int>())
+                                                  : nullptr,
+                    types[static_cast<std::size_t>(node.outputs[0])].shape},
+                   &packed_weights),
+               node.inputs,
+               node.outputs,
+               {}});
+      continue;
+    }
     std::vector<ValueInfo> in;
     std::vector<const Tensor*> constant_inputs;
     for (int id : node.inputs) {

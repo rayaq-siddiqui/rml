@@ -10,6 +10,8 @@
 // a 1-D right operand as a column vector; the added axis is removed from the
 // result. Inputs may be any strided views (a Transpose costs no copy).
 
+#include <span>
+
 #include "rml/core/tensor.h"
 #include "rml/linalg/gemm.h"
 
@@ -25,6 +27,14 @@ Tensor MatMul(const Tensor& a, const Tensor& b);
 // product over all of a's rows: the result is [..., m, n]. a must be f32 of
 // rank >= 2.
 Tensor MatMulPacked(const Tensor& a, const PackedB& b);
+// The sum of a b over `terms`, all with one row count and n, shaped like the
+// first a, plus addends: `row` [n] on every row and `full` with the result's
+// element count and last dimension, either null.
+struct PackedProduct {
+  const Tensor* a;
+  const PackedB* b;
+};
+Tensor MatMulPacked(std::span<const PackedProduct> terms, const Tensor* row, const Tensor* full);
 
 // Same result through the scalar GemmRef (double accumulation); the ground
 // truth that faster paths are tested against.

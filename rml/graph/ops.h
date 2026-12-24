@@ -44,6 +44,22 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
                                std::span<const Tensor* const> constants = {},
                                PackedWeights* packed = nullptr);
 
+// Whether matmul packs the constant weight `w` for a left operand of shape `a`.
+bool PacksWeight(const Shape& a, const Tensor& w);
+
+// The kernel of a matmul by a weight that PacksWeight accepts, together with
+// what it adds while storing its result. Inputs in order: a; a row [n] if
+// `row`; a tensor of the result's rows if `full`; the left operand of a second
+// product, by `second`, if that is not null.
+struct MatMulAdd {
+  const Tensor* weight = nullptr;
+  bool row = false;
+  bool full = false;
+  const Tensor* second = nullptr;
+  Shape out_shape;
+};
+Kernel MatMulAddKernel(const MatMulAdd& op, PackedWeights* packed);
+
 // How an operand of a broadcasting binary op lies against the op's output
 // viewed as [rows, last axis]: the whole output shape, a row repeated per row,
 // one value per row, or a scalar. Nullopt for any other broadcast.

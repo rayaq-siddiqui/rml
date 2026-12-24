@@ -12,6 +12,7 @@
 // threaded.
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "rml/core/thread_pool.h"
@@ -75,6 +76,28 @@ class PackedB {
 // Gemm against a packed B. Same contract as Gemm; a.cols must equal b's rows.
 void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, float alpha = 1.0f,
                  float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
+
+// C = A B + addends: `row` holds b.cols floats added to every row of C, `full`
+// a matrix of C's shape with rows `full_stride` apart; either may be null. A
+// linear layer's bias and the other summand of a recurrent cell cost no pass
+// over C of their own this way.
+struct GemmAddends {
+  const float* row = nullptr;
+  const float* full = nullptr;
+  std::int64_t full_stride = 0;
+};
+void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc,
+                 const GemmAddends& addends, ThreadPool& pool);
+
+// C = the sum of A B over `terms`, plus addends. Every term has C's rows and
+// columns. With few rows each tile of C takes all the terms in turn, so an RNN
+// step x W + h V never stores x W.
+struct GemmTerm {
+  MatrixView a;
+  const PackedB* b;
+};
+void GemmPackedB(std::span<const GemmTerm> terms, float* c, std::int64_t ldc,
+                 const GemmAddends& addends, ThreadPool& pool);
 
 // A left-hand matrix A packed once, for a caller that packs B itself: a
 // convolution writes its patches straight into the panels the micro-kernel

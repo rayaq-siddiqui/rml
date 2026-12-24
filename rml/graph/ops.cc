@@ -1091,6 +1091,40 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
 
 }  // namespace
 
+namespace {
+
+// `w` [k, n] packed for Gemm, shared by every product that uses it.
+std::shared_ptr<const linalg::PackedB> PackWeight(const Tensor& w, PackedWeights* packed) {
+  if (packed != nullptr) {
+    if (const auto it = packed->find(&w); it != packed->end()) return it->second;
+  }
+  const Tensor weight = w.Contiguous();
+  auto b = std::make_shared<const linalg::PackedB>(
+      linalg::RowMajor(weight.data<float>(), weight.dim(0), weight.dim(1), weight.dim(1)));
+  if (packed != nullptr) (*packed)[&w] = b;
+  return b;
+}
+
+}  // namespace
+
+bool PacksWeight(const Shape& a, const Tensor& w) {
+  return w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&
+         linalg::PackedBPays(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1));
+}
+
+Kernel MatMulAddKernel(const MatMulAdd& op, PackedWeights* packed) {
+  std::vector<std::shared_ptr<const linalg::PackedB>> weights = {PackWeight(*op.weight, packed)};
+  if (op.second != nullptr) weights.push_back(PackWeight(*op.second, packed));
+  return [weights = std::move(weights), row = op.row, full = op.full, out_shape = op.out_shape](
+             std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+    std::vector<linalg::PackedProduct> terms = {{&in[0], weights[0].get()}};
+    if (weights.size() == 2) terms.push_back({&in.back(), weights[1].get()});
+    out[0] = linalg::MatMulPacked(terms, row ? &in[1] : nullptr, full ? &in[row ? 2 : 1] : nullptr)
+                 .Reshape(out_shape);
+    return OkStatus();
+  };
+}
+
 Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inputs,
                                std::span<const Tensor* const> constants, PackedWeights* packed) {
   RML_ASSIGN_OR_RETURN(CompiledOp op, CompileAny(node, inputs));
@@ -1102,19 +1136,8 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
     // A product against a constant weight, with enough rows to gain from a
     // packed copy: pack it once now.
     const Tensor& w = *constants[1];
-    const Shape& a = inputs[0].shape;
-    if (w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&
-        linalg::PackedBPays(a.NumElements() / std::max<std::int64_t>(a[a.rank() - 1], 1))) {
-      std::shared_ptr<const linalg::PackedB> b;
-      if (packed != nullptr) {
-        if (const auto it = packed->find(&w); it != packed->end()) b = it->second;
-      }
-      if (b == nullptr) {
-        const Tensor weight = w.Contiguous();
-        b = std::make_shared<const linalg::PackedB>(
-            linalg::RowMajor(weight.data<float>(), weight.dim(0), weight.dim(1), weight.dim(1)));
-        if (packed != nullptr) (*packed)[&w] = b;
-      }
+    if (PacksWeight(inputs[0].shape, w)) {
+      const std::shared_ptr<const linalg::PackedB> b = PackWeight(w, packed);
       op.kernel = [b](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
         out[0] = linalg::MatMulPacked(in[0], *b);
         return OkStatus();
