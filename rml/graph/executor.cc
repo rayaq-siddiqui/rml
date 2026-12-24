@@ -70,6 +70,7 @@ constexpr std::int64_t kFewRows = 6;
 struct Cost {
   std::int64_t macs = 0;
   std::int64_t mean_output = 0;
+  std::int64_t max_product = 0;  // Elements a batched product reads and writes.
 };
 // For the graph cut into `parts`: a product that leaves each part only a few
 // rows counts for an eighth, because it is bound by reading its weight, which
@@ -88,6 +89,9 @@ Cost EstimateCost(const Graph& graph, std::int64_t parts) {
       const std::int64_t depth = a[a.rank() - 1];
       const bool few_rows = a.NumElements() < kFewRows * parts * depth;
       cost.macs += out * depth / (few_rows ? 8 : 1);
+      if (b.rank() > 2) {
+        cost.max_product = std::max(cost.max_product, a.NumElements() + b.NumElements() + out);
+      }
     }
     if (node.op == "conv2d" && b.rank() == 4) cost.macs += out * b[1] * b[2] * b[3];
   }
@@ -119,11 +123,14 @@ bool SplittingPays(const Graph& graph, std::int64_t parts, int threads) {
 }
 
 // How many parts to split a batch into: one per thread, then halved again
-// while a part's activations overflow its core's L2, but none for a graph too
-// small to pay for waking the threads.
+// while a part's activations overflow its core's L2 or one of its batched
+// products takes over a quarter of it (a graph network multiplies by the same
+// adjacency matrices in every layer), but none for a graph too small to pay for
+// waking the threads.
 std::int64_t PartsFor(const Graph& graph, int threads) {
   constexpr std::int64_t kMinPartMacs = std::int64_t{1} << 20;
   constexpr std::int64_t kMaxMeanOutput = std::int64_t{1} << 17;
+  constexpr std::int64_t kMaxProduct = std::int64_t{1} << 17;
   const std::int64_t batch = BatchSize(graph);
   const auto next_divisor = [batch](std::int64_t parts) {
     while (parts < batch && batch % parts != 0) ++parts;
@@ -132,7 +139,8 @@ std::int64_t PartsFor(const Graph& graph, int threads) {
   std::int64_t parts = next_divisor(threads);
   const Cost cost = EstimateCost(graph, parts);
   if (cost.macs / parts < kMinPartMacs || !SplittingPays(graph, parts, threads)) return 1;
-  while (parts < batch && cost.mean_output / parts > kMaxMeanOutput) {
+  while (parts < batch &&
+         (cost.mean_output / parts > kMaxMeanOutput || cost.max_product / parts > kMaxProduct)) {
     parts = next_divisor(2 * parts);
   }
   return parts;
