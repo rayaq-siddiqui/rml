@@ -296,6 +296,22 @@ class HoistStepProjectionsTest(unittest.TestCase):
                 self.check(tf_version, model)
 
 
+class FlattenSliceConcatsTest(unittest.TestCase):
+    """A scan that stores its steps with dynamic_update_slice exports as one concat of the steps."""
+
+    def test_jax_stablehlo_ssm(self):
+        from passes import run_passes  # noqa: PLC0415
+
+        xs = inputs_for("ssm", "tiny", 2, 31, 1.0)
+        b = jax_stablehlo("ssm", "tiny", xs)
+        steps = CONFIGS["ssm"]["tiny"]["seq"]
+        before = b.evaluate(xs)
+        run_passes(b)
+        self.assertEqual([len(n["inputs"]) for n in b.nodes if n["op"] == "concat"], [steps])
+        for got, want in zip(b.evaluate(xs), before):
+            np.testing.assert_array_equal(got, want)
+
+
 def _add_tests():
     cases = CASES + (BENCH_CASES if os.environ.get("RML_CROSS_BENCH") else [])
     for model in MODELS:

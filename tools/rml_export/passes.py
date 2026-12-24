@@ -8,8 +8,9 @@ the NHWC <-> NCHW pairs around a TensorFlow conv, bias and relu meet and
 cancel. Explicit broadcasts that only feed broadcasting binary ops are dropped
 (StableHLO spells every broadcast out), constants folded from a broadcast
 shrink back to the slice they repeat, repeated subexpressions merge, and
-written-out means, softmaxes, layer norms and GELUs become those ops, and an
-unrolled loop's per-step input projections become one product.
+written-out means, softmaxes, layer norms and GELUs become those ops, an
+unrolled loop's per-step input projections become one product, and its stacked
+output becomes one concat.
 """
 
 import numpy as np
@@ -285,6 +286,53 @@ def hoist_step_projections(b):
             ]
         return True
     return False
+
+
+def flatten_slice_concats(b):
+    """Rewrites a concat of slices of concats as one concat of the original values.
+
+    A JAX scan stores step t's result with dynamic_update_slice, which lowers
+    to concat(y[:t], new, y[t+1:]): every step copies the whole stacked
+    output. Tracing each piece back to the value it came from shows that the
+    last concat just stacks the steps' results, and the copies before it die.
+    Only concats whose pieces are all whole values are rewritten. Returns True
+    if it changed anything.
+    """
+    pieces = {}  # value -> (axis, [(source, start, end)]) for concats and the slices of them.
+    changed = False
+
+    def of(v, axis):
+        known = pieces.get(v)
+        return known[1] if known is not None and known[0] == axis else [(v, 0, b.shape(v)[axis])]
+
+    for n in b.nodes:
+        out = n["outputs"][0]
+        if n["op"] == "slice" and n["inputs"][0] in pieces:
+            axis, parts = pieces[n["inputs"][0]]
+            shape = b.shape(n["inputs"][0])
+            a = n["attrs"]
+            cut = [(ax % len(shape), start, end, step)
+                   for ax, start, end, step in zip(a["axes"], a["starts"], a["ends"], a["steps"])
+                   if (start, end, step) != (0, shape[ax], 1)]
+            if len(cut) != 1 or cut[0][0] != axis or cut[0][3] != 1 or not 0 <= cut[0][1] < cut[0][2] <= shape[axis]:
+                continue
+            _, start, end, _ = cut[0]
+            kept, at = [], 0
+            for source, lo, hi in parts:
+                first, last = max(start, at), min(end, at + hi - lo)
+                if first < last:
+                    kept.append((source, lo + first - at, lo + last - at))
+                at += hi - lo
+            pieces[out] = (axis, kept)
+        elif n["op"] == "concat":
+            axis = n["attrs"]["axis"] % len(b.shape(out))
+            parts = [p for v in n["inputs"] for p in of(v, axis)]
+            pieces[out] = (axis, parts)
+            sources = [source for source, _, _ in parts]
+            if sources != n["inputs"] and all((lo, hi) == (0, b.shape(v)[axis]) for v, lo, hi in parts):
+                n["inputs"] = sources
+                changed = True
+    return changed
 
 
 def _through_unit_reshapes(b, producer, v):
@@ -586,6 +634,7 @@ def eliminate_dead_code(b):
 def run_passes(b):
     while (simplify_shape_ops(b) or sink_transposes(b) or drop_implicit_broadcasts(b) or shrink_broadcast_constants(b)
            or fuse_reductions(b) or eliminate_common_subexpressions(b) or fuse_layer_norm(b) or fuse_gelu(b)
-           or unbatch_matmul_weights(b) or hoist_step_projections(b) or share_identical_constants(b)):
+           or unbatch_matmul_weights(b) or hoist_step_projections(b) or flatten_slice_concats(b)
+           or share_identical_constants(b)):
         eliminate_dead_code(b)
     eliminate_dead_code(b)
