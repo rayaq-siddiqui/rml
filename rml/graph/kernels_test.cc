@@ -269,9 +269,17 @@ TEST(Im2ColTest, PositionRangesAreSlicesOfTheWhole) {
 }
 
 TEST(Pool2dTest, MaxAndAverageMatchReference) {
-  for (const auto& [k, stride] :
-       {std::pair<std::int64_t, std::int64_t>{2, 2}, {3, 1}, {3, 2}, {1, 1}}) {
-    const std::int64_t planes = 37, h = 9, w = 11;
+  // Widths whose rows are shorter than a vector, and full vectors with a tail.
+  for (const auto& [k, stride, w] : {std::tuple<std::int64_t, std::int64_t, std::int64_t>{2, 2, 11},
+                                     {2, 2, 14},
+                                     {2, 2, 75},
+                                     {3, 1, 11},
+                                     {3, 1, 75},
+                                     {3, 2, 11},
+                                     {3, 2, 75},
+                                     {2, 3, 75},
+                                     {1, 1, 11}}) {
+    const std::int64_t planes = 37, h = 9;
     std::vector<float> x = Uniform(planes * h * w, -5, 5, 41);
     x[5] = NAN;  // In plane 0's first windows: max must return NaN there.
     const std::int64_t oh = (h - k) / stride + 1, ow = (w - k) / stride + 1;

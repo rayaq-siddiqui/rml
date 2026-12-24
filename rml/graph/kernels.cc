@@ -6,6 +6,10 @@
 #include <cstdint>
 #include <limits>
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 #include "rml/core/thread_pool.h"
 
 // Vectorization. Each loop below is compiled for AVX-512, AVX2 and the
@@ -417,22 +421,85 @@ float At(const float* p, Operand layout, std::int64_t r, std::int64_t j, std::in
   return 0;
 }
 
-// One output row of a k x k window reduction over a plane.
-RML_CLONES void PoolRow(const float* x, std::int64_t w, std::int64_t k, std::int64_t stride,
-                        std::int64_t oy, std::int64_t ow, bool max, float* y) {
-  const float scale = 1.0f / static_cast<float>(k * k);
+// y[ox] = max(y[ox], in[ox stride]) with NaN propagating, or y[ox] += in[ox stride].
+template <bool kMax>
+RML_INLINE void PoolTap(const float* __restrict in, std::int64_t stride, float* __restrict y,
+                        std::int64_t ow) {
   for (std::int64_t ox = 0; ox < ow; ++ox) {
-    const float* window = x + oy * stride * w + ox * stride;
-    float acc = max ? window[0] : 0.0f;
-    for (std::int64_t i = 0; i < k; ++i) {
-      for (std::int64_t j = 0; j < k; ++j) {
-        const float v = window[i * w + j];
-        acc = max ? (v > acc || v != v ? v : acc) : acc + v;
-      }
-    }
-    y[ox] = max ? acc : acc * scale;
+    const float v = in[ox * stride];
+    const float acc = y[ox];
+    y[ox] = kMax ? ((v > acc) | (v != v) ? v : acc) : acc + v;
   }
 }
+
+template <bool kMax>
+RML_INLINE void PoolRowImpl(const float* x, std::int64_t w, std::int64_t k, std::int64_t stride,
+                            std::int64_t ow, float* y) {
+  for (std::int64_t ox = 0; ox < ow; ++ox) y[ox] = kMax ? x[ox * stride] : 0.0f;
+  for (std::int64_t t = kMax ? 1 : 0; t < k * k; ++t) {
+    const float* in = x + (t / k) * w + t % k;
+    // Constant strides let the compiler turn the strided read into shuffles.
+    if (stride == 2) {
+      PoolTap<kMax>(in, 2, y, ow);
+    } else if (stride == 1) {
+      PoolTap<kMax>(in, 1, y, ow);
+    } else {
+      PoolTap<kMax>(in, stride, y, ow);
+    }
+  }
+  if (!kMax) {
+    const float scale = 1.0f / static_cast<float>(k * k);
+    for (std::int64_t ox = 0; ox < ow; ++ox) y[ox] *= scale;
+  }
+}
+
+// One output row of a k x k window reduction over a plane; x is the window's
+// top-left row. The window taps are the outer loop, so the inner one runs
+// along the row and vectorizes; reducing one window at a time instead branches
+// on the data, and random inputs mispredict.
+RML_CLONES void PoolRow(const float* x, std::int64_t w, std::int64_t k, std::int64_t stride,
+                        std::int64_t ow, bool max, float* y) {
+  if (max) {
+    PoolRowImpl<true>(x, w, k, stride, ow, y);
+  } else {
+    PoolRowImpl<false>(x, w, k, stride, ow, y);
+  }
+}
+
+#if defined(__x86_64__)
+// Max pooling with stride 1 or 2, masked so that rows shorter than a vector
+// (14 or 7 outputs deep in a CNN) do not fall to a scalar tail. For stride 2,
+// each tap takes the even elements of two adjacent vectors.
+__attribute__((target("avx512f"))) void MaxPoolRowAvx512(const float* x, std::int64_t w,
+                                                         std::int64_t k, std::int64_t stride,
+                                                         std::int64_t ow, float* y) {
+  const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+  for (std::int64_t ox = 0; ox < ow; ox += 16) {
+    const std::int64_t n = std::min<std::int64_t>(16, ow - ox);
+    const std::uint32_t out_mask = (1u << n) - 1u;
+    // Inputs 0 .. stride (n - 1) are read; nothing past the last window.
+    const std::int64_t reads = stride * (n - 1) + 1;
+    const auto in_mask = static_cast<std::uint32_t>((std::uint64_t{1} << reads) - 1u);
+    const auto lo = static_cast<__mmask16>(in_mask & 0xffffu);
+    const auto hi = static_cast<__mmask16>(in_mask >> 16);
+    __m512 acc = _mm512_set1_ps(-INFINITY);
+    for (std::int64_t i = 0; i < k; ++i) {
+      for (std::int64_t j = 0; j < k; ++j) {
+        const float* in = x + i * w + ox * stride + j;
+        __m512 v = _mm512_maskz_loadu_ps(lo, in);
+        if (stride == 2) {
+          v = _mm512_permutex2var_ps(v, even, _mm512_maskz_loadu_ps(hi, in + 16));
+        }
+        // max_ps returns its second operand when either is NaN, which keeps a
+        // NaN in acc; put back a NaN in v.
+        const __mmask16 nan = _mm512_cmp_ps_mask(v, v, _CMP_UNORD_Q);
+        acc = _mm512_mask_mov_ps(_mm512_max_ps(v, acc), nan, v);
+      }
+    }
+    _mm512_mask_storeu_ps(y + ox, static_cast<__mmask16>(out_mask), acc);
+  }
+}
+#endif
 
 }  // namespace
 
@@ -530,9 +597,18 @@ void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_
                 std::int64_t stride, bool max, float* y, ThreadPool& pool) {
   const std::int64_t oh = (h - k) / stride + 1;
   const std::int64_t ow = (w - k) / stride + 1;
+#if defined(__x86_64__)
+  static const bool avx512 = __builtin_cpu_supports("avx512f");
+  if (avx512 && max && stride <= 2) {
+    RowChunked(planes * oh, ow * k * k, pool, [&](std::int64_t r) {
+      MaxPoolRowAvx512(x + (r / oh * h + (r % oh) * stride) * w, w, k, stride, ow, y + r * ow);
+    });
+    return;
+  }
+#endif
   RowChunked(planes * oh, ow * k * k, pool, [&](std::int64_t r) {
     const std::int64_t p = r / oh;
-    PoolRow(x + p * h * w, w, k, stride, r % oh, ow, max, y + r * ow);
+    PoolRow(x + (p * h + (r % oh) * stride) * w, w, k, stride, ow, max, y + r * ow);
   });
 }
 
