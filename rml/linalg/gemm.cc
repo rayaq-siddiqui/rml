@@ -288,14 +288,47 @@ void PackB(const MatrixView& b, std::int64_t p0, std::int64_t kc, std::int64_t j
   }
 }
 
-// Writes a rows x cols corner of `acc` (row stride kNr) into C: alpha * acc,
-// plus beta * C on the first k slice, plus C on later ones.
-template <std::int64_t kNr>
-void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c, std::int64_t ldc,
-               float alpha, float beta, bool first_slice) {
+#if defined(__x86_64__)
+// StoreTile for the AVX-512 kernel's 32-column tiles, masked at the edge.
+__attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::int64_t rows,
+                                                        std::int64_t cols, float* c,
+                                                        std::int64_t ldc, float alpha, float beta,
+                                                        bool first_slice) {
+  static_assert(Avx512Kernel::kNr == 32);
+  const std::uint32_t mask = cols >= 32 ? ~0u : (1u << cols) - 1u;
+  const auto lo = static_cast<__mmask16>(mask & 0xffffu);
+  const auto hi = static_cast<__mmask16>(mask >> 16);
+  const __m512 va = _mm512_set1_ps(alpha);
+  const __m512 vb = _mm512_set1_ps(first_slice ? beta : 1.0f);
+  const bool overwrite = first_slice && beta == 0.0f;
   for (std::int64_t i = 0; i < rows; ++i) {
     float* c_row = c + i * ldc;
-    const float* acc_row = acc + i * kNr;
+    __m512 y0 = _mm512_mul_ps(va, _mm512_load_ps(acc + i * 32));
+    __m512 y1 = _mm512_mul_ps(va, _mm512_load_ps(acc + i * 32 + 16));
+    if (!overwrite) {
+      y0 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(lo, c_row), y0);
+      y1 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(hi, c_row + 16), y1);
+    }
+    _mm512_mask_storeu_ps(c_row, lo, y0);
+    _mm512_mask_storeu_ps(c_row + 16, hi, y1);
+  }
+}
+#endif
+
+// Writes a rows x cols corner of `acc` (row stride kNr) into C: alpha * acc,
+// plus beta * C on the first k slice, plus C on later ones.
+template <class Kernel>
+void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c, std::int64_t ldc,
+               float alpha, float beta, bool first_slice) {
+#if defined(__x86_64__)
+  if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
+    StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice);
+    return;
+  }
+#endif
+  for (std::int64_t i = 0; i < rows; ++i) {
+    float* c_row = c + i * ldc;
+    const float* acc_row = acc + i * Kernel::kNr;
     if (!first_slice) {
       for (std::int64_t j = 0; j < cols; ++j) c_row[j] += alpha * acc_row[j];
     } else if (beta == 0.0f) {
@@ -403,8 +436,8 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
           const float* b_panel = packed_b + (j0 + jr) * kc;
           for (std::int64_t ir = 0; ir < mc; ir += kMr) {
             Kernel::Run(kc, packed_a + ir * kc, b_panel, acc);
-            StoreTile<kNr>(acc, std::min(kMr, mc - ir), std::min(kNr, nc - jr),
-                           c + (i0 + ir) * ldc + j0 + jr, ldc, alpha, beta, p0 == 0);
+            StoreTile<Kernel>(acc, std::min(kMr, mc - ir), std::min(kNr, nc - jr),
+                              c + (i0 + ir) * ldc + j0 + jr, ldc, alpha, beta, p0 == 0);
           }
         }
       }
