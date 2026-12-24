@@ -22,11 +22,14 @@
 #include "rml/core/tensor.h"
 #include "rml/core/thread_pool.h"
 #include "rml/graph/batch_split.h"
+#include "rml/graph/cell_fusion.h"
 #include "rml/graph/fusion.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/matmul_fusion.h"
 #include "rml/graph/ops.h"
 #include "rml/graph/shape_inference.h"
+#include "rml/graph/simplify.h"
+#include "rml/linalg/gemm.h"
 
 namespace rml::graph {
 namespace {
@@ -92,6 +95,29 @@ Cost EstimateCost(const Graph& graph, std::int64_t parts) {
   return cost;
 }
 
+// Whether running parts of the batch side by side beats sharing out each node.
+// Parts read a product's whole weight on every core, which with few rows takes
+// longer than the arithmetic (a 1 MB LSTM weight times 2 rows); sharing the
+// node reads each core its share, at the price of one synchronization.
+bool SplittingPays(const Graph& graph, std::int64_t parts, int threads) {
+  constexpr double kMacsPerNs = 80, kWeightsPerNs = 11, kSyncNs = 6000;  // Per core.
+  double split = 0, shared = 0;
+  for (const Node& node : graph.nodes) {
+    if (node.op != "matmul") continue;
+    const Shape& a = graph.values[static_cast<std::size_t>(node.inputs[0])].shape;
+    const Shape& b = graph.values[static_cast<std::size_t>(node.inputs[1])].shape;
+    const std::int64_t out =
+        graph.values[static_cast<std::size_t>(node.outputs[0])].shape.NumElements();
+    if (a.rank() == 0) continue;
+    const double macs = static_cast<double>(out * a[a.rank() - 1]) / threads / kMacsPerNs;
+    const double weight = static_cast<double>(b.NumElements()) / kWeightsPerNs;
+    const bool few_rows = b.rank() == 2 && a.NumElements() < kFewRows * parts * a[a.rank() - 1];
+    split += few_rows ? std::max(macs, weight) : macs;
+    shared += macs + kSyncNs;
+  }
+  return split <= shared;
+}
+
 // How many parts to split a batch into: one per thread, then halved again
 // while a part's activations overflow its core's L2, but none for a graph too
 // small to pay for waking the threads.
@@ -105,7 +131,7 @@ std::int64_t PartsFor(const Graph& graph, int threads) {
   };
   std::int64_t parts = next_divisor(threads);
   const Cost cost = EstimateCost(graph, parts);
-  if (cost.macs / parts < kMinPartMacs) return 1;
+  if (cost.macs / parts < kMinPartMacs || !SplittingPays(graph, parts, threads)) return 1;
   while (parts < batch && cost.mean_output / parts > kMaxMeanOutput) {
     parts = next_divisor(2 * parts);
   }
@@ -138,7 +164,12 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
 
 Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options) {
   RML_ASSIGN_OR_RETURN(std::vector<ValueInfo> types, InferTypes(graph));
-  if (options.fuse) HoistViews(&graph);
+  std::vector<Node> original;  // For graph(): the passes below rewrite the nodes.
+  if (options.fuse) {
+    original = graph.nodes;
+    SelectFromConcats(&graph, types);
+    HoistViews(&graph);
+  }
   Executor e;
   // Graph outputs and constants are never released.
   std::vector<bool> pinned(graph.values.size(), false);
@@ -162,6 +193,30 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
   for (const FusedGroup& g : groups) group_at[g.nodes.front()] = &g;
 
   PackedWeights packed_weights;
+  std::map<const FusedGroup*, const Cell*> cell_of;
+  std::vector<Cell> cells;
+  std::vector<bool> absorbed(graph.nodes.size(), false);  // Into a cell.
+  if (options.fuse) cells = FindCells(graph, types, pinned, groups);
+  std::erase_if(cells, [&](const Cell& cell) {
+    return !linalg::SupportsColumns(*PackWeight(
+        *constants.at(graph.nodes[cell.product].attrs.at("weight").get<int>()), &packed_weights));
+  });
+  for (const Cell& cell : cells) {
+    cell_of[cell.group] = &cell;
+    absorbed[cell.product] = true;
+    for (const std::size_t slice : cell.slices) absorbed[slice] = true;
+  }
+  const auto matmul_add = [&](const Node& node) {
+    MatMulAdd op;
+    op.weight = constants.at(node.attrs.at("weight").get<int>());
+    op.row = node.attrs.at("row").get<bool>();
+    op.full = node.attrs.at("full").get<bool>();
+    if (node.attrs.contains("second")) {
+      op.second = constants.at(node.attrs.at("second").get<int>());
+    }
+    op.out_shape = types[static_cast<std::size_t>(node.outputs[0])].shape;
+    return op;
+  };
   std::vector<bool> grouped(graph.nodes.size(), false);
   for (const FusedGroup& g : groups) {
     for (int node : g.nodes) grouped[static_cast<std::size_t>(node)] = true;
@@ -172,6 +227,7 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
   }
 
   for (std::size_t n = 0; n < graph.nodes.size(); ++n) {
+    if (absorbed[n]) continue;
     const auto step_index = static_cast<int>(e.steps_.size());
     if (const int bias = options.fuse && !grouped[n]
                              ? FoldableConvBias(graph, constants, n, readers, pinned, grouped)
@@ -199,30 +255,36 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
     }
     if (const auto it = group_at.find(static_cast<int>(n)); it != group_at.end()) {
       const FusedGroup& g = *it->second;
+      n = static_cast<std::size_t>(g.nodes.back());
+      if (const auto found = cell_of.find(&g); found != cell_of.end()) {
+        const Cell& cell = *found->second;
+        const Node& product = graph.nodes[cell.product];
+        for (int id : cell.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
+        const int nodes = product.attrs.at("nodes").get<int>() +
+                          static_cast<int>(cell.slices.size() + g.nodes.size());
+        e.steps_.push_back(Step{{"cell(" + product.op + "," + g.Label(graph) + ")", nodes},
+                                MakeCellKernel(cell, matmul_add(product), &packed_weights),
+                                cell.inputs,
+                                g.outputs,
+                                {}});
+        continue;
+      }
       for (int id : g.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
       e.steps_.push_back(Step{{g.Label(graph), static_cast<int>(g.nodes.size())},
                               MakeFusedKernel(g),
                               g.inputs,
                               g.outputs,
                               {}});
-      n = static_cast<std::size_t>(g.nodes.back());
       continue;
     }
     const Node& node = graph.nodes[n];
     if (node.op == kMatMulAdd) {
       for (int id : node.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;
-      e.steps_.push_back(
-          Step{{node.op, node.attrs.at("nodes").get<int>()},
-               MatMulAddKernel(
-                   {constants.at(node.attrs.at("weight").get<int>()),
-                    node.attrs.at("row").get<bool>(), node.attrs.at("full").get<bool>(),
-                    node.attrs.contains("second") ? constants.at(node.attrs.at("second").get<int>())
-                                                  : nullptr,
-                    types[static_cast<std::size_t>(node.outputs[0])].shape},
-                   &packed_weights),
-               node.inputs,
-               node.outputs,
-               {}});
+      e.steps_.push_back(Step{{node.op, node.attrs.at("nodes").get<int>()},
+                              MatMulAddKernel(matmul_add(node), &packed_weights),
+                              node.inputs,
+                              node.outputs,
+                              {}});
       continue;
     }
     std::vector<ValueInfo> in;
@@ -242,6 +304,7 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
       e.steps_[static_cast<std::size_t>(last_reader[id])].release.push_back(static_cast<int>(id));
     }
   }
+  if (options.fuse) graph.nodes = std::move(original);
   e.graph_ = std::move(graph);
   return e;
 }

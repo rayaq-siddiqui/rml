@@ -1091,9 +1091,6 @@ Expected<CompiledOp> CompileAny(const Node& node, std::span<const ValueInfo> inp
 
 }  // namespace
 
-namespace {
-
-// `w` [k, n] packed for Gemm, shared by every product that uses it.
 std::shared_ptr<const linalg::PackedB> PackWeight(const Tensor& w, PackedWeights* packed) {
   if (packed != nullptr) {
     if (const auto it = packed->find(&w); it != packed->end()) return it->second;
@@ -1104,8 +1101,6 @@ std::shared_ptr<const linalg::PackedB> PackWeight(const Tensor& w, PackedWeights
   if (packed != nullptr) (*packed)[&w] = b;
   return b;
 }
-
-}  // namespace
 
 bool PacksWeight(const Shape& a, const Tensor& w) {
   return w.rank() == 2 && w.dtype() == DType::kF32 && a.rank() >= 2 &&

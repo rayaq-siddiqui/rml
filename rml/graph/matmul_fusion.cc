@@ -42,7 +42,7 @@ void FoldMatMulAdds(Graph* graph, const std::vector<ValueInfo>& types, const Con
     const std::int64_t width = product[product.rank() - 1];
     int row = -1, full = -1;
     int value = node.outputs[0];  // The product with the adds so far.
-    std::size_t last = n;         // The last add folded.
+    std::size_t last = n;         // The last node folded.
     int result = value;
     for (std::size_t m = n + 1; m < graph->nodes.size(); ++m) {
       const Node& next = graph->nodes[m];
@@ -55,6 +55,10 @@ void FoldMatMulAdds(Graph* graph, const std::vector<ValueInfo>& types, const Con
       }
       if (next.op == "reshape" && next.inputs[0] == value) {
         value = next.outputs[0];
+        if (last > n) {  // A view of the sum: store the sum in its shape.
+          result = value;
+          last = m;
+        }
         continue;
       }
       if (next.op != "add" || (next.inputs[0] != value && next.inputs[1] != value)) break;
@@ -96,12 +100,10 @@ void FoldMatMulAdds(Graph* graph, const std::vector<ValueInfo>& types, const Con
 
 // A recurrent layer's exporters project the whole input sequence at once, U =
 // X W + b, and each step adds its slice of U to the product with the state.
-// When U outgrows a core's L2 cache and is only read in disjoint slices, most of them by such
-// steps, computes each step's share within the step instead, from the same slice of X, and never
-// stores U. (A U that fits is cheaper to make in one product.) Any other slice gets a projection
-// of its own. Appends to `types`, `pinned` and the graph's values and constants.
-constexpr std::int64_t kSinkElements = std::int64_t{1} << 19;
-
+// When U is only read in disjoint slices, most of them by such steps, computes
+// each step's share within the step instead, from the same slice of X: U, often
+// larger than L2, is never stored. Any other slice gets a projection of its own.
+// Appends to `types`, `pinned` and the graph's values and constants.
 void SinkProjections(Graph* graph, const Constants& constants, std::vector<ValueInfo>* types,
                      std::vector<bool>* pinned) {
   std::vector<std::vector<std::size_t>> readers(graph->values.size());
@@ -171,7 +173,7 @@ void SinkProjections(Graph* graph, const Constants& constants, std::vector<Value
     const int x = projection.inputs[0], u = projection.outputs[0];
     const int bias = projection.attrs.at("row").get<bool>() ? projection.inputs[1] : -1;
     if ((*pinned)[static_cast<std::size_t>(u)] || shape(x).rank() != shape(u).rank() ||
-        (bias >= 0 && !constants.contains(bias)) || shape(u).NumElements() <= kSinkElements) {
+        (bias >= 0 && !constants.contains(bias))) {
       continue;
     }
     bool sinks = true;

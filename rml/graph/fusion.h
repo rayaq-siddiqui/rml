@@ -22,10 +22,12 @@
 // result, are read in place.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "rml/core/shape.h"
+#include "rml/core/tensor.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
 #include "rml/graph/ops.h"
@@ -75,9 +77,52 @@ struct FusedGroup {
 // slices of its input sequence becomes one run.
 void HoistViews(Graph* graph);
 
-// Groups of two or more consecutive fusible nodes of one shape. `types` holds
+// Groups of two or more consecutive fusible nodes of one shape, or of one that
+// directly follows a kMatMulAdd node it reads. `types` holds
 // every value's dtype and shape.
 std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<ValueInfo>& types);
+
+// A group's program, ready to run on any window of the group's rows and columns.
+class FusedProgram {
+ public:
+  explicit FusedProgram(const FusedGroup& group);
+
+  // Where a window's operands start and how far apart their rows are. A row
+  // operand's rows are 0 apart; a column operand has one value per row.
+  struct Window {
+    std::vector<const float*> inputs;
+    std::vector<std::int64_t> input_strides;
+    std::vector<float*> outputs;  // Per target.
+    std::vector<std::int64_t> output_strides;
+  };
+  // Buffers for one thread, kept from call to call.
+  struct Scratch {
+    std::vector<float> tiles;
+    std::vector<const float*> made;
+  };
+
+  // How each of the group's inputs is read.
+  const std::vector<kernels::Operand>& layouts() const { return layouts_; }
+  const std::vector<FusedTarget>& targets() const { return targets_; }
+  std::int64_t steps() const { return static_cast<std::int64_t>(program_.size()); }
+
+  // The width the program streams columns in.
+  static constexpr std::int64_t kTile = 512;
+  // Evaluates row `r`, columns [j0, j0 + len) of the window, len <= kTile.
+  void RunTile(const Window& window, std::int64_t r, std::int64_t j0, std::int64_t len,
+               Scratch* scratch) const;
+
+ private:
+  std::vector<FusedStep> program_;
+  std::vector<FusedTarget> targets_;
+  std::vector<kernels::Operand> layouts_;
+  std::vector<std::int64_t> slots_;  // Per step: its tile buffer, or -1.
+  std::int64_t num_slots_ = 0;
+};
+
+// The distance between the rows of length `n` of a tensor whose leading axes
+// step uniformly; nullopt for any other view.
+std::optional<std::int64_t> RowStride(const Tensor& t, std::int64_t n);
 
 // The kernel that evaluates a group: inputs follow group.inputs, outputs
 // follow group.outputs.

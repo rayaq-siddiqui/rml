@@ -154,6 +154,29 @@ TEST_P(ThreadPoolTest, OneThreadIsAvailableInsideALoop) {
 
 INSTANTIATE_TEST_SUITE_P(Threads, ThreadPoolTest, testing::Values(1, 2, 4, 8));
 
+TEST_P(ThreadPoolTest, PinnedLoopsKeepTheirThreads) {
+  ThreadPool pool(GetParam());
+  const std::int64_t n = pool.num_threads();
+  std::vector<std::thread::id> first(static_cast<std::size_t>(n));
+  pool.ParallelForPinned(
+      n, [&](std::int64_t i) { first[static_cast<std::size_t>(i)] = std::this_thread::get_id(); });
+  EXPECT_EQ(std::set<std::thread::id>(first.begin(), first.end()).size(), first.size());
+  EXPECT_EQ(first[0], std::this_thread::get_id());
+  for (int round = 0; round < 50; ++round) {
+    for (const std::int64_t used : {std::int64_t{0}, n / 2, n}) {
+      std::vector<int> same(static_cast<std::size_t>(n), -1);
+      pool.ParallelForPinned(used, [&](std::int64_t i) {
+        const auto at = static_cast<std::size_t>(i);
+        same[at] = first[at] == std::this_thread::get_id() ? 1 : 0;
+      });
+      for (std::int64_t i = 0; i < n; ++i) {
+        EXPECT_EQ(same[static_cast<std::size_t>(i)], i < used ? 1 : -1);
+      }
+    }
+    pool.ParallelFor(0, 100, 1, [](std::int64_t, std::int64_t) {});
+  }
+}
+
 TEST(ThreadPoolDefaultTest, DefaultPoolWorks) {
   EXPECT_GE(ThreadPool::Default().num_threads(), 1);
   std::atomic<std::int64_t> sum{0};

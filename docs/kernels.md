@@ -278,22 +278,30 @@ Measured on the U-Net graphs at batch 64 and 4 threads, per run:
 | tf_unet_b64 | reshape | 7.5 | 1.6 |
 | tf_unet_b64 | concat | 9.0 | 4.2 |
 
-## Recurrence: folding the bias add into the GEMM (negative result)
+## Recurrence: one loop per step
 
-An RNN or LSTM step at batch 64 is one 64 × 256 × N GEMM (N = 256 or 1024) followed by
-the bias and input-projection adds and the fused gate epilogue. The first attempt
-folded the adds into the GEMM: prefill C with the bias plus the input projection, then
-run it with beta = 1. The second also ran the activation as an epilogue. The third
-split each step into column slices and handled all of them in one dispatch.
+A step of an unrolled LSTM is a product of the state by a wide weight, two adds, and the
+gate arithmetic. As separate nodes each costs a pass over memory and, with threads, a
+parallel loop. `matmul_fusion` and `cell_fusion` merge them:
 
-None of the three beat the unfused path at 4 threads, on either `torch_rnn_b64` or
-`torch_lstm_b64`. In `BM_RnnSteps` a step took 103 µs fused against 86 µs unfused on
-1 thread, and 54–62 µs fused against 58–62 µs unfused on 4 threads.
+- `GemmPackedB` takes addends (a row and a full matrix) and several products. A tile of C
+  accumulates `h V + x W`, adds the bias, and stores once.
+- The projection `U = X W + b` of the whole sequence, which exporters hoist out of the
+  loop, sinks back into the steps. `U` is 16 MB at batch 64 and was read once per step.
+- A cell runs the product and the gates in one loop over ranges of hidden units. A task
+  computes its units of all four gates into a buffer in its own cache, then their part of
+  the next state. Only the state crosses cores. `ParallelForPinned` gives a task the same
+  thread at every step, so its share of the weight stays in that core's L2.
+- With few rows per thread, splitting the batch makes every core read the whole weight
+  from L2, which takes longer than the arithmetic. `SplittingPays` compares the two.
 
-The per-step GEMM already runs at 245–290 GFLOP/s on 4 threads, which is about this
-machine's peak, and the elementwise epilogue is already one fused step. So the code was
-not kept. The LSTM's remaining gap to PyTorch (8.8 ms against 13–16 ms) is the GEMM
-itself.
+An earlier attempt (2026-10-24) at the first and third of these showed nothing at batch 64
+and 4 threads. The product then ran unpacked and dominated the step.
+
+| LSTM, best run, ms | b1 1T | b8 1T | b64 1T | b1 4T | b8 4T | b64 4T |
+|---|---|---|---|---|---|---|
+| before | 1.03 | 2.78 | 20.3 | 0.60 | 1.54 | 5.7 |
+| after | 1.03 | 2.61 | 19.4 | 0.45 | 1.00 | 5.2 |
 
 ## Planned (Phase 5)
 

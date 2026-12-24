@@ -70,7 +70,25 @@ class ThreadPool {
            const std::int64_t hi = lo + c.chunk_size < c.end ? lo + c.chunk_size : c.end;
            (*c.fn)(lo, hi);
          },
-         &ctx, (n + chunk_size - 1) / chunk_size});
+         &ctx, (n + chunk_size - 1) / chunk_size, false});
+  }
+
+  // Calls fn(i) for i in [0, n), n <= available_threads(), with each i on the
+  // same thread in every call. A chain of loops over the same split of a model,
+  // such as the steps of a recurrence, then finds its share of the weights and
+  // the state in that core's caches; ParallelFor would shuffle them.
+  template <class Fn>
+  void ParallelForPinned(std::int64_t n, Fn&& fn) {
+    CheckPinned(n);
+    if (n <= 1) {
+      if (n == 1) fn(std::int64_t{0});
+      return;
+    }
+    struct Context {
+      std::remove_reference_t<Fn>* fn;
+    } ctx{&fn};
+    Run({[](const void* p, std::int64_t i) { (*static_cast<const Context*>(p)->fn)(i); }, &ctx, n,
+         true});
   }
 
  private:
@@ -78,12 +96,14 @@ class ThreadPool {
     void (*run)(const void* ctx, std::int64_t chunk);
     const void* ctx;
     std::int64_t num_chunks;
+    bool pinned;  // Chunk i on thread i, the caller being 0.
   };
 
   std::int64_t NumChunks(std::int64_t n, std::int64_t grain) const;
   void Run(const Job& job);
-  void WorkOn(const Job& job);
-  void WorkerLoop();
+  void CheckPinned(std::int64_t n) const;
+  void WorkOn(const Job& job, int thread);
+  void WorkerLoop(int thread);
 
   std::vector<std::thread> workers_;
   std::mutex call_mutex_;  // Serializes concurrent Run calls.

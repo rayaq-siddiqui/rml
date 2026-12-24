@@ -281,8 +281,8 @@ template <class Kernel>
 std::int64_t PanelRows(std::int64_t mc, std::int64_t ir) {
   constexpr std::int64_t kMr = Kernel::kMr;
   const std::int64_t left = mc - ir;
-  if (left > kMr && left < kMr + kMr / 2) return (left + 1) / 2;
-  return std::min(kMr, left);
+  const std::int64_t tiles = std::max<std::int64_t>(1, (left + kMr - 1) / kMr);
+  return (left + tiles - 1) / tiles;
 }
 
 // Rows [i0, i0 + mc) and depth [p0, p0 + kc) of A as panels of Kernel::kMr
@@ -856,16 +856,24 @@ void SmallM(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ldc
 // four (V = 8) for R <= 2.
 constexpr std::int64_t kInPlacePrefetch = 16;  // Steps of k.
 
-struct InPlaceTile {
+// One depth slice of one A B, at a tile's columns and its block's first row.
+struct InPlaceSlice {
   std::int64_t kc;
   const float* a;
   std::int64_t lda;
   const float* b;
   std::int64_t b_step, b_panel;
+};
+
+// Accumulates the slices, then stores once.
+struct InPlaceTile {
+  const InPlaceSlice* slices;
+  int num_slices;
+  std::int64_t row;  // Of A, within the block.
   std::int64_t cols;
   float* c;
   std::int64_t ldc;
-  float alpha, beta;    // Of this k slice: beta is 1 after the first.
+  float alpha, beta;    // beta is 1 after the first store.
   GemmAddends addends;  // Empty after the first.
 };
 
@@ -884,32 +892,36 @@ __attribute__((target("avx512f"))) void RunInPlaceTile(const InPlaceTile& t) {
 #pragma GCC unroll 8
     for (int v = 0; v < V; ++v) acc[i][v] = _mm512_setzero_ps();
   }
-  // Rows in threes off a few base pointers, so every broadcast is a plain
-  // memory operand.
-  const float* a[(R + 2) / 3];
-  for (int g = 0; g < (R + 2) / 3; ++g) a[g] = t.a + 3 * g * t.lda;
-  const std::int64_t lda = t.lda;
-  const float* b = t.b;
-  for (std::int64_t p = 0; p < t.kc; ++p) {
-    __m512 bv[V];
+  for (int n = 0; n < t.num_slices; ++n) {
+    const InPlaceSlice& slice = t.slices[n];
+    // Rows in threes off a few base pointers, so every broadcast is a plain
+    // memory operand.
+    const float* a[(R + 2) / 3];
+    for (int g = 0; g < (R + 2) / 3; ++g) a[g] = slice.a + (t.row + 3 * g) * slice.lda;
+    const std::int64_t lda = slice.lda;
+    const float* b = slice.b;
+    for (std::int64_t p = 0; p < slice.kc; ++p) {
+      __m512 bv[V];
 #pragma GCC unroll 8
-    for (int v = 0; v < V; ++v) {
-      const float* from = b + v / 2 * t.b_panel + v % 2 * 16;
-      bv[v] = kFull ? _mm512_loadu_ps(from) : _mm512_maskz_loadu_ps(mask[v], from);
-    }
+      for (int v = 0; v < V; ++v) {
+        const float* from = b + v / 2 * slice.b_panel + v % 2 * 16;
+        bv[v] = kFull ? _mm512_loadu_ps(from) : _mm512_maskz_loadu_ps(mask[v], from);
+      }
 #pragma GCC unroll 12
-    for (int i = 0; i < R; ++i) {
-      const __m512 x = _mm512_set1_ps(a[i / 3][i % 3 * lda + p]);
+      for (int i = 0; i < R; ++i) {
+        const __m512 x = _mm512_set1_ps(a[i / 3][i % 3 * lda + p]);
 #pragma GCC unroll 8
-      for (int v = 0; v < V; ++v) acc[i][v] = _mm512_fmadd_ps(x, bv[v], acc[i][v]);
-    }
-    // The weights stream from L2, faster than the hardware prefetchers fetch.
+        for (int v = 0; v < V; ++v) acc[i][v] = _mm512_fmadd_ps(x, bv[v], acc[i][v]);
+      }
+      // The weights stream from L2, faster than the hardware prefetchers fetch.
 #pragma GCC unroll 8
-    for (int v = 0; v < V; ++v) {
-      const float* ahead = b + kInPlacePrefetch * t.b_step + v / 2 * t.b_panel + v % 2 * 16;
-      _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+      for (int v = 0; v < V; ++v) {
+        const float* ahead =
+            b + kInPlacePrefetch * slice.b_step + v / 2 * slice.b_panel + v % 2 * 16;
+        _mm_prefetch(reinterpret_cast<const char*>(ahead), _MM_HINT_T0);
+      }
+      b += slice.b_step;
     }
-    b += t.b_step;
   }
   const __m512 va = _mm512_set1_ps(t.alpha);
   const __m512 vb = _mm512_set1_ps(t.beta);
@@ -940,9 +952,11 @@ struct InPlaceTerm {
   const float* packed_b;  // B packed by PackAllB, or null to read B in place.
 };
 
-// C = alpha (sum of A B over terms) + beta C + addends, with each A in place.
-void AInPlace(std::span<const InPlaceTerm> terms, float* c, std::int64_t ldc, float alpha,
-              float beta, ThreadPool& pool, const GemmAddends& addends = {}) {
+// Columns [first_col, first_col + n) of C = alpha (sum of A B over terms) + beta
+// C + addends, with each A in place. c and the addends start at first_col.
+void AInPlace(std::span<const InPlaceTerm> terms, std::int64_t first_col, std::int64_t n, float* c,
+              std::int64_t ldc, float alpha, float beta, ThreadPool& pool,
+              const GemmAddends& addends = {}) {
   using TileFn = void (*)(const InPlaceTile&);
   constexpr int kMr = Avx512Kernel::kMr;
   constexpr std::int64_t kNr = Avx512Kernel::kNr;
@@ -961,14 +975,14 @@ void AInPlace(std::span<const InPlaceTerm> terms, float* c, std::int64_t ldc, fl
       shapes.template operator()<kFull>(std::make_integer_sequence<int, kMr>{})...
     };
   }(std::integer_sequence<bool, false, true>{});
-  const std::int64_t m = terms[0].a.rows, n = terms[0].b.cols;
+  const std::int64_t m = terms[0].a.rows, all_cols = terms[0].b.cols;
   std::int64_t total_k = 0;
   bool all_packed = true;
   for (const InPlaceTerm& term : terms) {
     total_k += term.a.cols;
     all_packed = all_packed && term.packed_b != nullptr;
   }
-  const std::int64_t padded_n = (n + kNc - 1) / kNc * kNc;
+  const std::int64_t padded_n = (all_cols + kNc - 1) / kNc * kNc;
   const std::int64_t unit_n = m <= 2 ? 4 * kNr : (m <= 6 ? 2 * kNr : kNr);
   const std::int64_t row_blocks = (m + kMc - 1) / kMc;
   const std::int64_t col_units = (n + unit_n - 1) / unit_n;
@@ -985,38 +999,51 @@ void AInPlace(std::span<const InPlaceTerm> terms, float* c, std::int64_t ldc, fl
       // Packed panels are padded to full width.
       const bool full = all_packed || cols == std::int64_t{16} << width;
       const auto& tiles = kTiles[full ? 1 : 0][static_cast<std::size_t>(width)];
-      bool first = true;
+      // Slices of up to kKc and a bit together: B's panels and the rows of A
+      // that a tile reads must stay in L1 from one tile to the next.
+      constexpr std::int64_t kMaxDepth = kKc + kKc / 4;
+      constexpr int kMaxSlices = 4;
+      std::array<InPlaceSlice, kMaxSlices> slices;
+      InPlaceTile tile{slices.data(), 0, 0, cols, nullptr, ldc, alpha, beta, {}};
+      std::int64_t depth = 0;
+      bool stored = false;
+      const auto flush = [&] {
+        for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
+          rows = PanelRows<Avx512Kernel>(mc, ir);
+          tile.row = ir;
+          tile.c = c + (i0 + ir) * ldc + j0;
+          if (!stored) tile.addends = AddendsAt(addends, i0 + ir, j0);
+          tiles[static_cast<std::size_t>(rows - 1)](tile);
+        }
+        stored = true;
+        tile.addends = {};
+        tile.beta = 1.0f;
+        tile.num_slices = 0;
+        depth = 0;
+      };
       for (const auto& [a, b, packed_b] : terms) {
         for (std::int64_t p0 = 0; p0 < a.cols; p0 += kKc) {
-          InPlaceTile tile;
-          tile.kc = std::min(kKc, a.cols - p0);
-          tile.lda = a.row_stride;
+          const std::int64_t kc = std::min(kKc, a.cols - p0);
+          if (tile.num_slices == kMaxSlices || (tile.num_slices > 0 && depth + kc > kMaxDepth)) {
+            flush();
+          }
+          InPlaceSlice& slice = slices[static_cast<std::size_t>(tile.num_slices++)];
+          depth += kc;
+          slice.kc = kc;
+          slice.a = a.data + i0 * a.row_stride + p0;
+          slice.lda = a.row_stride;
           if (packed_b != nullptr) {
-            tile.b = packed_b + p0 * padded_n + j0 * tile.kc;
-            tile.b_step = kNr;
-            tile.b_panel = kNr * tile.kc;
+            slice.b = packed_b + p0 * padded_n + (first_col + j0) * kc;
+            slice.b_step = kNr;
+            slice.b_panel = kNr * kc;
           } else {
-            tile.b = b.data + p0 * b.row_stride + j0;
-            tile.b_step = b.row_stride;
-            tile.b_panel = kNr;
+            slice.b = b.data + p0 * b.row_stride + first_col + j0;
+            slice.b_step = b.row_stride;
+            slice.b_panel = kNr;
           }
-          tile.cols = cols;
-          tile.ldc = ldc;
-          tile.alpha = alpha;
-          tile.beta = first ? beta : 1.0f;
-          for (std::int64_t ir = 0, rows = 0; ir < mc; ir += rows) {
-            rows = PanelRows<Avx512Kernel>(mc, ir);
-            tile.a = a.data + (i0 + ir) * a.row_stride + p0;
-            tile.c = c + (i0 + ir) * ldc + j0;
-            if (first) {
-              tile.addends = AddendsAt(addends, i0 + ir, j0);
-            }
-            PrefetchTile(tile.c, ldc, rows, cols);
-            tiles[static_cast<std::size_t>(rows - 1)](tile);
-          }
-          first = false;
         }
       }
+      flush();
     }
   });
 }
@@ -1097,7 +1124,7 @@ void GemmWithKernel(GemmKernel kernel, MatrixView a, MatrixView b, float* c, std
   if (kernel == GemmKernel::kAvx512 && n <= kInPlaceCols && a.col_stride == 1 &&
       b.col_stride == 1 && b.row_stride <= kInPlaceStride) {
     const InPlaceTerm term{a, b, nullptr};
-    return AInPlace({&term, 1}, c, ldc, alpha, beta, pool);
+    return AInPlace({&term, 1}, 0, term.b.cols, c, ldc, alpha, beta, pool);
   }
 #endif
   switch (kernel) {
@@ -1161,7 +1188,7 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
     case internal::GemmKernel::kAvx512:
       if (a.col_stride == 1 && a.rows <= kSmallM) {
         const InPlaceTerm term{a, bv, b.data()};
-        return AInPlace({&term, 1}, c, ldc, alpha, beta, pool);
+        return AInPlace({&term, 1}, 0, term.b.cols, c, ldc, alpha, beta, pool);
       }
       return Blocked<Avx512Kernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
     case internal::GemmKernel::kAvx2:
@@ -1180,7 +1207,7 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc,
     CheckShapes(a, bv, ldc);
     if (a.col_stride == 1 && a.rows <= kSmallM) {
       const InPlaceTerm term{a, bv, b.data()};
-      return AInPlace({&term, 1}, c, ldc, 1.0f, 0.0f, pool, addends);
+      return AInPlace({&term, 1}, 0, term.b.cols, c, ldc, 1.0f, 0.0f, pool, addends);
     }
     return Blocked<Avx512Kernel>(a, bv, c, ldc, 1.0f, 0.0f, pool, b.data(), addends);
   }
@@ -1212,12 +1239,37 @@ void GemmPackedB(std::span<const GemmTerm> terms, float* c, std::int64_t ldc,
                term.a.col_stride == 1 && term.a.cols > 0 && term.b->view().cols > 0;
     tiled.push_back({term.a, term.b->view(), term.b->data()});
   }
-  if (in_place) return AInPlace(tiled, c, ldc, 1.0f, 0.0f, pool, addends);
+  if (in_place) return AInPlace(tiled, 0, tiled[0].b.cols, c, ldc, 1.0f, 0.0f, pool, addends);
 #endif
   GemmPackedB(terms[0].a, *terms[0].b, c, ldc, addends, pool);
   for (const GemmTerm& term : terms.subspan(1)) {
     GemmPackedB(term.a, *term.b, c, ldc, 1.0f, 1.0f, pool);
   }
+}
+
+bool SupportsColumns(const PackedB& b) { return b.kernel() == internal::GemmKernel::kAvx512; }
+
+void GemmPackedBColumns(std::span<const GemmTerm> terms, std::int64_t first_col, std::int64_t cols,
+                        float* c, std::int64_t ldc, const GemmAddends& addends) {
+#if defined(__x86_64__)
+  static_assert(kColumnUnit == Avx512Kernel::kNr);
+  constexpr std::size_t kMaxTerms = 2;
+  RML_CHECK(!terms.empty() && terms.size() <= kMaxTerms, "gemm: 1 or 2 terms");
+  std::array<InPlaceTerm, kMaxTerms> in_place;
+  for (std::size_t t = 0; t < terms.size(); ++t) {
+    const MatrixView b = terms[t].b->view();
+    RML_CHECK(SupportsColumns(*terms[t].b) && terms[t].a.col_stride == 1 &&
+                  terms[t].a.cols == b.rows && terms[t].a.rows == terms[0].a.rows &&
+                  first_col % kColumnUnit == 0 && first_col + cols <= b.cols,
+              "gemm: columns out of range");
+    in_place[t] = {terms[t].a, b, terms[t].b->data()};
+  }
+  static ThreadPool serial(1);
+  AInPlace({in_place.data(), terms.size()}, first_col, cols, c, ldc, 1.0f, 0.0f, serial, addends);
+#else
+  (void)terms, (void)first_col, (void)cols, (void)c, (void)ldc, (void)addends;
+  RML_CHECK(false, "gemm: no column kernel on this machine");
+#endif
 }
 
 PackedA::PackedA(MatrixView a) : PackedA(a, internal::BestGemmKernel()) {}

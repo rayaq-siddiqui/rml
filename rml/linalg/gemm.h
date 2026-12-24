@@ -99,6 +99,15 @@ struct GemmTerm {
 void GemmPackedB(std::span<const GemmTerm> terms, float* c, std::int64_t ldc,
                  const GemmAddends& addends, ThreadPool& pool);
 
+// Columns [first_col, first_col + cols) of that sum, on the calling thread; `c`
+// and the addends point at the first of them. For kernels that interleave a
+// product with other work on its columns. first_col must be a multiple of
+// kColumnUnit, and every b must pass SupportsColumns (packed for AVX-512).
+inline constexpr std::int64_t kColumnUnit = 32;
+bool SupportsColumns(const PackedB& b);
+void GemmPackedBColumns(std::span<const GemmTerm> terms, std::int64_t first_col, std::int64_t cols,
+                        float* c, std::int64_t ldc, const GemmAddends& addends);
+
 // A left-hand matrix A packed once, for a caller that packs B itself: a
 // convolution writes its patches straight into the panels the micro-kernel
 // reads, instead of into a matrix that Gemm would pack again. A's columns are

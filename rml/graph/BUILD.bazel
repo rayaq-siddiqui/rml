@@ -118,12 +118,32 @@ rml_cc_library(
     deps = [
         ":graph",
         ":kernels",
+        ":matmul_fusion",
         ":ops",
         "//rml/core:dtype",
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
         "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
+    name = "cell_fusion",
+    srcs = ["cell_fusion.cc"],
+    hdrs = ["cell_fusion.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":fusion",
+        ":graph",
+        ":kernels",
+        ":matmul_fusion",
+        ":ops",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+        "//rml/linalg:gemm",
     ],
 )
 
@@ -141,16 +161,52 @@ rml_cc_library(
     ],
 )
 
+rml_cc_library(
+    name = "graph_builder_testlib",
+    testonly = True,
+    hdrs = ["graph_builder_testlib.h"],
+    deps = [
+        ":executor",
+        ":graph",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "@googletest//:gtest",
+    ],
+)
+
 rml_cc_test(
     name = "matmul_fusion_test",
     deps = [
         ":executor",
         ":graph",
+        ":graph_builder_testlib",
         ":matmul_fusion",
-        "//rml/core:dtype",
         "//rml/core:shape",
-        "//rml/core:status",
         "//rml/core:tensor",
+        "//rml/linalg:gemm",
+    ],
+)
+
+rml_cc_test(
+    name = "simplify_test",
+    deps = [
+        ":graph",
+        ":graph_builder_testlib",
+        ":simplify",
+        "//rml/core:shape",
+    ],
+)
+
+rml_cc_library(
+    name = "simplify",
+    srcs = ["simplify.cc"],
+    hdrs = ["simplify.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":graph",
+        "//rml/core:shape",
     ],
 )
 
@@ -188,17 +244,20 @@ rml_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":batch_split",
+        ":cell_fusion",
         ":fusion",
         ":graph",
         ":matmul_fusion",
         ":ops",
         ":shape_inference",
+        ":simplify",
         "//rml/core:buffer_pool",
         "//rml/core:dtype",
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
         "//rml/core:thread_pool",
+        "//rml/linalg:gemm",
     ],
 )
 

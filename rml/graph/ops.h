@@ -44,6 +44,9 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
                                std::span<const Tensor* const> constants = {},
                                PackedWeights* packed = nullptr);
 
+// `w` [k, n] packed for Gemm, from the cache if it is there.
+std::shared_ptr<const linalg::PackedB> PackWeight(const Tensor& w, PackedWeights* packed);
+
 // Whether matmul packs the constant weight `w` for a left operand of shape `a`.
 bool PacksWeight(const Shape& a, const Tensor& w);
 

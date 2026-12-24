@@ -49,7 +49,7 @@ int DefaultThreadCount() {
 ThreadPool::ThreadPool(int num_threads) {
   RML_CHECK(num_threads >= 1, "a thread pool needs at least one thread");
   workers_.reserve(static_cast<std::size_t>(num_threads - 1));
-  for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this] { WorkerLoop(); });
+  for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this, i] { WorkerLoop(i); });
 }
 
 ThreadPool::~ThreadPool() {
@@ -88,7 +88,7 @@ void ThreadPool::Run(const Job& job) {
     }
     start_cv_.notify_all();
   }
-  WorkOn(job);
+  WorkOn(job, 0);
   // Wait for every worker to leave the job, not just for the chunks to finish:
   // `job` lives on this thread's stack.
   for (int spin = 0; pending_workers_.load(std::memory_order_acquire) != 0; ++spin) {
@@ -97,8 +97,17 @@ void ThreadPool::Run(const Job& job) {
   job_.store(nullptr, std::memory_order_relaxed);
 }
 
-void ThreadPool::WorkOn(const Job& job) {
+void ThreadPool::CheckPinned(std::int64_t n) const {
+  RML_CHECK(n <= available_threads(), "a pinned loop needs a thread per index");
+}
+
+void ThreadPool::WorkOn(const Job& job, int thread) {
   in_parallel_region = true;
+  if (job.pinned) {
+    if (thread < job.num_chunks) job.run(job.ctx, thread);
+    in_parallel_region = false;
+    return;
+  }
   for (std::int64_t chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed);
        chunk < job.num_chunks; chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed)) {
     job.run(job.ctx, chunk);
@@ -106,7 +115,7 @@ void ThreadPool::WorkOn(const Job& job) {
   in_parallel_region = false;
 }
 
-void ThreadPool::WorkerLoop() {
+void ThreadPool::WorkerLoop(int thread) {
   static const std::chrono::microseconds spin_before_sleep = SpinBeforeSleep();
   std::uint64_t seen = 0;
   while (true) {
@@ -127,7 +136,7 @@ void ThreadPool::WorkerLoop() {
     }
     if (stop_.load()) return;
     seen = generation;
-    WorkOn(*job_.load(std::memory_order_relaxed));
+    WorkOn(*job_.load(std::memory_order_relaxed), thread);
     pending_workers_.fetch_sub(1, std::memory_order_release);
   }
 }

@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -18,13 +19,11 @@
 #include "rml/core/thread_pool.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
+#include "rml/graph/matmul_fusion.h"
 #include "rml/graph/ops.h"
 
 namespace rml::graph {
 namespace {
-
-// Tile width: a program of a few dozen steps keeps every tile buffer in L1.
-constexpr std::int64_t kTile = 512;
 
 struct FusibleOp {
   bool unary = true;
@@ -134,27 +133,6 @@ bool Fusible(const Graph& graph, const std::vector<ValueInfo>& types, std::size_
     if (!FastOperandLayout(canonical, out_shape)) return false;
   }
   return true;
-}
-
-// Elements between consecutive length-n rows of `t`, when its last axis is
-// contiguous and its other axes collapse into one evenly strided row axis.
-std::optional<std::int64_t> RowStride(const Tensor& t, std::int64_t n) {
-  if (t.IsContiguous()) return n;
-  const int rank = t.rank();
-  if (rank == 0 || (t.dim(rank - 1) != 1 && t.strides()[rank - 1] != 1)) return std::nullopt;
-  std::optional<std::int64_t> row;
-  std::int64_t expected = 0;
-  for (int i = rank - 2; i >= 0; --i) {
-    if (t.dim(i) == 1) continue;
-    if (!row) {
-      row = t.strides()[i];
-      if (*row < n) return std::nullopt;
-    } else if (t.strides()[i] != expected) {
-      return std::nullopt;
-    }
-    expected = t.strides()[i] * t.dim(i);
-  }
-  return row.value_or(n);
 }
 
 // The tile buffer each step without an output writes to, and how many there
@@ -305,7 +283,11 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
     }
     // Trailing reshapes would only copy what the step before them wrote.
     while (members.size() > 1 && IsReshape(graph.nodes[members.back()])) members.pop_back();
-    if (members.size() < 2) {
+    // One activation is a group if it can join the product before it in a cell.
+    const bool after_product = i > 0 && graph.nodes[i - 1].op == kMatMulAdd && !IsReshape(first) &&
+                               std::find(first.inputs.begin(), first.inputs.end(),
+                                         graph.nodes[i - 1].outputs[0]) != first.inputs.end();
+    if (members.size() < 2 && !after_product) {
       ++i;
       continue;
     }
@@ -368,125 +350,131 @@ std::vector<FusedGroup> FindFusionGroups(const Graph& graph, const std::vector<V
   return groups;
 }
 
-Kernel MakeFusedKernel(const FusedGroup& group) {
-  const Shape shape = group.shape;
-  const std::int64_t numel = shape.NumElements();
-  bool broadcast = false;  // Whether tiles must stay within the real rows.
-  for (const FusedStep& step : group.program) {
-    for (const FusedOperand* o : {&step.a, &step.b}) {
-      if (o->kind == FusedOperand::Kind::kInput &&
-          (o->layout == kernels::Operand::kRow || o->layout == kernels::Operand::kColumn)) {
-        broadcast = true;
-      }
+std::optional<std::int64_t> RowStride(const Tensor& t, std::int64_t n) {
+  if (t.IsContiguous()) return n;
+  const int rank = t.rank();
+  if (rank == 0 || (t.dim(rank - 1) != 1 && t.strides()[rank - 1] != 1)) return std::nullopt;
+  std::optional<std::int64_t> row;
+  std::int64_t expected = 0;
+  for (int i = rank - 2; i >= 0; --i) {
+    if (t.dim(i) == 1) continue;
+    if (!row) {
+      row = t.strides()[i];
+      if (*row < n) return std::nullopt;
+    } else if (t.strides()[i] != expected) {
+      return std::nullopt;
     }
+    expected = t.strides()[i] * t.dim(i);
   }
-  const std::int64_t last = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];
-  std::vector<kernels::Operand> layouts(group.inputs.size(), kernels::Operand::kFull);
-  for (const FusedStep& step : group.program) {
+  return row.value_or(n);
+}
+
+FusedProgram::FusedProgram(const FusedGroup& group)
+    : program_(group.program),
+      targets_(group.targets),
+      layouts_(group.inputs.size(), kernels::Operand::kFull) {
+  for (const FusedStep& step : program_) {
     for (const FusedOperand* o : {&step.a, &step.b}) {
+      if (step.unary && o == &step.b) continue;
       if (o->kind == FusedOperand::Kind::kInput) {
-        layouts[static_cast<std::size_t>(o->index)] = o->layout;
+        layouts_[static_cast<std::size_t>(o->index)] = o->layout;
       }
     }
   }
-  const std::vector<FusedStep> program = group.program;
-  const std::vector<Shape> output_shapes = group.output_shapes;
-  const auto [slots, num_slots] = AssignBuffers(program);
-  const std::vector<FusedTarget> targets = group.targets;
+  std::tie(slots_, num_slots_) = AssignBuffers(program_);
+}
+
+void FusedProgram::RunTile(const Window& window, std::int64_t r, std::int64_t j0, std::int64_t len,
+                           Scratch* scratch) const {
+  scratch->tiles.resize(
+      std::max(scratch->tiles.size(), static_cast<std::size_t>(num_slots_ * kTile)));
+  scratch->made.resize(std::max(scratch->made.size(), program_.size()));
+  const auto operand = [&](const FusedOperand& o, bool& vector) -> const float* {
+    if (o.kind == FusedOperand::Kind::kStep) {
+      vector = true;
+      return scratch->made[static_cast<std::size_t>(o.index)];
+    }
+    const auto i = static_cast<std::size_t>(o.index);
+    const float* row = window.inputs[i] + r * window.input_strides[i];
+    vector = o.layout == kernels::Operand::kFull || o.layout == kernels::Operand::kRow;
+    return vector ? row + j0 : row;
+  };
+  for (std::size_t s = 0; s < program_.size(); ++s) {
+    const FusedStep& step = program_[s];
+    const auto target = static_cast<std::size_t>(step.output);
+    float* dst = step.output >= 0 ? window.outputs[target] + r * window.output_strides[target] + j0
+                                  : scratch->tiles.data() + slots_[s] * kTile;
+    scratch->made[s] = dst;
+    bool a_vector = true;
+    const float* a = operand(step.a, a_vector);
+    if (!step.unary) {
+      bool b_vector = true;
+      const float* b = operand(step.b, b_vector);
+      kernels::BinaryTile(step.binary_op, a, a_vector, b, b_vector, dst, len);
+    } else if (!step.copy) {
+      kernels::UnaryTile(step.unary_op, a, dst, len);
+    } else if (a_vector) {
+      std::memmove(dst, a, sizeof(float) * static_cast<std::size_t>(len));
+    } else {
+      std::fill(dst, dst + len, *a);
+    }
+  }
+}
+
+Kernel MakeFusedKernel(const FusedGroup& group) {
+  const Shape& shape = group.shape;
+  const std::int64_t numel = shape.NumElements();
+  const std::int64_t last = shape.rank() == 0 ? 1 : shape[shape.rank() - 1];
+  const FusedProgram program(group);
+  bool by_rows = false;  // Whether tiles must stay within the real rows.
+  for (const kernels::Operand layout : program.layouts()) {
+    by_rows = by_rows || layout == kernels::Operand::kRow || layout == kernels::Operand::kColumn;
+  }
   // Rows that are not adjacent in an output set the tiling too.
-  for (const FusedTarget& target : targets) broadcast = broadcast || target.row_stride != 0;
-  return [program, targets, output_shapes, layouts, numel, last, broadcast, slots = slots,
-          num_slots = num_slots](std::span<const Tensor> in, std::span<Tensor> out) -> Status {
+  for (const FusedTarget& target : group.targets) by_rows = by_rows || target.row_stride != 0;
+  return [program, output_shapes = group.output_shapes, numel, last, by_rows](
+             std::span<const Tensor> in, std::span<Tensor> out) -> Status {
     // Full-size inputs that are row-strided views are read in place; their
     // rows then set the tiling, as row and column operands do.
     std::vector<Tensor> inputs;
-    std::vector<std::optional<std::int64_t>> strides;
-    bool flat = !broadcast;
+    std::vector<std::int64_t> strides;
+    bool flat = !by_rows;
     for (std::size_t i = 0; i < in.size(); ++i) {
       std::optional<std::int64_t> stride;
-      if (layouts[i] == kernels::Operand::kFull) stride = RowStride(in[i], last);
+      if (program.layouts()[i] == kernels::Operand::kFull) stride = RowStride(in[i], last);
       inputs.push_back(stride ? in[i] : in[i].Contiguous());
       if (stride && *stride != last) flat = false;
-      strides.push_back(stride);
+      strides.push_back(stride.value_or(last));
     }
     const std::int64_t n = flat ? numel : last;
     const std::int64_t rows = n == 0 ? 0 : numel / n;
-    std::vector<const float*> data;
-    std::vector<std::int64_t> row_stride;
-    for (std::size_t i = 0; i < inputs.size(); ++i) {
-      data.push_back(inputs[i].data<float>());
-      row_stride.push_back(strides[i] && !flat ? *strides[i] : n);
-    }
-    std::vector<float*> outputs;
     for (std::size_t o = 0; o < output_shapes.size(); ++o) {
       out[o] = Tensor::Empty(output_shapes[o]);
     }
-    std::vector<std::int64_t> output_stride;
-    for (const FusedTarget& target : targets) {
-      outputs.push_back(out[static_cast<std::size_t>(target.output)].data<float>() + target.offset);
-      output_stride.push_back(target.row_stride != 0 ? target.row_stride : n);
+    FusedProgram::Window window;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+      window.inputs.push_back(inputs[i].data<float>());
+      const kernels::Operand layout = program.layouts()[i];
+      window.input_strides.push_back(layout == kernels::Operand::kFull
+                                         ? strides[i]
+                                         : (layout == kernels::Operand::kColumn ? 1 : 0));
     }
+    for (const FusedTarget& target : program.targets()) {
+      window.outputs.push_back(out[static_cast<std::size_t>(target.output)].data<float>() +
+                               target.offset);
+      window.output_strides.push_back(target.row_stride != 0 ? target.row_stride : n);
+    }
+    constexpr std::int64_t kTile = FusedProgram::kTile;
     const std::int64_t tiles_per_row = (n + kTile - 1) / kTile;
-    const std::int64_t steps = static_cast<std::int64_t>(program.size());
     // About 64K element-steps per task, enough to pay for waking the pool.
     const std::int64_t grain = std::max<std::int64_t>(
-        1, (std::int64_t{1} << 16) / (kTile * std::max<std::int64_t>(steps, 1)));
+        1, (std::int64_t{1} << 16) / (kTile * std::max<std::int64_t>(program.steps(), 1)));
     ThreadPool::Default().ParallelFor(
         0, rows * tiles_per_row, grain, [&](std::int64_t begin, std::int64_t end) {
-          std::vector<float> buffers(static_cast<std::size_t>(num_slots * kTile));
-          std::vector<const float*> made(static_cast<std::size_t>(steps));
+          FusedProgram::Scratch scratch;
           for (std::int64_t t = begin; t < end; ++t) {
-            const std::int64_t r = t / tiles_per_row;
             const std::int64_t j0 = (t % tiles_per_row) * kTile;
-            const std::int64_t len = std::min(kTile, n - j0);
-            const auto operand = [&](const FusedOperand& o, bool& vector) -> const float* {
-              if (o.kind == FusedOperand::Kind::kStep) {
-                vector = true;
-                return made[static_cast<std::size_t>(o.index)];
-              }
-              const auto i = static_cast<std::size_t>(o.index);
-              const float* base = data[i];
-              switch (o.layout) {
-                case kernels::Operand::kFull:
-                  vector = true;
-                  return base + r * row_stride[i] + j0;
-                case kernels::Operand::kRow:
-                  vector = true;
-                  return base + j0;
-                case kernels::Operand::kColumn:
-                  vector = false;
-                  return base + r;
-                case kernels::Operand::kScalar:
-                  vector = false;
-                  return base;
-              }
-              return base;
-            };
-            for (std::int64_t s = 0; s < steps; ++s) {
-              const FusedStep& step = program[static_cast<std::size_t>(s)];
-              const auto target = static_cast<std::size_t>(step.output);
-              float* dst = step.output >= 0
-                               ? outputs[target] + r * output_stride[target] + j0
-                               : buffers.data() + slots[static_cast<std::size_t>(s)] * kTile;
-              made[static_cast<std::size_t>(s)] = dst;
-              bool a_vector = true;
-              const float* a = operand(step.a, a_vector);
-              if (step.unary) {
-                if (step.copy) {
-                  if (a_vector) {
-                    std::memmove(dst, a, sizeof(float) * static_cast<std::size_t>(len));
-                  } else {
-                    std::fill(dst, dst + len, *a);
-                  }
-                } else {
-                  kernels::UnaryTile(step.unary_op, a, dst, len);
-                }
-              } else {
-                bool b_vector = true;
-                const float* b = operand(step.b, b_vector);
-                kernels::BinaryTile(step.binary_op, a, a_vector, b, b_vector, dst, len);
-              }
-            }
+            program.RunTile(window, t / tiles_per_row, j0, std::min(kTile, n - j0), &scratch);
           }
         });
     return OkStatus();

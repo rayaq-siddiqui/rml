@@ -208,6 +208,43 @@ TEST(GemmPackedBTest, SumsProductsAndAddends) {
   }
 }
 
+TEST(GemmPackedBTest, ColumnsMatchTheWholeProduct) {
+  std::mt19937 rng(89);
+  ThreadPool pool(1);
+  const std::int64_t n = 300;
+  for (const std::int64_t k2 : {40, 300}) {  // Stored with the first product, and after it.
+    for (const std::int64_t m : {1, 4, 8, 13, 101}) {
+      const std::vector<float> a = RandomMatrix(m * 256, rng), x = RandomMatrix(m * k2, rng);
+      const std::vector<float> b = RandomMatrix(256 * n, rng), w = RandomMatrix(k2 * n, rng);
+      const std::vector<float> row = RandomMatrix(n, rng), full = RandomMatrix(m * n, rng);
+      const PackedB packed_b(RowMajor(b.data(), 256, n, n)), packed_w(RowMajor(w.data(), k2, n, n));
+      if (!SupportsColumns(packed_b)) GTEST_SKIP() << "no column kernel";
+      const GemmTerm terms[] = {{RowMajor(a.data(), m, 256, 256), &packed_b},
+                                {RowMajor(x.data(), m, k2, k2), &packed_w}};
+      std::vector<float> want(static_cast<std::size_t>(m * n));
+      GemmPackedB(terms, want.data(), n, {row.data(), full.data(), n}, pool);
+      for (const auto& [first, cols] :
+           {std::pair<std::int64_t, std::int64_t>{0, 300}, {32, 96}, {64, 5}, {288, 12}}) {
+        const std::int64_t ldc = cols + 1;
+        std::vector<float> got(static_cast<std::size_t>(m * ldc), -7.0f);
+        GemmPackedBColumns(terms, first, cols, got.data(), ldc,
+                           {row.data() + first, full.data() + first, n});
+        for (std::int64_t i = 0; i < m; ++i) {
+          for (std::int64_t j = 0; j < ldc; ++j) {
+            const float g = got[static_cast<std::size_t>(i * ldc + j)];
+            if (j == cols) {
+              ASSERT_EQ(g, -7.0f) << "written past the columns";
+            } else {
+              ASSERT_NEAR(g, want[static_cast<std::size_t>(i * n + first + j)], 1e-4f)
+                  << "m " << m << " first " << first << " at " << i << ", " << j;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(GemmPanelTest, MatchesReferenceForEveryKernel) {
   std::mt19937 rng(77);
   for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {

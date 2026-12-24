@@ -208,25 +208,42 @@ RML_AVX512 inline __m512 Reciprocal512(__m512 d) {
   return _mm512_fmadd_ps(r, _mm512_fnmadd_ps(d, r, _mm512_set1_ps(1.0f)), r);
 }
 
-// x = n ln2 + r; returns e^r - 1 and sets `n`. The polynomial is ExpApprox's.
-RML_AVX512 inline __m512 ReducedExpm1(__m512 x, __m512* n) {
-  *n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504088896341f)),
-                            _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-  __m512 r = _mm512_fnmadd_ps(*n, _mm512_set1_ps(0.693359375f), x);
-  r = _mm512_fnmadd_ps(*n, _mm512_set1_ps(-2.12194440e-4f), r);
-  __m512 p = _mm512_set1_ps(1.9875691500e-4f);
-  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.3981999507e-3f));
-  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.3334519073e-3f));
-  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.1665795894e-2f));
-  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.6666665459e-1f));
-  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.0000001201e-1f));
-  return _mm512_fmadd_ps(_mm512_mul_ps(r, r), p, r);
+// x = n ln2 + r with n a multiple of 1/16 and |r| <= ln2 / 32, where a cubic
+// gives e^r to 1e-8. Returns 2^f e^r = m + m p for n's fraction f, as m and m p;
+// the caller scales by 2^floor(n). kLow adds to m p what m lost to rounding, for
+// e^x - 1 near 0.
+struct ExpParts {
+  __m512 n, m, mp;
+};
+template <bool kLow>
+RML_AVX512 inline ExpParts SplitExp(__m512 x) {
+  // Adding 1.5 * 2^19 rounds to a multiple of 1/16 and leaves n's fraction in
+  // the low 4 bits, the ones vpermps indexes with.
+  const __m512 shift = _mm512_set1_ps(786432.0f);
+  const __m512 powers = _mm512_setr_ps(
+      1.0f, 1.0442737824274138f, 1.0905077326652577f, 1.1387886347566916f, 1.1892071150027210f,
+      1.2418578120734840f, 1.2968395546510096f, 1.3542555469368927f, 1.4142135623730951f,
+      1.4768261459394993f, 1.5422108254079407f, 1.6104903319492543f, 1.6817928305074290f,
+      1.7562521603732995f, 1.8340080864093424f, 1.9152065613971474f);
+  const __m512 t = _mm512_fmadd_ps(x, _mm512_set1_ps(1.44269504088896341f), shift);
+  const __m512 n = _mm512_sub_ps(t, shift);
+  __m512 r = _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693359375f), x);
+  r = _mm512_fnmadd_ps(n, _mm512_set1_ps(-2.12194440e-4f), r);
+  const __m512 m = _mm512_permutexvar_ps(_mm512_castps_si512(t), powers);
+  __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(1.0f / 6), r, _mm512_set1_ps(0.5f));
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.0f));
+  p = _mm512_mul_ps(p, r);
+  if constexpr (!kLow) return {n, m, _mm512_mul_ps(p, m)};
+  const __m512 low = _mm512_setr_ps(
+      0.0f, 4.83347014e-08f, -1.30775402e-08f, 5.38622214e-08f, 3.79763539e-08f, 4.49683815e-08f,
+      -4.01899938e-08f, -1.01233490e-08f, 2.42032342e-08f, -4.50089870e-08f, 8.07090469e-09f,
+      9.83621720e-09f, -2.47553273e-08f, -9.23577034e-09f, -1.12392781e-08f, 9.84532845e-09f);
+  return {n, m, _mm512_fmadd_ps(p, m, _mm512_permutexvar_ps(_mm512_castps_si512(t), low))};
 }
 
 RML_AVX512 inline __m512 Exp512(__m512 x) {
-  __m512 n;
-  const __m512 q = ReducedExpm1(x, &n);
-  return _mm512_scalef_ps(_mm512_add_ps(q, _mm512_set1_ps(1.0f)), n);
+  const ExpParts e = SplitExp<false>(x);
+  return _mm512_scalef_ps(_mm512_add_ps(e.m, e.mp), e.n);
 }
 
 // The clamps take x second, so that a NaN passes through them.
@@ -245,11 +262,10 @@ RML_AVX512 inline __m512 Tanh512(__m512 x) {
   const __m512i bits = _mm512_castps_si512(x);
   const __m512 ax = _mm512_castsi512_ps(_mm512_andnot_epi32(sign_bit, bits));
   const __m512 y = _mm512_min_ps(_mm512_set1_ps(10.0f), ax);
-  __m512 n;
-  const __m512 q = ReducedExpm1(_mm512_add_ps(y, y), &n);
+  const ExpParts e = SplitExp<true>(_mm512_add_ps(y, y));
   const __m512 one = _mm512_set1_ps(1.0f);
-  const __m512 power = _mm512_scalef_ps(one, n);
-  const __m512 t = _mm512_fmadd_ps(power, q, _mm512_sub_ps(power, one));
+  const __m512 t = _mm512_add_ps(_mm512_fmsub_ps(e.m, _mm512_scalef_ps(one, e.n), one),
+                                 _mm512_scalef_ps(e.mp, e.n));
   const __m512 h = _mm512_mul_ps(t, Reciprocal512(_mm512_add_ps(t, _mm512_set1_ps(2.0f))));
   return _mm512_castsi512_ps(
       _mm512_or_epi32(_mm512_castps_si512(h), _mm512_and_epi32(sign_bit, bits)));
