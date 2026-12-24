@@ -94,7 +94,12 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
       std::vector<ValueInfo> in;
       for (int id : graph.nodes[n].inputs) in.push_back(graph.values[static_cast<std::size_t>(id)]);
       in.push_back({"", DType::kF32, Shape{in[1].shape[0]}});
-      const std::vector<const Tensor*> constant_inputs(conv.inputs.size(), nullptr);
+      // Constant filters are packed once at load time.
+      std::vector<const Tensor*> constant_inputs;
+      for (int id : conv.inputs) {
+        const auto it = constants.find(id);
+        constant_inputs.push_back(it == constants.end() ? nullptr : it->second);
+      }
       Expected<CompiledOp> op = CompileOp(conv, in, constant_inputs);
       if (!op) return op.status();
       for (int id : conv.inputs) last_reader[static_cast<std::size_t>(id)] = step_index;

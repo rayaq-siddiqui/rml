@@ -12,6 +12,7 @@
 // thread pool in chunks large enough to amortize a dispatch.
 
 #include <cstdint>
+#include <vector>
 
 #include "rml/core/thread_pool.h"
 
@@ -94,17 +95,30 @@ void Gather(const float* x, const std::int32_t* index, float* y, std::int64_t n)
 // Whether every index is in [0, size).
 bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::int64_t size);
 
-// One image's patches as columns, for convolution by matrix product:
-// cols[(c k + i) k + j][oy ow + ox] = x[c][oy stride + i - pad][ox stride + j - pad],
-// or 0 outside the image. x is [channels, h, w]; cols is
-// [channels k k, oh ow].
-void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
-            std::int64_t stride, std::int64_t pad, float* cols);
-// The same for the output positions [first, first + count) only (positions
-// are oy ow + ox): cols is [channels k k, count].
-void Im2ColPositions(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w,
-                     std::int64_t k, std::int64_t stride, std::int64_t pad, std::int64_t first,
-                     std::int64_t count, float* cols);
+// Where a run of convolution output positions reads one image: a panel of
+// `width` columns, column q for position first + q (positions are oy ow + ox,
+// `count` of them, count <= width), cut into pieces of at most 16 columns that
+// stay within one output row. `image` planes are `row` floats wide; padding, if
+// any, is already part of the image.
+struct PatchPanel {
+  struct Piece {
+    std::int64_t source;  // Of tap (0, 0), within a plane.
+    std::int64_t column;
+    std::int64_t count;
+  };
+  std::int64_t width = 0;
+  std::int64_t stride = 1;
+  std::vector<Piece> pieces;
+};
+void SetPatchPanel(std::int64_t first, std::int64_t count, std::int64_t ow, std::int64_t row,
+                   std::int64_t stride, std::int64_t width, PatchPanel* panel);
+
+// Rows [p0, p0 + kc) of the panel, `width` floats each: row (c k + i) k + j,
+// column q is image[c][oy stride + i][ox stride + j] for q's position (oy, ox).
+// `plane` floats separate the image's channels. Columns past the panel's count
+// are left alone.
+void PackPatches(const PatchPanel& panel, const float* image, std::int64_t plane, std::int64_t row,
+                 std::int64_t k, std::int64_t p0, std::int64_t kc, float* out);
 
 // Max (or average) over k x k windows with the given stride, no padding, of
 // `planes` independent h x w planes; y is planes x oh x ow.

@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 #if defined(__x86_64__)
 #include <immintrin.h>
@@ -518,62 +520,72 @@ RML_CLONES bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::i
   return lo >= 0 && hi < size;
 }
 
-void Im2Col(const float* x, std::int64_t channels, std::int64_t h, std::int64_t w, std::int64_t k,
-            std::int64_t stride, std::int64_t pad, float* cols) {
-  const std::int64_t oh = (h + 2 * pad - k) / stride + 1;
-  const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
-  Im2ColPositions(x, channels, h, w, k, stride, pad, 0, oh * ow, cols);
+void SetPatchPanel(std::int64_t first, std::int64_t count, std::int64_t ow, std::int64_t row,
+                   std::int64_t stride, std::int64_t width, PatchPanel* panel) {
+  panel->width = width;
+  panel->stride = stride;
+  panel->pieces.clear();
+  for (std::int64_t q = 0; q < count;) {
+    const std::int64_t oy = (first + q) / ow;
+    const std::int64_t ox = (first + q) % ow;
+    const std::int64_t n = std::min({count - q, ow - ox, std::int64_t{16}});
+    panel->pieces.push_back({(oy * row + ox) * stride, q, n});
+    q += n;
+  }
 }
 
-// Each cols row (one channel and kernel tap) is a run of output rows, each a
-// strided read of one input row with zeros where the tap falls in the padding.
-// Plain loops, not std::copy / std::fill: the segments are an output row long
-// (often 16 or 32 floats), where a libc call per segment costs more than the
-// copy.
-RML_CLONES void Im2ColPositions(const float* x, std::int64_t channels, std::int64_t h,
-                                std::int64_t w, std::int64_t k, std::int64_t stride,
-                                std::int64_t pad, std::int64_t first, std::int64_t count,
-                                float* cols) {
-  const std::int64_t ow = (w + 2 * pad - k) / stride + 1;
-  const auto floor_div = [](std::int64_t a, std::int64_t d) {
-    return a >= 0 ? a / d : -((-a + d - 1) / d);
-  };
-  // Nothing per row divides (a division costs as much as copying a short
-  // row): the tap (c, i, j) advances incrementally.
-  const std::int64_t oy_first = first / ow;
-  const std::int64_t ox_first = first % ow;
-  std::int64_t c = 0;
-  std::int64_t i = 0;
-  std::int64_t j = 0;
-  for (std::int64_t r = 0; r < channels * k * k; ++r) {
-    float* row = cols + r * count;
-    // ix = ox stride + j - pad is inside the input row for ox in [lo, hi).
-    const std::int64_t lo_row =
-        std::clamp<std::int64_t>(stride == 1 ? pad - j : -floor_div(j - pad, stride), 0, ow);
-    const std::int64_t hi_row = std::clamp<std::int64_t>(
-        stride == 1 ? w + pad - j : floor_div(w - 1 + pad - j, stride) + 1, lo_row, ow);
-    std::int64_t oy = oy_first;
-    std::int64_t ox0 = ox_first;
-    for (std::int64_t q = first; q < first + count; ++oy, ox0 = 0) {
-      const std::int64_t ox1 = std::min(ow, ox0 + (first + count - q));
-      float* out = row + (q - first);
-      const std::int64_t iy = oy * stride + i - pad;
-      if (iy < 0 || iy >= h) {
-        for (std::int64_t ox = ox0; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
-      } else {
-        const float* in = x + (c * h + iy) * w;
-        const std::int64_t shift = j - pad;
-        const std::int64_t lo = std::clamp(lo_row, ox0, ox1);
-        const std::int64_t hi = std::clamp(hi_row, lo, ox1);
-        for (std::int64_t ox = ox0; ox < lo; ++ox) out[ox - ox0] = 0.0f;
-        if (stride == 1) {
-          for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox + shift];
-        } else {
-          for (std::int64_t ox = lo; ox < hi; ++ox) out[ox - ox0] = in[ox * stride + shift];
-        }
-        for (std::int64_t ox = hi; ox < ox1; ++ox) out[ox - ox0] = 0.0f;
+namespace {
+
+RML_CLONES void PackPatchesPortable(const PatchPanel& panel, const float* image, std::int64_t plane,
+                                    std::int64_t row, std::int64_t k, std::int64_t p0,
+                                    std::int64_t kc, float* out) {
+  for (std::int64_t p = p0; p < p0 + kc; ++p) {
+    const float* in = image + p / (k * k) * plane + p / k % k * row + p % k;
+    float* to = out + (p - p0) * panel.width;
+    for (const PatchPanel::Piece& piece : panel.pieces) {
+      for (std::int64_t q = 0; q < piece.count; ++q) {
+        to[piece.column + q] = in[piece.source + q * panel.stride];
       }
-      q += ox1 - ox0;
+    }
+  }
+}
+
+#if defined(__x86_64__)
+// Strides 1 and 2 with one masked vector per piece, so narrow output rows cost
+// no scalar tail. A stride-2 piece takes the even floats of two vectors.
+__attribute__((target("avx512f"))) void PackPatchesAvx512(const PatchPanel& panel,
+                                                          const float* image, std::int64_t plane,
+                                                          std::int64_t row, std::int64_t k,
+                                                          std::int64_t p0, std::int64_t kc,
+                                                          float* out) {
+  struct Move {
+    std::int64_t source, column;
+    __mmask16 lo, hi, to;
+  };
+  constexpr std::size_t kMaxPieces = 64;
+  Move moves[kMaxPieces];
+  const std::size_t pieces = panel.pieces.size();
+  for (std::size_t m = 0; m < pieces; ++m) {
+    const PatchPanel::Piece& piece = panel.pieces[m];
+    const std::int64_t reads = panel.stride * (piece.count - 1) + 1;
+    const std::uint64_t in = (std::uint64_t{1} << reads) - 1;
+    moves[m] = {piece.source, piece.column, static_cast<__mmask16>(in & 0xffff),
+                static_cast<__mmask16>(in >> 16), static_cast<__mmask16>((1u << piece.count) - 1u)};
+  }
+  const __m512i even = _mm512_setr_epi32(0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30);
+  std::int64_t c = p0 / (k * k);
+  std::int64_t i = p0 / k % k;
+  std::int64_t j = p0 % k;
+  for (std::int64_t p = 0; p < kc; ++p) {
+    const float* in = image + c * plane + i * row + j;
+    float* to = out + p * panel.width;
+    for (std::size_t m = 0; m < pieces; ++m) {
+      const float* from = in + moves[m].source;
+      __m512 v = _mm512_maskz_loadu_ps(moves[m].lo, from);
+      if (panel.stride == 2) {
+        v = _mm512_permutex2var_ps(v, even, _mm512_maskz_loadu_ps(moves[m].hi, from + 16));
+      }
+      _mm512_mask_storeu_ps(to + moves[m].column, moves[m].to, v);
     }
     if (++j == k) {
       j = 0;
@@ -583,6 +595,22 @@ RML_CLONES void Im2ColPositions(const float* x, std::int64_t channels, std::int6
       }
     }
   }
+}
+#endif
+
+}  // namespace
+
+void PackPatches(const PatchPanel& panel, const float* image, std::int64_t plane, std::int64_t row,
+                 std::int64_t k, std::int64_t p0, std::int64_t kc, float* out) {
+#if defined(__x86_64__)
+  static const bool avx512 = __builtin_cpu_supports("avx512f");
+  // A panel has at most `width` pieces (one-column output rows).
+  if (avx512 && panel.stride <= 2 && panel.width <= 64) {
+    PackPatchesAvx512(panel, image, plane, row, k, p0, kc, out);
+    return;
+  }
+#endif
+  PackPatchesPortable(panel, image, plane, row, k, p0, kc, out);
 }
 
 void Pool2dRef(const float* x, std::int64_t planes, std::int64_t h, std::int64_t w, std::int64_t k,

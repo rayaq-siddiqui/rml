@@ -316,7 +316,7 @@ void PackB(const MatrixView& b, std::int64_t p0, std::int64_t kc, std::int64_t j
 __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::int64_t rows,
                                                         std::int64_t cols, float* c,
                                                         std::int64_t ldc, float alpha, float beta,
-                                                        bool first_slice) {
+                                                        bool first_slice, const float* bias) {
   static_assert(Avx512Kernel::kNr == 32);
   const std::uint32_t mask = cols >= 32 ? ~0u : (1u << cols) - 1u;
   const auto lo = static_cast<__mmask16>(mask & 0xffffu);
@@ -328,6 +328,11 @@ __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::i
     float* c_row = c + i * ldc;
     __m512 y0 = _mm512_mul_ps(va, _mm512_load_ps(acc + i * 32));
     __m512 y1 = _mm512_mul_ps(va, _mm512_load_ps(acc + i * 32 + 16));
+    if (bias != nullptr) {
+      const __m512 b = _mm512_set1_ps(bias[i]);
+      y0 = _mm512_add_ps(y0, b);
+      y1 = _mm512_add_ps(y1, b);
+    }
     if (!overwrite) {
       y0 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(lo, c_row), y0);
       y1 = _mm512_fmadd_ps(vb, _mm512_maskz_loadu_ps(hi, c_row + 16), y1);
@@ -339,13 +344,14 @@ __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::i
 #endif
 
 // Writes a rows x cols corner of `acc` (row stride kNr) into C: alpha * acc,
-// plus beta * C on the first k slice, plus C on later ones.
+// plus beta * C on the first k slice, plus C on later ones, plus bias[i] in row
+// i when given.
 template <class Kernel>
 void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c, std::int64_t ldc,
-               float alpha, float beta, bool first_slice) {
+               float alpha, float beta, bool first_slice, const float* bias = nullptr) {
 #if defined(__x86_64__)
   if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
-    StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice);
+    StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice, bias);
     return;
   }
 #endif
@@ -359,6 +365,49 @@ void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c,
     } else {
       for (std::int64_t j = 0; j < cols; ++j) c_row[j] = alpha * acc_row[j] + beta * c_row[j];
     }
+    if (bias != nullptr) {
+      for (std::int64_t j = 0; j < cols; ++j) c_row[j] += bias[i];
+    }
+  }
+}
+
+// A tile of C is usually out of cache, a miss per line at the store; fetch it
+// while the kernel computes.
+void PrefetchTile(const float* c, std::int64_t ldc, std::int64_t rows, std::int64_t cols) {
+  for (std::int64_t i = 0; i < rows; ++i) {
+    for (std::int64_t j = 0; j < cols; j += 16) __builtin_prefetch(c + i * ldc + j, 1);
+    __builtin_prefetch(c + i * ldc + cols - 1, 1);
+  }
+}
+
+// A packed for Kernel: for each k slice starting at p0, its panels of kMr rows
+// at offset p0 * padded_m, as Blocked packs them.
+template <class Kernel>
+std::vector<float> PackAllA(const MatrixView& a) {
+  const std::int64_t padded_m = (a.rows + Kernel::kMr - 1) / Kernel::kMr * Kernel::kMr;
+  std::vector<float> out(static_cast<std::size_t>(padded_m * a.cols));
+  for (std::int64_t p0 = 0; p0 < a.cols; p0 += PackedA::kDepth) {
+    PackA<Kernel>(a, 0, a.rows, p0, std::min(PackedA::kDepth, a.cols - p0),
+                  out.data() + p0 * padded_m);
+  }
+  return out;
+}
+
+template <class Kernel>
+void PanelProduct(const PackedA& a, std::int64_t p0, const float* panel, std::int64_t cols,
+                  float* c, std::int64_t ldc, const float* bias) {
+  constexpr std::int64_t kMr = Kernel::kMr;
+  const std::int64_t m = a.rows();
+  const std::int64_t kc = std::min(PackedA::kDepth, a.cols() - p0);
+  const float* packed = a.data() + p0 * ((m + kMr - 1) / kMr * kMr);
+  alignas(64) float acc[kMr * Kernel::kNr];
+  for (std::int64_t ir = 0; ir < m; ir += kMr) {
+    const std::int64_t rows = std::min(kMr, m - ir);
+    float* tile = c + ir * ldc;
+    PrefetchTile(tile, ldc, rows, cols);
+    Kernel::Run(kc, packed + ir * kc, panel, acc, rows, cols);
+    StoreTile<Kernel>(acc, rows, cols, tile, ldc, 1.0f, 0.0f, p0 == 0,
+                      p0 == 0 && bias != nullptr ? bias + ir : nullptr);
   }
 }
 
@@ -461,14 +510,7 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
             float* tile = c + (i0 + ir) * ldc + j0 + jr;
             const std::int64_t rows = std::min(kMr, mc - ir);
             const std::int64_t cols = std::min(kNr, nc - jr);
-            // C's tile is usually out of cache, a miss per line at the store;
-            // fetch it while the kernel computes.
-            for (std::int64_t i = 0; i < rows; ++i) {
-              for (std::int64_t j = 0; j < cols; j += 16) {
-                __builtin_prefetch(tile + i * ldc + j, 1);
-              }
-              __builtin_prefetch(tile + i * ldc + cols - 1, 1);
-            }
+            PrefetchTile(tile, ldc, rows, cols);
             Kernel::Run(kc, packed_a + ir * kc, b_panel, acc, rows, cols);
             StoreTile<Kernel>(acc, rows, cols, tile, ldc, alpha, beta, p0 == 0);
           }
@@ -829,6 +871,45 @@ void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, flo
 #endif
     default:
       return Blocked<PortableKernel>(a, bv, c, ldc, alpha, beta, pool, b.data());
+  }
+}
+
+PackedA::PackedA(MatrixView a) : PackedA(a, internal::BestGemmKernel()) {}
+
+PackedA::PackedA(MatrixView a, internal::GemmKernel kernel)
+    : rows_(a.rows), cols_(a.cols), kernel_(kernel) {
+  if (kernel_ == internal::GemmKernel::kAuto) kernel_ = internal::BestGemmKernel();
+  RML_CHECK(internal::GemmKernelSupported(kernel_),
+            "gemm: this CPU cannot run the requested kernel");
+  switch (kernel_) {
+#if defined(__x86_64__)
+    case internal::GemmKernel::kAvx512:
+      panel_cols_ = Avx512Kernel::kNr;
+      packed_ = PackAllA<Avx512Kernel>(a);
+      break;
+    case internal::GemmKernel::kAvx2:
+      panel_cols_ = Avx2Kernel::kNr;
+      packed_ = PackAllA<Avx2Kernel>(a);
+      break;
+#endif
+    default:
+      panel_cols_ = PortableKernel::kNr;
+      packed_ = PackAllA<PortableKernel>(a);
+  }
+}
+
+void GemmPanel(const PackedA& a, std::int64_t p0, const float* panel, std::int64_t cols, float* c,
+               std::int64_t ldc, const float* bias) {
+  RML_DCHECK(p0 % PackedA::kDepth == 0 && p0 < a.cols() && cols <= a.panel_cols());
+  switch (a.kernel()) {
+#if defined(__x86_64__)
+    case internal::GemmKernel::kAvx512:
+      return PanelProduct<Avx512Kernel>(a, p0, panel, cols, c, ldc, bias);
+    case internal::GemmKernel::kAvx2:
+      return PanelProduct<Avx2Kernel>(a, p0, panel, cols, c, ldc, bias);
+#endif
+    default:
+      return PanelProduct<PortableKernel>(a, p0, panel, cols, c, ldc, bias);
   }
 }
 

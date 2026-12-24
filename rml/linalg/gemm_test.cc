@@ -135,6 +135,36 @@ INSTANTIATE_TEST_SUITE_P(
             // Few tasks per thread: the column chunks are rebalanced.
             GemmCase{64, 1024, 256, false, true, 4}, GemmCase{200, 1001, 70, false, false, 3})));
 
+TEST(GemmPanelTest, MatchesReferenceForEveryKernel) {
+  std::mt19937 rng(77);
+  for (const GemmKernel kernel : {GemmKernel::kPortable, GemmKernel::kAvx2, GemmKernel::kAvx512}) {
+    if (!internal::GemmKernelSupported(kernel)) continue;
+    for (const auto& [m, k] : {std::pair<std::int64_t, std::int64_t>{1, 1}, {13, 256}, {64, 600}}) {
+      const std::vector<float> a = RandomMatrix(m * k, rng);
+      const std::vector<float> bias = RandomMatrix(m, rng);
+      const PackedA packed(RowMajor(a.data(), m, k, k), kernel);
+      const std::int64_t width = packed.panel_cols();
+      for (std::int64_t cols : {std::int64_t{1}, width / 2, width / 2 + 1, width}) {
+        const std::vector<float> b = RandomMatrix(k * width, rng);
+        const std::int64_t ldc = cols + 2;
+        std::vector<float> want(static_cast<std::size_t>(m * ldc), 9.0f), got = want;
+        GemmRef(RowMajor(a.data(), m, k, k), RowMajor(b.data(), k, cols, width), want.data(), ldc);
+        for (std::int64_t p0 = 0; p0 < k; p0 += PackedA::kDepth) {
+          GemmPanel(packed, p0, b.data() + p0 * width, cols, got.data(), ldc, bias.data());
+        }
+        for (std::int64_t i = 0; i < m; ++i) {
+          for (std::int64_t j = 0; j < ldc; ++j) {
+            const auto at = static_cast<std::size_t>(i * ldc + j);
+            const float add = j < cols ? bias[static_cast<std::size_t>(i)] : 0.0f;
+            ASSERT_NEAR(got[at], want[at] + add, 4e-6f * static_cast<float>(k + 1))
+                << "m " << m << " k " << k << " cols " << cols << " at " << i << ", " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(GemmKernelTest, AutoPicksASupportedKernel) {
   EXPECT_TRUE(internal::GemmKernelSupported(internal::BestGemmKernel()));
   EXPECT_NE(internal::BestGemmKernel(), GemmKernel::kAuto);

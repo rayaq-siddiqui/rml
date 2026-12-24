@@ -76,6 +76,41 @@ class PackedB {
 void GemmPackedB(MatrixView a, const PackedB& b, float* c, std::int64_t ldc, float alpha = 1.0f,
                  float beta = 0.0f, ThreadPool& pool = ThreadPool::Default());
 
+// A left-hand matrix A packed once, for a caller that packs B itself: a
+// convolution writes its patches straight into the panels the micro-kernel
+// reads, instead of into a matrix that Gemm would pack again. A's columns are
+// cut into slices of kDepth.
+class PackedA {
+ public:
+  static constexpr std::int64_t kDepth = 256;
+
+  explicit PackedA(MatrixView a);
+  PackedA(MatrixView a, internal::GemmKernel kernel);
+
+  std::int64_t rows() const { return rows_; }
+  std::int64_t cols() const { return cols_; }
+  // Columns of B per panel.
+  std::int64_t panel_cols() const { return panel_cols_; }
+  internal::GemmKernel kernel() const { return kernel_; }
+  const float* data() const { return packed_.data(); }
+
+ private:
+  std::int64_t rows_;
+  std::int64_t cols_;
+  std::int64_t panel_cols_;
+  internal::GemmKernel kernel_;
+  std::vector<float> packed_;
+};
+
+// Multiplies one slice of A, its columns [p0, p0 + kc) with p0 a multiple of
+// kDepth and kc = min(kDepth, a.cols() - p0), by one panel of B: `panel` holds
+// B's rows [p0, p0 + kc), a.panel_cols() floats each, of which the first
+// `cols` count. The slice at p0 = 0 overwrites C (a.rows() x cols) with the
+// product plus bias[i] in row i (no bias if null); later ones add to C. Runs on
+// the calling thread.
+void GemmPanel(const PackedA& a, std::int64_t p0, const float* panel, std::int64_t cols, float* c,
+               std::int64_t ldc, const float* bias);
+
 // Whether Gemm packs B for an A of `rows` rows: only then is a PackedB worth
 // making.
 bool GemmPacksB(std::int64_t rows);

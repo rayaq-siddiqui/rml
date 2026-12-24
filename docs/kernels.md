@@ -45,8 +45,7 @@ benchmarks.
 - A single-row A (matrix x vector, the decode step) skips packing. Each row of B is
   added, scaled, into a chunk of C (a vectorized axpy per kernel's instruction set), so
   B streams once in order. Chunks are split across threads.
-- A with at most 32 rows (a small batch through a linear layer, or a convolution's output
-  channels) also skips packing, which would cost about as much as the arithmetic.
+- A with at most 32 rows (a small batch through a linear layer) also skips packing, which would cost about as much as the arithmetic.
   Row tiles that share a column panel of B run back to back, so the panel is read from
   memory once. A tile of up to 8 rows by 48 columns of C
   (AVX-512: 24 zmm accumulators, 3 B vectors, 1 broadcast) or 4 by 24 (AVX2: 12 ymm)
@@ -61,6 +60,14 @@ benchmarks.
   16 and 32 rows (a conv's 32 output channels against 864 x 303 patches) the streaming
   path runs at 88–89 GFLOP/s on one core, against 41–60 packed. At 64 rows packing wins
   again (72 against 67).
+- Each tile of C is prefetched before the micro-kernel computes it, since its lines are
+  usually out of cache. The AVX-512 kernel has a version per edge size, so 64 rows cost
+  5 1/3 tiles rather than 6.
+- A convolution is the product of the filters `[O, C k k]` and the image's patches
+  `[C k k, OH OW]`. The filters are packed once when the graph loads (`PackedA`), and the
+  patches are copied from the padded image straight into B panels (`PackPatches` in
+  `rml/graph/kernels.cc`), one panel and one k slice at a time, so each panel is in L1
+  for all the filters (`GemmPanel`). No patch matrix is ever formed.
 - Work is split over (96-row block, 192-column chunk) pairs, and each pair owns disjoint
   tiles of C. A worker repacks A only when its row block changes. B is packed once per
   k slice, in parallel over column chunks.

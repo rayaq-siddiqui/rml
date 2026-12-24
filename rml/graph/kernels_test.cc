@@ -209,60 +209,37 @@ INSTANTIATE_TEST_SUITE_P(Shapes, RowKernelTest,
                                           testing::Values(1, 3, 16, 17, 1000, 4099),
                                           testing::Values(1, 4)));
 
-TEST(Im2ColTest, MatchesItsDefinition) {
-  for (const auto& [k, stride, pad] :
-       {std::tuple<std::int64_t, std::int64_t, std::int64_t>{3, 1, 1},
-        {3, 2, 1},
-        {1, 1, 0},
-        {2, 2, 0},
-        {5, 3, 2},
-        {3, 1, 2},
-        {7, 2, 3},
-        {4, 3, 5}}) {
-    const std::int64_t c = 3, h = 7, w = 6;
+TEST(PatchPanelTest, MatchesItsDefinition) {
+  const std::int64_t c = 3, h = 9;
+  for (const auto& [k, stride, w, width] :
+       {std::tuple<std::int64_t, std::int64_t, std::int64_t, std::int64_t>{3, 1, 40, 32},
+        {3, 1, 16, 32},
+        {3, 2, 37, 32},
+        {2, 2, 9, 32},
+        {1, 1, 20, 8},
+        {5, 3, 30, 16},
+        {4, 1, 4, 32}}) {
     const std::vector<float> x = Uniform(c * h * w, -1, 1, 31);
-    const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (w + 2 * pad - k) / stride + 1;
-    std::vector<float> cols(static_cast<std::size_t>(c * k * k * oh * ow), NAN);
-    Im2Col(x.data(), c, h, w, k, stride, pad, cols.data());
-    for (std::int64_t ch = 0; ch < c; ++ch) {
-      for (std::int64_t i = 0; i < k; ++i) {
-        for (std::int64_t j = 0; j < k; ++j) {
-          for (std::int64_t oy = 0; oy < oh; ++oy) {
-            for (std::int64_t ox = 0; ox < ow; ++ox) {
-              const std::int64_t iy = oy * stride + i - pad, ix = ox * stride + j - pad;
-              const float want = iy >= 0 && iy < h && ix >= 0 && ix < w
-                                     ? x[static_cast<std::size_t>((ch * h + iy) * w + ix)]
-                                     : 0.0f;
-              ASSERT_EQ(
-                  cols[static_cast<std::size_t>(((ch * k + i) * k + j) * oh * ow + oy * ow + ox)],
-                  want);
-            }
+    const std::int64_t oh = (h - k) / stride + 1, ow = (w - k) / stride + 1, rows = c * k * k;
+    for (std::int64_t first = 0; first < oh * ow; first += width / 2 + 1) {
+      const std::int64_t count = std::min(width, oh * ow - first);
+      PatchPanel panel;
+      SetPatchPanel(first, count, ow, w, stride, width, &panel);
+      for (const auto& [p0, kc] :
+           {std::pair<std::int64_t, std::int64_t>{0, rows}, {rows / 2, rows - rows / 2}}) {
+        std::vector<float> got(static_cast<std::size_t>(kc * width), -7.0f);
+        PackPatches(panel, x.data(), h * w, w, k, p0, kc, got.data());
+        for (std::int64_t p = p0; p < p0 + kc; ++p) {
+          const std::int64_t ch = p / (k * k), i = p / k % k, j = p % k;
+          for (std::int64_t q = 0; q < width; ++q) {
+            const std::int64_t iy = (first + q) / ow * stride + i,
+                               ix = (first + q) % ow * stride + j;
+            const float want =
+                q < count ? x[static_cast<std::size_t>((ch * h + iy) * w + ix)] : -7.0f;
+            ASSERT_EQ(got[static_cast<std::size_t>((p - p0) * width + q)], want)
+                << "k " << k << " stride " << stride << " first " << first << " p " << p;
           }
         }
-      }
-    }
-  }
-}
-
-TEST(Im2ColTest, PositionRangesAreSlicesOfTheWhole) {
-  const std::int64_t c = 2, h = 9, w = 7, k = 3, stride = 2, pad = 1;
-  const std::int64_t oh = (h + 2 * pad - k) / stride + 1, ow = (w + 2 * pad - k) / stride + 1;
-  const std::int64_t positions = oh * ow, patch = c * k * k;
-  const std::vector<float> x = Uniform(c * h * w, -1, 1, 33);
-  std::vector<float> whole(static_cast<std::size_t>(patch * positions));
-  Im2Col(x.data(), c, h, w, k, stride, pad, whole.data());
-  for (const auto& [first, count] : {std::pair<std::int64_t, std::int64_t>{0, positions},
-                                     {0, 1},
-                                     {3, 5},
-                                     {ow - 1, ow + 2},
-                                     {positions - 2, 2}}) {
-    std::vector<float> part(static_cast<std::size_t>(patch * count), NAN);
-    Im2ColPositions(x.data(), c, h, w, k, stride, pad, first, count, part.data());
-    for (std::int64_t r = 0; r < patch; ++r) {
-      for (std::int64_t q = 0; q < count; ++q) {
-        ASSERT_EQ(part[static_cast<std::size_t>(r * count + q)],
-                  whole[static_cast<std::size_t>(r * positions + first + q)])
-            << "first " << first << " count " << count;
       }
     }
   }
