@@ -1,9 +1,15 @@
 #include "rml/graph/executor.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <iterator>
 #include <map>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -14,6 +20,8 @@
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
+#include "rml/core/thread_pool.h"
+#include "rml/graph/batch_split.h"
 #include "rml/graph/fusion.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/ops.h"
@@ -51,9 +59,83 @@ int FoldableConvBias(const Graph& graph, const std::map<int, const Tensor*>& con
   return bias;
 }
 
+constexpr std::int64_t kFewRows = 6;
+
+// Multiply-adds of a graph's matrix products and convolutions, and the mean
+// size of a node's output: its work and its footprint.
+struct Cost {
+  std::int64_t macs = 0;
+  std::int64_t mean_output = 0;
+};
+// For the graph cut into `parts`: a product that leaves each part only a few
+// rows counts for an eighth, because it is bound by reading its weight, which
+// every part would then do in full.
+Cost EstimateCost(const Graph& graph, std::int64_t parts) {
+  Cost cost;
+  std::int64_t elements = 0;
+  for (const Node& node : graph.nodes) {
+    const std::int64_t out =
+        graph.values[static_cast<std::size_t>(node.outputs[0])].shape.NumElements();
+    elements += out;
+    if (node.inputs.size() < 2) continue;
+    const Shape& a = graph.values[static_cast<std::size_t>(node.inputs[0])].shape;
+    const Shape& b = graph.values[static_cast<std::size_t>(node.inputs[1])].shape;
+    if (node.op == "matmul" && a.rank() > 0) {
+      const std::int64_t depth = a[a.rank() - 1];
+      const bool few_rows = a.NumElements() < kFewRows * parts * depth;
+      cost.macs += out * depth / (few_rows ? 8 : 1);
+    }
+    if (node.op == "conv2d" && b.rank() == 4) cost.macs += out * b[1] * b[2] * b[3];
+  }
+  cost.mean_output = elements / std::max<std::int64_t>(1, std::ssize(graph.nodes));
+  return cost;
+}
+
+// How many parts to split a batch into: one per thread, then halved again
+// while a part's activations overflow its core's L2, but none for a graph too
+// small to pay for waking the threads.
+std::int64_t PartsFor(const Graph& graph, int threads) {
+  constexpr std::int64_t kMinPartMacs = std::int64_t{1} << 20;
+  constexpr std::int64_t kMaxMeanOutput = std::int64_t{1} << 17;
+  const std::int64_t batch = BatchSize(graph);
+  const auto next_divisor = [batch](std::int64_t parts) {
+    while (parts < batch && batch % parts != 0) ++parts;
+    return std::min(parts, batch);
+  };
+  std::int64_t parts = next_divisor(threads);
+  const Cost cost = EstimateCost(graph, parts);
+  if (cost.macs / parts < kMinPartMacs) return 1;
+  while (parts < batch && cost.mean_output / parts > kMaxMeanOutput) {
+    parts = next_divisor(2 * parts);
+  }
+  return parts;
+}
+
 }  // namespace
 
 Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
+  if (options.split_batch) {
+    const std::int64_t parts = PartsFor(graph, ThreadPool::Default().num_threads());
+    if (std::optional<Graph> part = SplitBatch(graph, parts)) {
+      // A graph that loads must fail here if its recorded shapes are wrong,
+      // split or not.
+      RML_RETURN_IF_ERROR(InferTypes(graph).status());
+      RML_ASSIGN_OR_RETURN(Executor compiled, Compile(*std::move(part), options));
+      Executor e;
+      e.graph_ = std::move(graph);
+      e.parts_ = parts;
+      e.part_ = std::make_shared<const Executor>(std::move(compiled));
+      const std::int64_t lanes = std::min<std::int64_t>(parts, ThreadPool::Default().num_threads());
+      for (std::int64_t i = 0; i < lanes; ++i) {
+        e.lane_pools_.push_back(std::make_shared<BufferPool>());
+      }
+      return e;
+    }
+  }
+  return Compile(std::move(graph), options);
+}
+
+Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options) {
   RML_ASSIGN_OR_RETURN(const std::vector<ValueInfo> types, InferTypes(graph));
   Executor e;
   const std::size_t num_values = graph.values.size();
@@ -142,6 +224,7 @@ Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
 }
 
 std::vector<Executor::StepInfo> Executor::step_info() const {
+  if (part_ != nullptr) return part_->step_info();
   std::vector<StepInfo> info;
   for (const Step& step : steps_) info.push_back(step.info);
   return info;
@@ -153,18 +236,22 @@ Expected<std::vector<Tensor>> Executor::Run(std::span<const Tensor> inputs) cons
 
 Expected<std::vector<Tensor>> Executor::RunProfiled(std::span<const Tensor> inputs,
                                                     std::vector<double>& step_ms) const {
-  step_ms.resize(steps_.size(), 0.0);
+  step_ms.resize(step_info().size(), 0.0);
   return RunImpl(inputs, &step_ms);
 }
 
 Expected<std::vector<Tensor>> Executor::RunImpl(std::span<const Tensor> inputs,
-                                                std::vector<double>* node_ms) const {
+                                                std::vector<double>* step_ms) const {
+  RML_RETURN_IF_ERROR(CheckInputs(inputs));
   const ScopedBufferPool scope(pool_);
+  return part_ != nullptr ? RunParts(inputs, step_ms) : RunSteps(inputs, step_ms);
+}
+
+Status Executor::CheckInputs(std::span<const Tensor> inputs) const {
   if (inputs.size() != graph_.inputs.size()) {
     return InvalidArgumentError("graph takes " + std::to_string(graph_.inputs.size()) +
                                 " inputs, got " + std::to_string(inputs.size()));
   }
-  std::vector<Tensor> values(graph_.values.size());
   for (std::size_t i = 0; i < inputs.size(); ++i) {
     const ValueInfo& info = graph_.values[static_cast<std::size_t>(graph_.inputs[i])];
     if (inputs[i].dtype() != info.dtype || inputs[i].shape() != info.shape) {
@@ -172,6 +259,56 @@ Expected<std::vector<Tensor>> Executor::RunImpl(std::span<const Tensor> inputs,
                                   TypeString(info.dtype, info.shape) + ", got " +
                                   TypeString(inputs[i].dtype(), inputs[i].shape()));
     }
+  }
+  return OkStatus();
+}
+
+Expected<std::vector<Tensor>> Executor::RunParts(std::span<const Tensor> inputs,
+                                                 std::vector<double>* step_ms) const {
+  std::vector<Tensor> outputs;
+  for (int id : graph_.outputs) {
+    const ValueInfo& info = graph_.values[static_cast<std::size_t>(id)];
+    outputs.push_back(Tensor::Empty(info.shape, info.dtype));
+  }
+  const auto run_part = [&](std::int64_t p) -> Status {
+    std::vector<Tensor> in;
+    for (const Tensor& x : inputs) {
+      const std::int64_t rows = x.dim(0) / parts_;
+      in.push_back(x.Slice(0, p * rows, (p + 1) * rows));
+    }
+    RML_ASSIGN_OR_RETURN(const std::vector<Tensor> out, part_->RunSteps(in, step_ms));
+    for (std::size_t i = 0; i < out.size(); ++i) {
+      const std::size_t bytes =
+          static_cast<std::size_t>(out[i].numel()) * DTypeBlockBytes(out[i].dtype());
+      std::memcpy(outputs[i].raw_data() + static_cast<std::size_t>(p) * bytes, out[i].raw_data(),
+                  bytes);
+    }
+    return OkStatus();
+  };
+  if (step_ms != nullptr) {
+    for (std::int64_t p = 0; p < parts_; ++p) RML_RETURN_IF_ERROR(run_part(p));
+    return outputs;
+  }
+  const auto lanes = static_cast<std::int64_t>(lane_pools_.size());
+  std::vector<Status> status(lane_pools_.size(), OkStatus());
+  std::atomic<std::int64_t> next{0};
+  ThreadPool::Default().ParallelFor(0, lanes, 1, [&](std::int64_t begin, std::int64_t end) {
+    for (std::int64_t lane = begin; lane < end; ++lane) {
+      const auto l = static_cast<std::size_t>(lane);
+      const ScopedBufferPool scope(lane_pools_[l]);
+      for (std::int64_t p = next.fetch_add(1); p < parts_; p = next.fetch_add(1)) {
+        if (Status s = run_part(p); !s.ok()) status[l] = std::move(s);
+      }
+    }
+  });
+  for (Status& s : status) RML_RETURN_IF_ERROR(std::move(s));
+  return outputs;
+}
+
+Expected<std::vector<Tensor>> Executor::RunSteps(std::span<const Tensor> inputs,
+                                                 std::vector<double>* step_ms) const {
+  std::vector<Tensor> values(graph_.values.size());
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
     values[static_cast<std::size_t>(graph_.inputs[i])] = inputs[i];
   }
   for (const auto& [id, tensor] : graph_.constants) values[static_cast<std::size_t>(id)] = tensor;
@@ -189,10 +326,10 @@ Expected<std::vector<Tensor>> Executor::RunImpl(std::span<const Tensor> inputs,
       values[static_cast<std::size_t>(step.outputs[i])] = std::move(outs[i]);
     }
     for (int id : step.release) values[static_cast<std::size_t>(id)] = Tensor();
-    if (node_ms != nullptr) {
+    if (step_ms != nullptr) {
       const std::chrono::duration<double, std::milli> took =
           std::chrono::steady_clock::now() - start;
-      (*node_ms)[n] += took.count();
+      (*step_ms)[n] += took.count();
     }
   }
   args.clear();

@@ -106,11 +106,39 @@ rml_cc_library(
 )
 
 rml_cc_library(
+    name = "batch_split",
+    srcs = ["batch_split.cc"],
+    hdrs = ["batch_split.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":graph",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:tensor",
+    ],
+)
+
+rml_cc_test(
+    name = "batch_split_test",
+    deps = [
+        ":batch_split",
+        ":executor",
+        ":graph",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
     name = "executor",
     srcs = ["executor.cc"],
     hdrs = ["executor.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":batch_split",
         ":fusion",
         ":graph",
         ":ops",
@@ -120,6 +148,7 @@ rml_cc_library(
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
+        "//rml/core:thread_pool",
     ],
 )
 
