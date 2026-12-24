@@ -1,6 +1,7 @@
 #include "rml/graph/kernels.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <random>
@@ -112,6 +113,19 @@ TEST(FastMathTest, ExactAndLimitingValues) {
   EXPECT_NEAR(FastTanh(1e-6f), 1e-6f, 1e-13f);  // No cancellation near 0.
   EXPECT_NEAR(FastErf(0.0f), 0.0f, 2e-7f);
   EXPECT_FLOAT_EQ(FastErf(10.0f), 1.0f);
+}
+
+TEST(UnaryTileTest, PropagatesNaNAndKeepsTheSignOfZero) {
+  for (const Unary op : {Unary::kTanh, Unary::kSigmoid, Unary::kErf, Unary::kGeluTanh}) {
+    std::vector<float> x(19, 0.5f), y(19);
+    x[3] = x[17] = std::numeric_limits<float>::quiet_NaN();
+    UnaryTile(op, x.data(), y.data(), 19);
+    for (std::size_t i = 0; i < x.size(); ++i) EXPECT_EQ(std::isnan(y[i]), std::isnan(x[i])) << i;
+  }
+  const std::vector<float> zero(16, -0.0f);
+  std::vector<float> y(16);
+  UnaryTile(Unary::kTanh, zero.data(), y.data(), 16);
+  EXPECT_TRUE(std::signbit(y[0]));
 }
 
 using BinaryParam = std::tuple<Binary, Operand, Operand, int>;

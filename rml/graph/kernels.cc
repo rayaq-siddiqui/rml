@@ -194,6 +194,157 @@ RML_CLONES void UnaryLoop(Unary op, const float* x, float* y, std::int64_t n) {
   }
 }
 
+#if defined(__x86_64__)
+// The activations above for AVX-512, written out for one reason: a zmm divide
+// holds a port for 16 cycles, longer than the rest of a sigmoid. The 14-bit
+// reciprocal estimate with one Newton step is good to about 1 ulp and
+// pipelines. tanh is computed from expm1, which needs no separate polynomial
+// near 0.
+#define RML_AVX512 __attribute__((target("avx512f")))
+
+// 1 / d for normal d whose reciprocal is normal.
+RML_AVX512 inline __m512 Reciprocal512(__m512 d) {
+  const __m512 r = _mm512_rcp14_ps(d);
+  return _mm512_fmadd_ps(r, _mm512_fnmadd_ps(d, r, _mm512_set1_ps(1.0f)), r);
+}
+
+// x = n ln2 + r; returns e^r - 1 and sets `n`. The polynomial is ExpApprox's.
+RML_AVX512 inline __m512 ReducedExpm1(__m512 x, __m512* n) {
+  *n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504088896341f)),
+                            _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+  __m512 r = _mm512_fnmadd_ps(*n, _mm512_set1_ps(0.693359375f), x);
+  r = _mm512_fnmadd_ps(*n, _mm512_set1_ps(-2.12194440e-4f), r);
+  __m512 p = _mm512_set1_ps(1.9875691500e-4f);
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.3981999507e-3f));
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.3334519073e-3f));
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.1665795894e-2f));
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.6666665459e-1f));
+  p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.0000001201e-1f));
+  return _mm512_fmadd_ps(_mm512_mul_ps(r, r), p, r);
+}
+
+RML_AVX512 inline __m512 Exp512(__m512 x) {
+  __m512 n;
+  const __m512 q = ReducedExpm1(x, &n);
+  return _mm512_scalef_ps(_mm512_add_ps(q, _mm512_set1_ps(1.0f)), n);
+}
+
+// The clamps take x second, so that a NaN passes through them.
+RML_AVX512 inline __m512 Sigmoid512(__m512 x) {
+  const __m512 low = _mm512_set1_ps(-87.0f);
+  const __m512 one = _mm512_set1_ps(1.0f);
+  const __m512 y = _mm512_min_ps(_mm512_set1_ps(87.0f), _mm512_max_ps(low, x));
+  const __m512 e = Exp512(_mm512_sub_ps(_mm512_setzero_ps(), y));
+  const __mmask16 keep = _mm512_cmp_ps_mask(x, low, _CMP_NLT_UQ);
+  return _mm512_maskz_mov_ps(keep, Reciprocal512(_mm512_add_ps(one, e)));
+}
+
+// tanh |x| = t / (t + 2) with t = e^(2 |x|) - 1; past 10 it rounds to 1.
+RML_AVX512 inline __m512 Tanh512(__m512 x) {
+  const __m512i sign_bit = _mm512_set1_epi32(static_cast<int>(0x80000000u));
+  const __m512i bits = _mm512_castps_si512(x);
+  const __m512 ax = _mm512_castsi512_ps(_mm512_andnot_epi32(sign_bit, bits));
+  const __m512 y = _mm512_min_ps(_mm512_set1_ps(10.0f), ax);
+  __m512 n;
+  const __m512 q = ReducedExpm1(_mm512_add_ps(y, y), &n);
+  const __m512 one = _mm512_set1_ps(1.0f);
+  const __m512 power = _mm512_scalef_ps(one, n);
+  const __m512 t = _mm512_fmadd_ps(power, q, _mm512_sub_ps(power, one));
+  const __m512 h = _mm512_mul_ps(t, Reciprocal512(_mm512_add_ps(t, _mm512_set1_ps(2.0f))));
+  return _mm512_castsi512_ps(
+      _mm512_or_epi32(_mm512_castps_si512(h), _mm512_and_epi32(sign_bit, bits)));
+}
+
+RML_AVX512 inline __m512 Erf512(__m512 x) {
+  const __m512 z = _mm512_mul_ps(x, x);
+  __m512 s = _mm512_set1_ps(7.853861353153693e-5f);
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(-8.010193625184903e-4f));
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(5.188327685732524e-3f));
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(-2.685381193529856e-2f));
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(1.128358514861418e-1f));
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(-3.761262582423300e-1f));
+  s = _mm512_fmadd_ps(s, z, _mm512_set1_ps(1.128379165726710f));
+  const __m512 small = _mm512_mul_ps(s, x);
+  const __m512 one = _mm512_set1_ps(1.0f);
+  const __m512i sign_bit = _mm512_set1_epi32(static_cast<int>(0x80000000u));
+  const __m512i bits = _mm512_castps_si512(x);
+  const __m512 ax = _mm512_castsi512_ps(_mm512_andnot_epi32(sign_bit, bits));
+  const __m512 far = _mm512_min_ps(_mm512_set1_ps(9.0f), ax);  // erf rounds to 1 long before.
+  const __m512 t = Reciprocal512(_mm512_fmadd_ps(_mm512_set1_ps(0.3275911f), far, one));
+  __m512 y = _mm512_set1_ps(1.061405429f);
+  y = _mm512_fmadd_ps(y, t, _mm512_set1_ps(-1.453152027f));
+  y = _mm512_fmadd_ps(y, t, _mm512_set1_ps(1.421413741f));
+  y = _mm512_fmadd_ps(y, t, _mm512_set1_ps(-0.284496736f));
+  y = _mm512_fmadd_ps(y, t, _mm512_set1_ps(0.254829592f));
+  const __m512 e = Exp512(_mm512_fnmadd_ps(far, far, _mm512_setzero_ps()));
+  const __m512 big = _mm512_fnmadd_ps(_mm512_mul_ps(y, t), e, one);
+  const __m512 signed_big = _mm512_castsi512_ps(
+      _mm512_or_epi32(_mm512_castps_si512(big), _mm512_and_epi32(sign_bit, bits)));
+  return _mm512_mask_blend_ps(_mm512_cmp_ps_mask(ax, one, _CMP_LT_OQ), signed_big, small);
+}
+
+RML_AVX512 inline __m512 GeluTanh512(__m512 x) {
+  const __m512 cube = _mm512_mul_ps(_mm512_mul_ps(x, x), x);
+  const __m512 inner = _mm512_mul_ps(_mm512_set1_ps(0.7978845608028654f),
+                                     _mm512_fmadd_ps(_mm512_set1_ps(0.044715f), cube, x));
+  const __m512 half = _mm512_mul_ps(_mm512_set1_ps(0.5f), x);
+  return _mm512_mul_ps(half, _mm512_add_ps(_mm512_set1_ps(1.0f), Tanh512(inner)));
+}
+
+RML_AVX512 inline __m512 GeluErf512(__m512 x) {
+  const __m512 e = Erf512(_mm512_mul_ps(x, _mm512_set1_ps(0.70710678118654752f)));
+  const __m512 half = _mm512_mul_ps(_mm512_set1_ps(0.5f), x);
+  return _mm512_mul_ps(half, _mm512_add_ps(_mm512_set1_ps(1.0f), e));
+}
+
+RML_AVX512 inline __m512 Silu512(__m512 x) { return _mm512_mul_ps(x, Sigmoid512(x)); }
+
+template <__m512 (*Fn)(__m512)>
+RML_AVX512 void Map512(const float* x, float* y, std::int64_t n) {
+  std::int64_t i = 0;
+  for (; i + 16 <= n; i += 16) _mm512_storeu_ps(y + i, Fn(_mm512_loadu_ps(x + i)));
+  if (i < n) {
+    const auto rest = static_cast<__mmask16>((1u << (n - i)) - 1u);
+    _mm512_mask_storeu_ps(y + i, rest, Fn(_mm512_maskz_loadu_ps(rest, x + i)));
+  }
+}
+
+// Whether `op` has a version here; if so, runs it.
+bool UnaryAvx512(Unary op, const float* x, float* y, std::int64_t n) {
+  static const bool supported = __builtin_cpu_supports("avx512f");
+  if (!supported) return false;
+  switch (op) {
+    case Unary::kTanh:
+      Map512<Tanh512>(x, y, n);
+      return true;
+    case Unary::kSigmoid:
+      Map512<Sigmoid512>(x, y, n);
+      return true;
+    case Unary::kSilu:
+      Map512<Silu512>(x, y, n);
+      return true;
+    case Unary::kErf:
+      Map512<Erf512>(x, y, n);
+      return true;
+    case Unary::kGeluTanh:
+      Map512<GeluTanh512>(x, y, n);
+      return true;
+    case Unary::kGeluErf:
+      Map512<GeluErf512>(x, y, n);
+      return true;
+    default:
+      return false;
+  }
+}
+#endif
+
+void UnaryRun(Unary op, const float* x, float* y, std::int64_t n) {
+#if defined(__x86_64__)
+  if (UnaryAvx512(op, x, y, n)) return;
+#endif
+  UnaryLoop(op, x, y, n);
+}
+
 RML_INLINE float Apply(Binary op, float a, float b) {
   switch (op) {
     case Binary::kAdd:
@@ -655,7 +806,7 @@ void Pool2dFast(const float* x, std::int64_t planes, std::int64_t h, std::int64_
   });
 }
 
-void UnaryTile(Unary op, const float* x, float* y, std::int64_t n) { UnaryLoop(op, x, y, n); }
+void UnaryTile(Unary op, const float* x, float* y, std::int64_t n) { UnaryRun(op, x, y, n); }
 
 void BinaryTile(Binary op, const float* a, bool a_vector, const float* b, bool b_vector, float* y,
                 std::int64_t n) {
@@ -685,7 +836,7 @@ void UnaryRef(Unary op, const float* x, float* y, std::int64_t n) {
 
 void UnaryFast(Unary op, const float* x, float* y, std::int64_t n, ThreadPool& pool) {
   Chunked(n, pool,
-          [&](std::int64_t lo, std::int64_t hi) { UnaryLoop(op, x + lo, y + lo, hi - lo); });
+          [&](std::int64_t lo, std::int64_t hi) { UnaryRun(op, x + lo, y + lo, hi - lo); });
 }
 
 void BinaryRef(Binary op, const float* a, Operand a_layout, const float* b, Operand b_layout,
