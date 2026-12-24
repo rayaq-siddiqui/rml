@@ -44,6 +44,10 @@ class ThreadPool {
 
   int num_threads() const { return static_cast<int>(workers_.size()) + 1; }
 
+  // The threads a ParallelFor called now would run on: 1 inside another loop,
+  // where it runs inline.
+  int available_threads() const;
+
   // Calls fn(chunk_begin, chunk_end) over disjoint chunks covering
   // [begin, end), each at least `grain` long (except possibly the last).
   template <class Fn>

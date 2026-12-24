@@ -535,7 +535,7 @@ void Blocked(const MatrixView& a, const MatrixView& b, float* c, std::int64_t ld
   const std::int64_t col_chunks = (n + kNc - 1) / kNc;
   const std::int64_t padded_n = col_chunks * kNc;
   const std::int64_t unit_n =
-      UnitColumns(row_blocks, (n + kNr - 1) / kNr, kNc / kNr, pool.num_threads()) * kNr;
+      UnitColumns(row_blocks, (n + kNr - 1) / kNr, kNc / kNr, pool.available_threads()) * kNr;
   const std::int64_t unit_chunks = (n + unit_n - 1) / unit_n;
   std::vector<float> own_b(
       prepacked != nullptr ? 0 : static_cast<std::size_t>(std::min(k, kKc) * padded_n));
@@ -619,7 +619,8 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
   // Long chunks stream B rows best; split finer only to give every thread
   // work. At most 4 KB of c per task, so it stays in L1.
   constexpr std::int64_t kMaxChunk = 1024;
-  const std::int64_t want = pool.num_threads() == 1 ? 1 : 2 * std::int64_t{pool.num_threads()};
+  const std::int64_t want =
+      pool.available_threads() == 1 ? 1 : 2 * std::int64_t{pool.available_threads()};
   const std::int64_t chunk_size =
       std::clamp<std::int64_t>((n + want - 1) / want, 256, kMaxChunk) & ~std::int64_t{15};
   const std::int64_t chunks = (n + chunk_size - 1) / chunk_size;

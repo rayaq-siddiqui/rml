@@ -64,8 +64,10 @@ ThreadPool& ThreadPool::Default() {
   return *pool;
 }
 
+int ThreadPool::available_threads() const { return in_parallel_region ? 1 : num_threads(); }
+
 std::int64_t ThreadPool::NumChunks(std::int64_t n, std::int64_t grain) const {
-  if (workers_.empty() || in_parallel_region) return 1;
+  if (available_threads() == 1) return 1;
   grain = std::max<std::int64_t>(grain, 1);
   const std::int64_t by_grain = n / grain;
   return std::clamp<std::int64_t>(by_grain, 1, num_threads() * kChunksPerThread);

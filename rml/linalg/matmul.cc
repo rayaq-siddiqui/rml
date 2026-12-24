@@ -102,7 +102,7 @@ Tensor BatchedMatMul(Tensor a, Tensor b, GemmFn gemm) {
   // keep every thread busy (a graph layer over a batch), are split across
   // threads by batch; each product then runs on one thread, since a parallel
   // loop nested in a running chunk executes inline.
-  const std::int64_t threads = ThreadPool::Default().num_threads();
+  const std::int64_t threads = ThreadPool::Default().available_threads();
   if (gemm != GemmRef && batches > 1 &&
       (m * n * k < (std::int64_t{1} << 22) || batches >= 4 * threads)) {
     // At least about a million multiply-adds per task, as in gemm.cc.

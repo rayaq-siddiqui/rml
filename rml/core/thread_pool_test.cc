@@ -141,6 +141,17 @@ TEST_P(ThreadPoolTest, DispatchDoesNotAllocate) {
   EXPECT_EQ(sum, 101 * 1000);
 }
 
+TEST_P(ThreadPoolTest, OneThreadIsAvailableInsideALoop) {
+  ThreadPool pool(GetParam());
+  EXPECT_EQ(pool.available_threads(), pool.num_threads());
+  std::atomic<int> wrong{0};
+  pool.ParallelFor(0, 64, 1, [&](std::int64_t, std::int64_t) {
+    if (pool.available_threads() != 1) ++wrong;
+  });
+  EXPECT_EQ(wrong, 0);
+  EXPECT_EQ(pool.available_threads(), pool.num_threads());
+}
+
 INSTANTIATE_TEST_SUITE_P(Threads, ThreadPoolTest, testing::Values(1, 2, 4, 8));
 
 TEST(ThreadPoolDefaultTest, DefaultPoolWorks) {
