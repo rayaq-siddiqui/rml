@@ -66,6 +66,11 @@ benchmarks.
 - A stride-1 convolution on AVX-512 skips packing altogether (`GemmScatteredPanel`): a run
   of 16 outputs reads 16 adjacent floats at each channel and tap, so the kernel loads them
   from the image through a table of offsets, masked at the end of an output row.
+- 3x3 convolutions at stride 1 with 16 or more channels on both sides use Winograd's
+  F(4x4, 3x3) (`rml/graph/winograd.h`): 36 small matrix products replace the direct one and
+  need a quarter of its multiplies. A panel holds 32 tiles, taken across images when they
+  are small. The price is accuracy: about 4x the rounding error of a direct float32 sum
+  (relative RMS 2e-6 against 5e-7 at 96 channels, measured on uniform random data).
 - Each tile of C is prefetched before the micro-kernel computes it, since its lines are
   usually out of cache. The AVX-512 kernel has a version per edge size, so 64 rows cost
   5 1/3 tiles rather than 6.

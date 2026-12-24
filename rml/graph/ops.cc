@@ -24,6 +24,7 @@
 #include "rml/core/thread_pool.h"
 #include "rml/graph/graph.h"
 #include "rml/graph/kernels.h"
+#include "rml/graph/winograd.h"
 #include "rml/linalg/gemm.h"
 #include "rml/linalg/matmul.h"
 
@@ -190,7 +191,7 @@ Tensor FastConv2d(const Tensor& x_in, const linalg::PackedA& filters, const Tens
   ThreadPool& pool = ThreadPool::Default();
   const std::int64_t row = wd + 2 * pad;
   const std::int64_t band_rows = std::max<std::int64_t>(1, kConvBandFloats / (c * row * stride));
-  const std::int64_t tasks_per_image = (pool.num_threads() + n - 1) / n;
+  const std::int64_t tasks_per_image = (pool.available_threads() + n - 1) / n;
   const std::int64_t run = std::clamp<std::int64_t>(
       band_rows * ow / width, 1, (panels + tasks_per_image - 1) / tasks_per_image);
   const std::int64_t runs = (panels + run - 1) / run;
@@ -1124,6 +1125,24 @@ Expected<CompiledOp> CompileOp(const Node& node, std::span<const ValueInfo> inpu
     // Constant filters: pack them once now.
     const Tensor& w = *constants[1];
     const Attrs attrs(node);
+    if (w.dim(2) == 3 && *attrs.Int("stride", 1) == 1 &&
+        kernels::WinogradFilters::Pays(w.dim(0), w.dim(1), op.outputs[0].shape[0],
+                                       op.outputs[0].shape[2], op.outputs[0].shape[3])) {
+      const Tensor values = w.Contiguous();
+      const auto points = std::make_shared<const kernels::WinogradFilters>(values.data<float>(),
+                                                                           w.dim(0), w.dim(1));
+      op.kernel = [points, padding = *attrs.Int("padding", 0), out = op.outputs[0].shape](
+                      std::span<const Tensor> in, std::span<Tensor> outs) {
+        const Tensor x = in[0].Contiguous();
+        const Tensor bias = in.size() == 3 ? in[2].Contiguous() : Tensor();
+        outs[0] = Tensor::Empty(out);
+        kernels::WinogradConv2d(*points, x.data<float>(), x.dim(0), x.dim(2), x.dim(3), padding,
+                                in.size() == 3 ? bias.data<float>() : nullptr,
+                                outs[0].data<float>(), ThreadPool::Default());
+        return OkStatus();
+      };
+      return op;
+    }
     const auto filters = std::make_shared<const linalg::PackedA>(PackFilters(w));
     op.kernel = [filters, k = w.dim(2), stride = *attrs.Int("stride", 1),
                  padding = *attrs.Int("padding", 0),

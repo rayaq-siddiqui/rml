@@ -58,6 +58,27 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "winograd",
+    srcs = ["winograd.cc"],
+    hdrs = ["winograd.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//rml/core:check",
+        "//rml/core:thread_pool",
+        "//rml/linalg:gemm",
+    ],
+)
+
+rml_cc_test(
+    name = "winograd_test",
+    deps = [
+        ":winograd",
+        "//rml/core:thread_pool",
+        "//rml/linalg:gemm",
+    ],
+)
+
+rml_cc_library(
     name = "ops",
     srcs = ["ops.cc"],
     hdrs = ["ops.h"],
@@ -65,6 +86,7 @@ rml_cc_library(
     deps = [
         ":graph",
         ":kernels",
+        ":winograd",
         "//rml/core:dtype",
         "//rml/core:ops",
         "//rml/core:shape",
