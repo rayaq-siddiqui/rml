@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(bazel build:*)",
+      "Bash(bazel test:*)",
+      "Bash(bazel run:*)",
+      "Bash(~/bin/bazel build:*)",
+      "Bash(~/bin/bazel test:*)",
+      "Bash(~/bin/bazel run:*)",
+      "Bash(.bazel/bin/examples/graph_run/rml-graph-run:*)",
+      "Bash(~/.venvs/rml-export/bin/python tools/bench_frameworks.py:*)",
+      "Bash(~/.venvs/rml-export/bin/python tools/cross_framework_test.py:*)",
+      "Bash(~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py:*)",
+      "Bash(clang-format:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)",
+      "Bash(git pull --ff-only origin main)",
+      "Bash(git push origin main)"
+    ]
+  }
+}

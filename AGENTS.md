@@ -38,6 +38,7 @@ tools/                        Offline Python only: fixture generation, model dow
 docs/                         progress.md, architecture.md, models.md (memory math), kernels.md,
                               graph_ir.md, bench/ (benchmark results)
 models/                       Downloaded weights — gitignored, never committed
+.claude/settings.json         Claude Code allow rules for the build, test, benchmark and git commands
 ```
 
 Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`,
