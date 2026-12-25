@@ -101,7 +101,7 @@ under `~/.cache/rml-deps/` and add `common --override_module=<name>=<path>` to
 `user.bazelrc`. The
 container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
 does. NEON, Accelerate and Metal paths and the large-model tests are verified in CI
-(`macos-14`) or locally on the Mac. Say so in `docs/progress.md` when a change could not be
+(`macos-15`) or locally on the Mac. Say so in `docs/progress.md` when a change could not be
 run here.
 
 ## Code style

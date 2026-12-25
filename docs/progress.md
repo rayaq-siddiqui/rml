@@ -14,7 +14,7 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 ## Phase 1 — Core
 
 - [x] Bazel skeleton (bzlmod, C++20, GoogleTest, `rml_cc_*` macros with `-Werror`, opt/asan/ubsan/tsan configs)
-- [x] CI: GitHub Actions `macos-14` opt/asan/ubsan, `ubuntu-24.04` gcc/clang opt + gcc asan, clang-format check
+- [x] CI: GitHub Actions `macos-15` opt/asan/ubsan, `ubuntu-24.04` gcc/clang opt + gcc asan, clang-format check
 - [x] `Status` / `Expected<T>` error types, `RML_CHECK`
 - [x] DTypes: f32, f16, bf16, int8, int32 + Q8_0 / Q4_0 block layouts; conversions with round-to-nearest-even
 - [x] Apache-2.0 LICENSE; dependency licenses audited
@@ -203,6 +203,7 @@ is one step, and noise is an input.
 - [x] fast CPU: batch parts also shrink until a batched product's operands and result fit in a quarter of L2, so gcn's two layers find each example's adjacency matrix still in cache. Interleaved A/B on gcn: 1.05x at b8 and 1.02-1.04x at b64 on 1 thread, about 1.05x at b64 on 4. Duels of all 19 models against the best of PyTorch eager and compiled at b1, b8 and b64 on 1 and 4 threads, before this change: rml led in 110 of 114; behind were gcn b64 (0.94 / 0.96), lstm b64 on 1 thread (0.96) and one noisy moe b8 reading that a repeat put at 1.21. Tried and dropped (no gain or slower): 128-deep slices in in-place tiles, prefetching the next tile's rows of A, unrolling the packed tile loop by 4, packing narrow Bs whole or a panel at a time, smaller parts for every graph.
 - [x] full framework sweep, 2026-12-24 (`docs/bench/frameworks.md`): against the best framework per cell rml wins 108 of 114 with a geometric mean of 1.75 (2026-12-22: 66, 1.09), and is ahead on average in every batch and thread row against each framework. Every model beats PyTorch on average; 102 of 114 PyTorch cells are ahead. The other 12 re-timed with interleaved runs: 9 ahead, 2 tied (lstm b8 and gcn b64 on 1 thread), 1 behind (lstm b64 on 1 thread, 0.95). Still behind JAX: ssm and rnn at batch 1. NEON paths and Apple Silicon timings were not run here.
 - [x] fix: Clang builds of the graph runtime, broken by GCC-only pragmas and `target_clones` uses that Clang 18 rejects or miscompiles. Those functions compile for the baseline instruction set under Clang; GCC builds are unchanged. All tests pass here with Clang 18 on Linux; macOS still depends on CI, whose runs had been cancelled by each following push. Run `CC=clang bazel test --config=opt //...` before pushing kernel changes.
+- [x] CI on `macos-15`: GitHub no longer offers `macos-14`, so its jobs were cancelled at start and the NEON paths written since had not been compiled or tested. Also fixed tanh(-0) on CPUs without AVX-512. `qemu-x86_64 -cpu Haswell` (apt `qemu-user`) runs a test binary on the AVX2 paths from an AVX-512 machine.
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
@@ -299,7 +300,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 ## Deviations
 
 - Development sessions run in a Linux x86_64 container. NEON, Accelerate and Metal code
-  is verified in CI on `macos-14` or locally on the Mac, not in the session that writes
+  is verified in CI on `macos-15` or locally on the Mac, not in the session that writes
   it. The container can download checkpoints from Hugging Face (`tools/download_model.py`),
   so the small real-weight goldens are generated and checked there.
 - Build system is Bazel, not CMake (owner's request): clearer, hermetic, standard for

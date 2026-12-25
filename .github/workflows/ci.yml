@@ -17,9 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-14, cc: clang, config: opt }
-          - { os: macos-14, cc: clang, config: asan }
-          - { os: macos-14, cc: clang, config: ubsan }
+          - { os: macos-15, cc: clang, config: opt }
+          - { os: macos-15, cc: clang, config: asan }
+          - { os: macos-15, cc: clang, config: ubsan }
           - { os: ubuntu-24.04, cc: gcc, config: opt }
           - { os: ubuntu-24.04, cc: clang, config: opt }
           - { os: ubuntu-24.04, cc: gcc, config: asan }
@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-24.04]
+        os: [macos-15, ubuntu-24.04]
     env:
       SMOLLM2_REVISION: 12fd25f77366fa6b3b4b768ec3050bf629380bac
     steps:
