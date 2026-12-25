@@ -95,6 +95,12 @@ Shape Canonical(const Shape& shape) {
   return Shape(std::span<const std::int64_t>(shape.dims()).subspan(static_cast<std::size_t>(lead)));
 }
 
+std::vector<std::int64_t> WithoutOnes(const Shape& shape) {
+  std::vector<std::int64_t> dims(shape.dims().begin(), shape.dims().end());
+  std::erase(dims, 1);
+  return dims;
+}
+
 // The fused kernel walks rows of the last dimension in row-major order, so
 // any two shapes with the same element count and last dimension name the same
 // rows: [4160, 768] and [64, 65, 768] fuse into one group.
@@ -215,10 +221,13 @@ std::string FusedGroup::Label(const Graph& graph) const {
   return label + ")";
 }
 
-void HoistViews(Graph* graph) {
+void HoistViews(Graph* graph, const std::vector<ValueInfo>& types) {
   const std::vector<Node>& nodes = graph->nodes;
-  const auto is_view = [](const Node& node) {
-    return node.op == "slice" || node.op == "squeeze" || node.op == "unsqueeze";
+  const auto is_view = [&types](const Node& node) {
+    if (node.op == "slice" || node.op == "squeeze" || node.op == "unsqueeze") return true;
+    return node.op == "reshape" &&
+           WithoutOnes(types[static_cast<std::size_t>(node.inputs[0])].shape) ==
+               WithoutOnes(types[static_cast<std::size_t>(node.outputs[0])].shape);
   };
   std::vector<std::vector<std::size_t>> views(graph->values.size());  // Of each value.
   std::vector<bool> made(graph->values.size(), false);                // By a node.

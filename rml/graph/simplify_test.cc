@@ -58,5 +58,45 @@ TEST(SimplifyTest, ResultsAgree) {
   }
 }
 
+// A scan as JAX exports it: x moved to time first, reshapes instead of squeezes,
+// and the states stacked time first and moved back.
+Graph TimeFirstScan(std::int64_t batch, std::int64_t steps, std::int64_t width, bool expose_stack) {
+  GraphBuilder b;
+  const int x = b.Op("transpose", {b.Input({batch, steps, width})}, {steps, batch, width},
+                     {{"perm", {1, 0, 2}}});
+  const int decay = b.Input({width});
+  int state = b.Input({batch, width});
+  std::vector<int> states;
+  for (std::int64_t t = 0; t < steps; ++t) {
+    const int slice = b.Op("slice", {x}, {1, batch, width},
+                           {{"axes", {0}}, {"starts", {t}}, {"ends", {t + 1}}, {"steps", {1}}});
+    const int now = b.Op("reshape", {slice}, {batch, width}, {{"shape", {batch, width}}});
+    state = b.Op("add", {b.Op("mul", {decay, state}, {batch, width}), now}, {batch, width});
+    states.push_back(state);
+  }
+  for (int& s : states) {
+    s = b.Op("reshape", {s}, {1, batch, width}, {{"shape", {1, batch, width}}});
+  }
+  const int stack = b.Op("concat", states, {steps, batch, width}, {{"axis", 0}});
+  const int out = b.Op("transpose", {stack}, {batch, steps, width}, {{"perm", {1, 0, 2}}});
+  return b.Build(expose_stack ? std::vector<int>{out, stack} : std::vector<int>{out});
+}
+
+TEST(SimplifyTest, StacksAScanInPlace) {
+  for (const std::int64_t batch : {std::int64_t{1}, std::int64_t{3}}) {
+    for (const std::int64_t width : {std::int64_t{5}, std::int64_t{700}}) {
+      const std::vector<Executor::StepInfo> steps =
+          ExpectFusedAgrees(TimeFirstScan(batch, 4, width, false));
+      EXPECT_EQ(Count(steps, "fused(mul,add,mul,add,mul,add,mul,add,concat)"), 1);
+      EXPECT_EQ(Count(steps, "concat"), 0);
+      EXPECT_EQ(Count(steps, "transpose"), 1);  // Of the input.
+    }
+  }
+}
+
+TEST(SimplifyTest, KeepsAStackThatIsReadTimeFirst) {
+  EXPECT_EQ(Count(ExpectFusedAgrees(TimeFirstScan(2, 4, 5, true)), "transpose"), 2);
+}
+
 }  // namespace
 }  // namespace rml::graph

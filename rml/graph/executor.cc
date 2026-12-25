@@ -176,7 +176,8 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
   if (options.fuse) {
     original = graph.nodes;
     SelectFromConcats(&graph, types);
-    HoistViews(&graph);
+    StackSideBySide(&graph, &types);
+    HoistViews(&graph, types);
   }
   Executor e;
   // Graph outputs and constants are never released.

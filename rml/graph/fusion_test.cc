@@ -326,7 +326,7 @@ TEST(FusionTest, FusesAnUnrolledScanIntoItsConcatenatedStates) {
 TEST(FusionTest, HoistsViewsToJustAfterTheirInput) {
   Expected<Graph> g = ParseGraph(UnrolledScan(2, 3, 4, false).dump(), nullptr);
   ASSERT_TRUE(g.has_value()) << g.status().ToString();
-  HoistViews(&*g);
+  HoistViews(&*g, g->values);
   std::vector<std::string> ops;
   for (const Node& node : g->nodes) ops.push_back(node.op);
   EXPECT_EQ(ops,

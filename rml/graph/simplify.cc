@@ -34,6 +34,23 @@ Range SliceRange(const Node& node, const Shape& in) {
   return {axis, bound("starts"), bound("ends")};
 }
 
+void DropUnusedNodes(Graph* graph) {
+  std::vector<bool> used(graph->values.size(), false);
+  for (int id : graph->outputs) used[static_cast<std::size_t>(id)] = true;
+  std::vector<Node> kept;
+  for (std::size_t n = graph->nodes.size(); n-- > 0;) {
+    Node& node = graph->nodes[n];
+    if (std::none_of(node.outputs.begin(), node.outputs.end(),
+                     [&](int id) { return used[static_cast<std::size_t>(id)]; })) {
+      continue;
+    }
+    for (int id : node.inputs) used[static_cast<std::size_t>(id)] = true;
+    kept.push_back(std::move(node));
+  }
+  std::reverse(kept.begin(), kept.end());
+  graph->nodes = std::move(kept);
+}
+
 }  // namespace
 
 void SelectFromConcats(Graph* graph, const std::vector<ValueInfo>& types) {
@@ -88,21 +105,59 @@ void SelectFromConcats(Graph* graph, const std::vector<ValueInfo>& types) {
       slice.attrs.at("ends")[0] = range.end - range.begin;
     }
   }
+  DropUnusedNodes(graph);
+}
 
-  std::vector<bool> used(graph->values.size(), false);
-  for (int id : graph->outputs) used[static_cast<std::size_t>(id)] = true;
-  std::vector<Node> kept;
-  for (std::size_t n = graph->nodes.size(); n-- > 0;) {
-    Node& node = graph->nodes[n];
-    if (std::none_of(node.outputs.begin(), node.outputs.end(),
-                     [&](int id) { return used[static_cast<std::size_t>(id)]; })) {
+void StackSideBySide(Graph* graph, std::vector<ValueInfo>* types) {
+  std::vector<int> maker(graph->values.size(), -1);
+  std::vector<int> readers(graph->values.size(), 0);
+  for (int id : graph->outputs) ++readers[static_cast<std::size_t>(id)];
+  for (std::size_t n = 0; n < graph->nodes.size(); ++n) {
+    for (int id : graph->nodes[n].inputs) ++readers[static_cast<std::size_t>(id)];
+    for (int id : graph->nodes[n].outputs) {
+      maker[static_cast<std::size_t>(id)] = static_cast<int>(n);
+    }
+  }
+  const auto made_by = [&](int id) -> Node* {
+    const int n = maker[static_cast<std::size_t>(id)];
+    return n < 0 ? nullptr : &graph->nodes[static_cast<std::size_t>(n)];
+  };
+  for (Node& transpose : graph->nodes) {
+    if (transpose.op != "transpose" || transpose.attrs.at("perm") != Json({1, 0, 2})) continue;
+    Node* concat = made_by(transpose.inputs[0]);
+    if (concat == nullptr || concat->op != "concat" ||
+        readers[static_cast<std::size_t>(transpose.inputs[0])] != 1) {
       continue;
     }
-    for (int id : node.inputs) used[static_cast<std::size_t>(id)] = true;
-    kept.push_back(std::move(node));
+    const auto axis = concat->attrs.at("axis").get<std::int64_t>();
+    if (axis != 0 && axis != -3) continue;
+    const Shape out = (*types)[static_cast<std::size_t>(transpose.outputs[0])].shape;
+    const Shape step{out[0], out[2]};
+    std::vector<int> steps;
+    for (int id : concat->inputs) {
+      const Node* view = made_by(id);
+      if (view == nullptr || (view->op != "reshape" && view->op != "unsqueeze") ||
+          (*types)[static_cast<std::size_t>(view->inputs[0])].shape != step) {
+        break;
+      }
+      steps.push_back(view->inputs[0]);
+    }
+    if (steps.size() != concat->inputs.size()) continue;
+
+    const int joined = static_cast<int>(graph->values.size());
+    ValueInfo value = (*types)[static_cast<std::size_t>(transpose.outputs[0])];
+    value.name += ".joined";
+    value.shape = Shape{out[0], out[1] * out[2]};
+    graph->values.push_back(value);
+    types->push_back(std::move(value));
+    concat->inputs = std::move(steps);
+    concat->attrs["axis"] = 1;
+    concat->outputs = {joined};
+    transpose.op = "reshape";
+    transpose.inputs = {joined};
+    transpose.attrs = {{"shape", {out[0], out[1], out[2]}}};
   }
-  std::reverse(kept.begin(), kept.end());
-  graph->nodes = std::move(kept);
+  DropUnusedNodes(graph);
 }
 
 }  // namespace rml::graph

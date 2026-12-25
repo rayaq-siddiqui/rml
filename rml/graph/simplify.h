@@ -14,6 +14,11 @@ namespace rml::graph {
 // every value's dtype and shape.
 void SelectFromConcats(Graph* graph, const std::vector<ValueInfo>& types);
 
+// Steps [B, D] stacked as [T, B, D] and then transposed to [B, T, D] are
+// concatenated to [B, T * D] instead, which a fused recurrence writes in place.
+// Adds values to `graph` and `types`.
+void StackSideBySide(Graph* graph, std::vector<ValueInfo>* types);
+
 }  // namespace rml::graph
 
 #endif  // RML_GRAPH_SIMPLIFY_H_

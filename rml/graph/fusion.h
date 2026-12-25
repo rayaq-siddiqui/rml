@@ -71,11 +71,11 @@ struct FusedGroup {
   std::string Label(const Graph& graph) const;  // "fused(mul,add,tanh)"
 };
 
-// Moves every slice, squeeze and unsqueeze to just after the node that makes its
-// input. They only make views, so they cost nothing early, and out of the way
-// they no longer separate elementwise nodes: a recurrence unrolled over the
-// slices of its input sequence becomes one run.
-void HoistViews(Graph* graph);
+// Moves every slice, squeeze, unsqueeze and equivalent reshape to just after the node that makes
+// its input. They only make views, so they cost nothing early, and out of the way they no longer
+// separate elementwise nodes: a recurrence unrolled over the slices of its input sequence becomes
+// one run.
+void HoistViews(Graph* graph, const std::vector<ValueInfo>& types);
 
 // Groups of two or more consecutive fusible nodes of one shape, or of one that
 // directly follows a kMatMulAdd node it reads. `types` holds
