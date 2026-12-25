@@ -179,21 +179,22 @@ TEST(SplitBatchTest, NeedsADivisibleSharedBatch) {
   EXPECT_EQ(BatchSize(c.Build({c.Op("add", {x, y}, {4, 2})})), 1);
 }
 
-// Enough work to be split when the default pool has more than one thread.
+// Enough work to be split over 2 to 32 threads.
 TEST(ExecutorSplitTest, MatchesTheUnsplitRunAndRepeats) {
   Builder b;
-  const int x = b.Input({64, 4, 96});
+  const int x = b.Input({512, 4, 96});
   const int w = b.Constant(Builder::Ramp({96, 200}));
-  int v = b.Op("reshape", {x}, {256, 96}, {{"shape", {256, 96}}});
-  v = b.Op("matmul", {v, w}, {256, 200});
-  v = b.Op("tanh", {v}, {256, 200});
-  const int sum = b.Op("reduce_sum", {v}, {256}, {{"axes", {1}}, {"keep_dims", false}});
+  int v = b.Op("reshape", {x}, {2048, 96}, {{"shape", {2048, 96}}});
+  v = b.Op("matmul", {v, w}, {2048, 200});
+  v = b.Op("tanh", {v}, {2048, 200});
+  const int sum = b.Op("reduce_sum", {v}, {2048}, {{"axes", {1}}, {"keep_dims", false}});
   const Graph g = b.Build({v, sum});
   const std::vector<Tensor> want = RunUnsplit(g, b.Inputs());
 
   Expected<Executor> e = Executor::Create(g);
   ASSERT_TRUE(e.has_value()) << e.status().ToString();
-  if (ThreadPool::Default().num_threads() > 1) {
+  const int threads = ThreadPool::Default().num_threads();
+  if (threads > 1 && threads <= 32) {
     EXPECT_GT(e->batch_parts(), 1);
   }
   for (int run = 0; run < 3; ++run) {

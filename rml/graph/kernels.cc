@@ -55,7 +55,8 @@ constexpr int kLanes = 16;
 // overflow point give +inf.
 RML_INLINE float ExpApprox(float x) {
   const float clamped = std::min(std::max(x, -87.3f), 88.7228391f);
-  const float n = (clamped * 1.44269504088896341f + 12582912.0f) - 12582912.0f;
+  const float shifted = clamped * 1.44269504088896341f + 12582912.0f;
+  const float n = shifted - 12582912.0f;
   const float r = (clamped - n * 0.693359375f) - n * -2.12194440e-4f;
   float p = 1.9875691500e-4f;
   p = p * r + 1.3981999507e-3f;
@@ -64,7 +65,11 @@ RML_INLINE float ExpApprox(float x) {
   p = p * r + 1.6666665459e-1f;
   p = p * r + 5.0000001201e-1f;
   p = p * r * r + r + 1.0f;
-  const std::int32_t bits = (static_cast<std::int32_t>(n) + 126) << 23;
+  // n from the low bits of its shifted form, because converting a NaN to an
+  // integer is undefined. p carries the NaN to the result.
+  const std::uint32_t k =
+      std::bit_cast<std::uint32_t>(shifted) - std::bit_cast<std::uint32_t>(12582912.0f);
+  const std::uint32_t bits = (k + 126u) << 23;
   const float scaled = p * std::bit_cast<float>(bits) * 2.0f;
   const float high = x > 88.7228391f ? std::numeric_limits<float>::infinity() : scaled;
   return x < -87.3f ? 0.0f : high;
