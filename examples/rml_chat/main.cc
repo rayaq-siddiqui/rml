@@ -11,12 +11,14 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include "examples/rml_chat/chat.h"
@@ -65,9 +67,17 @@ struct Flags {
 
 template <typename T>
 bool ParseNumber(std::string_view text, T& out) {
-  const char* end = text.data() + text.size();
-  auto [ptr, ec] = std::from_chars(text.data(), end, out);
-  return ec == std::errc() && ptr == end;
+  [[maybe_unused]] const char* end = text.data() + text.size();
+  if constexpr (std::is_floating_point_v<T>) {
+    // Apple's standard library has no floating-point from_chars.
+    const std::string copy(text);
+    char* parsed = nullptr;
+    out = static_cast<T>(std::strtod(copy.c_str(), &parsed));
+    return !copy.empty() && parsed == copy.c_str() + copy.size();
+  } else {
+    auto [ptr, ec] = std::from_chars(text.data(), end, out);
+    return ec == std::errc() && ptr == end;
+  }
 }
 
 bool ParseKvDtype(std::string_view text, rml::DType& out) {

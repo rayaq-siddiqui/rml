@@ -379,7 +379,7 @@ __attribute__((target("avx512f"))) void StoreTileAvx512(const float* acc, std::i
 template <class Kernel>
 void StoreTile(const float* acc, std::int64_t rows, std::int64_t cols, float* c, std::int64_t ldc,
                float alpha, float beta, bool first_slice, const float* bias = nullptr,
-               const GemmAddends& addends = {}) {
+               [[maybe_unused]] const GemmAddends& addends = {}) {
 #if defined(__x86_64__)
   if constexpr (std::is_same_v<Kernel, Avx512Kernel>) {
     StoreTileAvx512(acc, rows, cols, c, ldc, alpha, beta, first_slice, bias, addends);

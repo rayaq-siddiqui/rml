@@ -34,7 +34,7 @@ jobs:
           restore-keys: bazel-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.config }}-
       # bazel on GitHub runners is bazelisk, which reads .bazelversion.
       - name: Test
-        run: bazel test --config=${{ matrix.config }} //...
+        run: bazel test --keep_going --config=${{ matrix.config }} //...
 
   # Golden tests on real checkpoints small enough to download on every run.
   real-models:
