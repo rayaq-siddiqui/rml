@@ -62,7 +62,8 @@ class Executor {
     Kernel kernel;
     std::vector<int> inputs;
     std::vector<int> outputs;
-    std::vector<int> release;  // Values whose last reader is this step.
+    std::vector<int> release = {};    // Values whose last reader is this step.
+    std::vector<bool> last_use = {};  // Per input: whether it can be moved from.
   };
 
   Executor() = default;

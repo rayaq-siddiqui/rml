@@ -313,6 +313,16 @@ Expected<Executor> Executor::Compile(Graph graph, const ExecutorOptions& options
       e.steps_[static_cast<std::size_t>(last_reader[id])].release.push_back(static_cast<int>(id));
     }
   }
+  for (Step& step : e.steps_) {
+    step.last_use.resize(step.inputs.size());
+    for (std::size_t i = 0; i < step.inputs.size(); ++i) {
+      const int id = step.inputs[i];
+      const auto later = step.inputs.begin() + static_cast<std::ptrdiff_t>(i) + 1;
+      step.last_use[i] =
+          std::find(step.release.begin(), step.release.end(), id) != step.release.end() &&
+          std::find(later, step.inputs.end(), id) == step.inputs.end();
+    }
+  }
   if (options.fuse) graph.nodes = std::move(original);
   e.graph_ = std::move(graph);
   return e;
@@ -412,9 +422,17 @@ Expected<std::vector<Tensor>> Executor::RunSteps(std::span<const Tensor> inputs,
   std::vector<Tensor> outs;
   for (std::size_t n = 0; n < steps_.size(); ++n) {
     const Step& step = steps_[n];
-    const auto start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point start;
+    if (step_ms != nullptr) start = std::chrono::steady_clock::now();
     args.clear();
-    for (int id : step.inputs) args.push_back(values[static_cast<std::size_t>(id)]);
+    for (std::size_t i = 0; i < step.inputs.size(); ++i) {
+      Tensor& value = values[static_cast<std::size_t>(step.inputs[i])];
+      if (step.last_use[i]) {
+        args.push_back(std::move(value));
+      } else {
+        args.push_back(value);
+      }
+    }
     outs.assign(step.outputs.size(), Tensor());
     RML_RETURN_IF_ERROR(step.kernel(args, outs));
     for (std::size_t i = 0; i < outs.size(); ++i) {
