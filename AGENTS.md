@@ -100,9 +100,15 @@ registry entry downloads one (Google Benchmark), `git clone --depth 1 --branch <
 under `~/.cache/rml-deps/` and add `common --override_module=<name>=<path>` to
 `user.bazelrc`. The
 container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
-does. NEON, Accelerate and Metal paths and the large-model tests are verified in CI
-(`macos-15`) or locally on the Mac. Say so in `docs/progress.md` when a change could not be
-run here.
+does.
+
+GitHub Actions costs money, so the workflow only runs when the owner starts it by hand: do
+not start it or add triggers. Run the tests locally instead, in every configuration above
+plus `clang-format --dry-run --Werror`, before pushing code. Accelerate and Metal paths and
+the large-model tests need the Mac. NEON paths can be cross-compiled with
+`clang++ --target=aarch64-linux-gnu` and run under `qemu-aarch64`, and
+`qemu-x86_64 -cpu Haswell` runs the AVX2 paths. Say so in `docs/progress.md` when a change
+could not be run on the Mac.
 
 ## Code style
 

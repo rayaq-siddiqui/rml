@@ -1,9 +1,9 @@
 name: ci
 
+# Manual only: hosted runners, macOS above all, cost money. Tests run locally
+# (AGENTS.md).
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

@@ -117,7 +117,7 @@ benchmarks.
 
 The tolerance is an absolute `4e-6 * (k + 1)` for inputs in [-1, 1], because f32
 accumulation error grows with k. The suite also runs under ASan, UBSan and TSan. The
-8 x 12 NEON tile is compiled and tested only in CI on `macos-15`.
+8 x 12 NEON tile is compiled and tested only on ARM (the Mac, or QEMU).
 
 | Linux x86_64 container (4 vCPUs, Xeon @ 2.8 GHz, AVX-512), GCC 13 `-O3` | 1 thread | 4 threads |
 |---|---|---|
@@ -156,7 +156,7 @@ quantized to int8 on the fly, the inner loop of a decode-time matrix-vector prod
   if the compiler contracts that step into an FMA differently). The test also checks
   the reference against the f64 dot of the dequantized rows, and against the true f32
   dot within the activation rounding error. Sizes are 1–17 blocks per type, under ASan
-  and UBSan too. The `sdot` path is compiled and tested only on `macos-15` CI.
+  and UBSan too. The `sdot` path is compiled and tested only on ARM (the Mac, or QEMU).
 
 | Linux x86_64 container, GCC 13 `-O3`, SSE2, 4096 elements, 1 thread | Reference | Kernel |
 |---|---|---|
