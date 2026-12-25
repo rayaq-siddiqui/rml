@@ -73,6 +73,7 @@ Hard rules:
 bazel test //...                  # fastbuild, all tests
 bazel test --config=opt //...     # optimized
 bazel test --config=asan //...    # also: ubsan, tsan
+CC=clang bazel test --config=opt //...  # Clang on Linux, before pushing kernel changes
 bazel test //rml/core:dtype_test  # one test
 bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
 bazel test --config=opt //rml/llm:real_model_test --test_env=RML_MODELS_DIR=$PWD/models  # real weights

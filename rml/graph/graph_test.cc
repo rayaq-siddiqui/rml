@@ -64,8 +64,6 @@ TEST_P(ParseGraphErrorTest, Rejects) {
   EXPECT_FALSE(g.has_value());
 }
 
-constexpr char kOneValue[] = R"("values": [{"dtype": "f32", "shape": [2]}], )";
-
 INSTANTIATE_TEST_SUITE_P(
     Cases, ParseGraphErrorTest,
     testing::Values(

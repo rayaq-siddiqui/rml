@@ -685,7 +685,9 @@ void GemvRows(const MatrixView& a, const MatrixView& b, float* c, float alpha, f
 // it faster than the streaming one reads B in place, down to about a dozen rows.
 constexpr std::int64_t kPackedMinRows = 12;
 constexpr std::int64_t kPackedMinRowsAvx512 = 1;
+#if defined(__x86_64__)
 constexpr std::int64_t kPrefetchRows = 8;
+#endif
 
 void StoreScaled(float* out, std::int64_t width, const float* acc, float alpha, float beta) {
   for (std::int64_t j = 0; j < width; ++j) {

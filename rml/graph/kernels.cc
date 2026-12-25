@@ -29,6 +29,14 @@
 #else
 #define RML_CLONES
 #endif
+// For what Clang cannot clone: function templates, and functions that call inline
+// library functions, which Clang 18 then fails to emit. It compiles them for the
+// baseline instruction set.
+#if defined(__clang__)
+#define RML_GCC_CLONES
+#else
+#define RML_GCC_CLONES RML_CLONES
+#endif
 #define RML_INLINE inline __attribute__((always_inline))
 
 namespace rml::graph::kernels {
@@ -398,8 +406,8 @@ RML_INLINE void BinaryRow(const float* a, bool a_vector, const float* b, bool b_
 }
 
 template <Binary kOp>
-RML_CLONES void BinaryRows(const float* a, Operand al, const float* b, Operand bl, float* y,
-                           std::int64_t r0, std::int64_t r1, std::int64_t n) {
+RML_GCC_CLONES void BinaryRows(const float* a, Operand al, const float* b, Operand bl, float* y,
+                               std::int64_t r0, std::int64_t r1, std::int64_t n) {
   for (std::int64_t r = r0; r < r1; ++r) {
     const float* ar = al == Operand::kFull ? a + r * n : al == Operand::kColumn ? a + r : a;
     const float* br = bl == Operand::kFull ? b + r * n : bl == Operand::kColumn ? b + r : b;
@@ -410,8 +418,8 @@ RML_CLONES void BinaryRows(const float* a, Operand al, const float* b, Operand b
 }
 
 template <Binary kOp>
-RML_CLONES void BinaryTileImpl(const float* a, bool a_vector, const float* b, bool b_vector,
-                               float* y, std::int64_t n) {
+RML_GCC_CLONES void BinaryTileImpl(const float* a, bool a_vector, const float* b, bool b_vector,
+                                   float* y, std::int64_t n) {
   BinaryRow<kOp>(a, a_vector, b, b_vector, y, n);
 }
 
@@ -597,7 +605,7 @@ RML_INLINE void PoolTap(const float* __restrict in, std::int64_t stride, float* 
   for (std::int64_t ox = 0; ox < ow; ++ox) {
     const float v = in[ox * stride];
     const float acc = y[ox];
-    y[ox] = kMax ? ((v > acc) | (v != v) ? v : acc) : acc + v;
+    y[ox] = kMax ? (((v > acc) | (v != v)) ? v : acc) : acc + v;
   }
 }
 
@@ -703,9 +711,9 @@ void SetPatchPanel(std::int64_t first, std::int64_t count, std::int64_t ow, std:
 
 namespace {
 
-RML_CLONES void PackPatchesPortable(const PatchPanel& panel, const float* image, std::int64_t plane,
-                                    std::int64_t row, std::int64_t k, std::int64_t p0,
-                                    std::int64_t kc, float* out) {
+RML_GCC_CLONES void PackPatchesPortable(const PatchPanel& panel, const float* image,
+                                        std::int64_t plane, std::int64_t row, std::int64_t k,
+                                        std::int64_t p0, std::int64_t kc, float* out) {
   for (std::int64_t p = p0; p < p0 + kc; ++p) {
     const float* in = image + p / (k * k) * plane + p / k % k * row + p % k;
     float* to = out + (p - p0) * panel.width;

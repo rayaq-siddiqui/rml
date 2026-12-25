@@ -14,14 +14,21 @@
 #include "rml/core/thread_pool.h"
 #include "rml/linalg/gemm.h"
 
-// As in kernels.cc: compile the transforms for each x86-64 vector level.
-#if defined(__x86_64__) && defined(__ELF__) && !defined(__SANITIZE_ADDRESS__) && \
-    !defined(__SANITIZE_THREAD__)
+// As RML_GCC_CLONES in kernels.cc: compile the transforms for each x86-64 vector
+// level, which Clang cannot do for functions that call inline ones.
+#if defined(__x86_64__) && defined(__ELF__) && !defined(__clang__) && \
+    !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
 #define RML_CLONES __attribute__((target_clones("avx512f", "avx2", "default")))
 #else
 #define RML_CLONES
 #endif
 #define RML_INLINE inline __attribute__((always_inline))
+// The rows a step reads and writes never overlap.
+#if defined(__clang__)
+#define RML_IVDEP _Pragma("clang loop vectorize(assume_safety)")
+#else
+#define RML_IVDEP _Pragma("GCC ivdep")
+#endif
 
 namespace rml::graph::kernels {
 
@@ -48,7 +55,7 @@ struct Geometry {
 // out = B^T in along one axis of the tile, elementwise over n columns.
 template <typename In, typename Out>
 RML_INLINE void InputStep(const In& in, Out&& out, std::int64_t begin, std::int64_t end) {
-#pragma GCC ivdep
+  RML_IVDEP
   for (std::int64_t t = begin; t < end; ++t) {
     const float a = in[0][t], b = in[1][t], c = in[2][t], d = in[3][t], e = in[4][t], f = in[5][t];
     const float ce = e - 4.0f * c, bd = d - 4.0f * b;
@@ -65,7 +72,7 @@ RML_INLINE void InputStep(const In& in, Out&& out, std::int64_t begin, std::int6
 // out = A^T in.
 template <typename In, typename Out>
 RML_INLINE void OutputStep(const In& in, Out&& out, std::int64_t n) {
-#pragma GCC ivdep
+  RML_IVDEP
   for (std::int64_t t = 0; t < n; ++t) {
     const float s12 = in[1][t] + in[2][t], d12 = in[1][t] - in[2][t];
     const float s34 = in[3][t] + in[4][t], d34 = in[3][t] - in[4][t];
