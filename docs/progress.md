@@ -207,6 +207,9 @@ is one step, and noise is an input.
 - [x] fast CPU: scans exported by JAX fuse like PyTorch's. A reshape that only adds or drops 1s moves out of the way like a squeeze (`HoistViews`), and steps stacked time first and transposed back are concatenated side by side instead (`StackSideBySide` in `rml/graph/simplify`), so the 511-step recurrence is one fused group that writes in place. Interleaved A/B on the JAX ssm graph: b1 2.1x on 1 thread and 2.0x on 4, b8 1.5x and 1.8x; rnn and lstm unchanged.
 - [x] fast CPU: the executor reads the clock only when profiling and moves a value into the step that reads it last instead of copying it. ssm b1 1.07x on 1 thread and about 1.2x on 4 (interleaved A/B); others within noise. Interleaved duels against JAX: ssm b1 went from 0.44 to 0.67 on 1 thread and from 0.26 to 0.92 on 4 before this change; at b8 and b64 rml leads both ssm and rnn. rnn b1 is still behind (0.71 / 0.95). Kept: idle workers spin 50 us. 200 us makes ssm b1 about 1.2x faster on an idle machine but encoder and vit about 2x slower beside two busy processes.
 - [x] benchmark docs, 2026-12-25: added interleaved ssm and rnn duels against JAX to the findings and kept the 2026-12-24 tables. A `--redo-rml` pass was discarded: it set rml times from a slower machine day against framework times from the day before (95 of 114 cells ahead of the best framework, mean 1.55, against 108 and 1.75), while the builds of both days run at the same speed interleaved. Re-time frameworks and rml in the same sweep. CI did not run on 6e49ee7: GitHub refused to start any job because of an account payment or spending limit. b630b46 passed on Linux and macOS opt and asan.
+- [x] full local test run, 2026-12-25, in place of GitHub Actions (manual-only now, to cost nothing): all 129 tests pass with gcc opt, clang opt, fastbuild, ubsan, asan and tsan; every
+  portable `rml/` test passes cross-compiled to aarch64 and as AVX2 (Haswell) under QEMU; real weights pass for SmolLM2-135M, TinyLlama-1.1B, Qwen3-0.6B and OLMoE-1B-7B. Fixed on the way: tsan
+  now builds with `-O2`, since four training demos hit their time limits at `-O0`. Not run: Gemma 3 1B (gated download), and Apple Clang, Accelerate and Metal, which need the Mac
 
 Cross-framework testing: every zoo model is checked at two levels.
 - `//rml/graph:cross_framework_test` (C++, in `bazel test //...`, no Python) runs the
@@ -303,7 +306,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 ## Deviations
 
 - Development sessions run in a Linux x86_64 container. NEON, Accelerate and Metal code
-  is verified in CI on `macos-15` or locally on the Mac, not in the session that writes
+  is verified locally on the Mac, not in the session that writes
   it. The container can download checkpoints from Hugging Face (`tools/download_model.py`),
   so the small real-weight goldens are generated and checked there.
 - Build system is Bazel, not CMake (owner's request): clearer, hermetic, standard for

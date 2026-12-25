@@ -76,7 +76,7 @@ bazel test --config=asan //...    # also: ubsan, tsan
 CC=clang bazel test --config=opt //...  # Clang on Linux, before pushing kernel changes
 bazel test //rml/core:dtype_test  # one test
 bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
-bazel test --config=opt //rml/llm:real_model_test --test_env=RML_MODELS_DIR=$PWD/models  # real weights
+bazel test --config=opt //rml/llm:real_model_test --nocache_test_results --test_env=RML_MODELS_DIR=$PWD/models  # real weights (Bazel does not see models/ change)
 ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py  # re-export rml/graph/testdata (venv from tools/requirements-export.txt)
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
