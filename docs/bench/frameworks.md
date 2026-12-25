@@ -377,7 +377,12 @@ the fastest framework and mode against the fastest rml route.
   18.3 ms (0.95x). Its product already runs at about 90% of the peak GEMM rate.
 - **JAX is ahead on small recurrences**: ssm at batch 1 (0.18 ms compiled against 0.41 ms on
   1 thread and 0.66 ms on 4 from JAX's own graph) and rnn at batch 1 (0.19 against 0.27 ms on
-  1 thread). These were not timed again.
+  1 thread).
+- **Since the sweep (2026-12-25)** JAX's scans fuse into one step. The tables above do not
+  include this. Interleaved runs, JAX compiled / rml: ssm 0.75x, 1.37x and 2.35x at batch 1, 8
+  and 64 on 1 thread, and 0.80x, 2.20x and 2.87x on 4; rnn 0.81x, 1.03x and 1.13x on 1 thread,
+  and 1.02x, 1.20x and 2.32x on 4. JAX keeps ssm at batch 1 and rnn at batch 1 on 1 thread, by
+  about 0.05 ms.
 - **Four threads is slower than one in 26 of 171 rml cells**, most of them small models.
 - **The StableHLO route is 2-11% slower than the direct exporters on average** (geometric mean
   of direct / StableHLO time: 0.89 PyTorch, 0.98 JAX, 0.95 TensorFlow); the worst single cells
