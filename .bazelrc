@@ -21,6 +21,8 @@ build:ubsan --copt=-fsanitize=undefined --linkopt=-fsanitize=undefined
 build:ubsan --copt=-fno-sanitize-recover=all
 
 build:tsan -c dbg
+# Optimized, or the training demos run past their time limits.
+build:tsan --copt=-O2
 build:tsan --copt=-fsanitize=thread --linkopt=-fsanitize=thread
 test:tsan --test_env=TSAN_OPTIONS=allocator_may_return_null=1
 
