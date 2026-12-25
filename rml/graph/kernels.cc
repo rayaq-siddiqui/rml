@@ -80,7 +80,7 @@ RML_INLINE float TanhApprox(float x) {
   p = p * z - 5.37397155531e-2f;
   p = p * z + 1.33314422036e-1f;
   p = p * z - 3.33332819422e-1f;
-  const float small = p * z * x + x;
+  const float small = std::copysign(p * z * x + x, x);  // The sum loses the sign of -0.
   const float ax = std::abs(x);
   const float big = 1.0f - 2.0f / (ExpApprox(2.0f * ax) + 1.0f);
   const float signed_big = x < 0.0f ? -big : big;
