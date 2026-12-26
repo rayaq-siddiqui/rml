@@ -92,7 +92,7 @@ bazel run //examples/tiny_models:tiny-models                 # run the nine tiny
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 
-Cloud sessions run on Linux x86_64 and cannot reach Hugging Face, `bcr.bazel.build` or
+Cloud sessions run on Linux x86_64 and cannot reach `bcr.bazel.build` or
 `releases.bazel.build`. A `~/.bazeliskrc` containing
 `BAZELISK_BASE_URL=https://github.com/bazelbuild/bazel/releases/download` makes bazelisk
 download Bazel from GitHub releases, and a gitignored `user.bazelrc` containing `common --config=cloud` switches to a GitHub mirror

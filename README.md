@@ -12,8 +12,7 @@ A machine learning library written from scratch in C++20, with two goals:
 There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
 model runtime are all here.
 
-> **Status:** Phases 1–7 are done apart from optional macOS work (the Metal backend) and
-> matching llama.cpp on x86-64, which is in progress; see [docs/progress.md](docs/progress.md).
+> **Status:** Phases 1–7 are done apart from optional macOS work (the Metal backend); see [docs/progress.md](docs/progress.md).
 
 ## Build
 
@@ -278,8 +277,9 @@ bazel run --config=opt //examples/graph_run:rml-graph-run -- \
 
 ## Benchmarks
 
-Decode and prefill tokens/s against llama.cpp on the same GGUF file will be published here
-in Phase 5.
+Qwen3 8B at 4 bits against llama.cpp, same file, 4 vCPUs of an AVX-512 Xeon: rml writes 7.7
+tok/s to llama.cpp's 4.9 and reads a prompt at 53 tok/s to 48, in 4.7 GB of memory to 9.6.
+Details and limits: [`docs/bench/llm.md`](docs/bench/llm.md).
 
 Models exported from PyTorch, JAX and TensorFlow, timed in each framework (eager and compiled)
 and in rml: [`docs/bench/frameworks.md`](docs/bench/frameworks.md). To regenerate:

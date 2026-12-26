@@ -10,7 +10,7 @@ and every module has passing tests. Memory math: [`docs/models.md`](models.md).
 
 ## Status
 
-Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight golden tests (Mac); Phase 5's remaining items and Phase 6's Metal backend need the Mac.
+Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`docs/bench/llm.md`). What remains is optional Mac work (Metal, SMMLA, Accelerate) and the open items below.
 
 ## Phase 1 — Core
 
@@ -69,7 +69,9 @@ Current phase: **7 — Breadth**. Phases 1–4 are complete except real-weight g
 - [x] f16 KV cache (default for `NewCache`), widened per row inside the attention tile
 - [x] Fusions: shared-input q/k/v and gate/up (one quantize, one dispatch), SwiGLU in the GEMV, residual add as accumulate, in-place RoPE — bit-identical to unfused; no measurable change on x86 decode
 - [x] Zero allocations per decoded token, verified by `decoder_alloc_test` (counts every `operator new`; dense, MoE, q8_0, serial and pooled)
-- [ ] `bench/` results next to llama.cpp: prefill/decode tok/s, TTFT, GB/s, peak RSS
+- [x] x86-64 quantized kernels, picked at run time: AVX2 and AVX-512 VNNI dot products for Q8_0, Q4_0, Q4_K, Q5_K and Q6_K, 16-row panels for prompts (VNNI, K-quants), weight prefetching, F16C
+- [x] `docs/bench/llm.md`: Qwen3 8B Q4_K_M next to llama.cpp on 4 vCPUs, 2026-12-26: reply 7.7 vs 4.9 tok/s, prompt 53 vs 48 tok/s, peak RSS 4.7 vs 9.6 GB. The milestone (within 1.5x, under 11 GB) is met on x86-64; not run on the Mac
+- [ ] AVX2 panels for prompts on CPUs without AVX-512 VNNI, and panels for Q8_0 / Q4_0
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
 
@@ -326,8 +328,9 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. On the Mac: NEON kernels and benchmarks against llama.cpp, the Metal backend, Llama 3.1
-   8B at Q8_0 / Q4 against its golden, and a measured speculative-decoding speedup.
+1. Prompts on AVX2-only CPUs (most desktops): the panel kernels need an AVX2 version. Then
+   panels for Q8_0 / Q4_0, and a timing on a real AVX2 machine. A measured speculative-decoding
+   speedup and Llama 3.1 8B against its golden. Optional, on the Mac: the Metal backend.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
 3. Every concept page now has an implementation; new pages on rayaq.ca/ml-models get one as
