@@ -43,6 +43,19 @@ Status QuantizeActivations(GgmlType type, std::span<const float> src, std::span<
 // are. `weight` must have a quantized dot product.
 float VecDot(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n);
 
+// Weight rows PanelDots multiplies together.
+inline constexpr std::int64_t kDotPanelRows = 16;
+
+// Whether PanelDots has a kernel for `weight` on this CPU.
+bool HasPanelDots(GgmlType weight);
+
+// out[i * kDotPanelRows + r] = VecDot of weight row r and input i, up to f32
+// rounding, for kDotPanelRows rows `row_bytes` apart and `n` inputs `x_bytes`
+// apart, `cols` elements each. Rearranging the rows costs a few dot products'
+// time, so it pays from a handful of inputs on.
+void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+               const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
+
 // The definition: each element decoded on its own, exactly as the block
 // format describes it, with the same int32 block sums and float combination.
 float VecDotRef(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n);

@@ -186,6 +186,35 @@ TEST_P(VecDotTest, ZeroActivationsGiveZero) {
   EXPECT_EQ(VecDot(type, w.data(), x.data(), static_cast<std::int64_t>(n)), 0.0f);
 }
 
+TEST_P(VecDotTest, PanelMatchesReference) {
+  const GgmlType type = GetParam();
+  if (!HasPanelDots(type)) GTEST_SKIP() << "no panel kernel on this CPU";
+  const GgmlType act = *DotActivationType(type);
+  random::Generator gen(23);
+  for (const std::size_t inputs : {1, 9, 10, 23}) {
+    const std::size_t blocks = 3;
+    const std::size_t n = blocks * GgmlBlockElems(type);
+    const auto rows = static_cast<std::size_t>(kDotPanelRows);
+    const std::vector<std::byte> w = RandomWeights(type, rows * blocks, gen);
+    const std::vector<std::byte> x = Quantized(act, RandomFloats(inputs * n, gen));
+    const std::size_t row_bytes = w.size() / rows;
+    const std::size_t x_bytes = x.size() / inputs;
+    std::vector<float> out(inputs * rows);
+    PanelDots(type, w.data(), row_bytes, static_cast<std::int64_t>(n), x.data(), x_bytes,
+              static_cast<std::int64_t>(inputs), out.data());
+    for (std::size_t i = 0; i < inputs; ++i) {
+      for (std::size_t r = 0; r < rows; ++r) {
+        const std::span<const std::byte> wr(w.data() + r * row_bytes, row_bytes);
+        const std::span<const std::byte> xi(x.data() + i * x_bytes, x_bytes);
+        EXPECT_NEAR(out[i * rows + r],
+                    VecDotRef(type, wr.data(), xi.data(), static_cast<std::int64_t>(n)),
+                    1e-6 * Magnitude(type, wr, act, xi, n))
+            << GgmlTypeName(type) << " input " << i << " of " << inputs << " row " << r;
+      }
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Types, VecDotTest,
                          ::testing::Values(GgmlType::kQ8_0, GgmlType::kQ4_0, GgmlType::kQ4_K,
                                            GgmlType::kQ5_K, GgmlType::kQ6_K),

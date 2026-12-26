@@ -146,12 +146,39 @@ void RowDots(const WeightMatrix& w, std::int64_t r, const Input& in, std::int64_
   }
 }
 
+// Rows handled together: a panel when the weights have a panel kernel.
+constexpr std::int64_t kRowBlock = quant::kDotPanelRows;
+// Rearranging a panel costs about three inputs' row-by-row dot products.
+constexpr std::int64_t kMinPanelInputs = 4;
+
+// out[(t - t0) * kRowBlock + r - r0] = input t · row r of w, for up to
+// kRowBlock rows from r0 and t in [t0, t1), at most kTokenChunk of them.
+void BlockDots(const WeightMatrix& w, std::int64_t r0, std::int64_t r1, const Input& in,
+               std::int64_t t0, std::int64_t t1, float* out) {
+  const std::int64_t n = t1 - t0;
+  if (in.quantized != nullptr && r1 - r0 == kRowBlock && n >= kMinPanelInputs &&
+      quant::HasPanelDots(w.type)) {
+    quant::PanelDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
+                     in.quantized + static_cast<std::size_t>(t0) * in.quantized_row_bytes,
+                     in.quantized_row_bytes, n, out);
+    return;
+  }
+  float dots[kTokenChunk];
+  for (std::int64_t r = r0; r < r1; ++r) {
+    RowDots(w, r, in, t0, t1, dots);
+    for (std::int64_t t = 0; t < n; ++t) out[t * kRowBlock + r - r0] = dots[t];
+  }
+}
+
+std::int64_t RowBlocks(const WeightMatrix& w) { return (w.rows + kRowBlock - 1) / kRowBlock; }
+
+// Runs fn(lo, hi) over blocks of rows.
 template <class Fn>
-void ForRows(std::int64_t rows, ThreadPool* pool, const Fn& fn) {
+void ForBlocks(std::int64_t blocks, ThreadPool* pool, const Fn& fn) {
   if (pool == nullptr) {
-    fn(std::int64_t{0}, rows);
+    fn(std::int64_t{0}, blocks);
   } else {
-    pool->ParallelFor(0, rows, 16, fn);
+    pool->ParallelFor(0, blocks, 1, fn);
   }
 }
 
@@ -174,15 +201,17 @@ void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, Thr
             std::span<std::byte> scratch, bool accumulate) {
   const WeightMatrix* ws[] = {&w};
   const Input in = PrepareInput(ws, x, n, scratch);
-  ForRows(w.rows, pool, [&](std::int64_t lo, std::int64_t hi) {
-    float dots[kTokenChunk];
-    for (std::int64_t r = lo; r < hi; ++r) {
+  ForBlocks(RowBlocks(w), pool, [&](std::int64_t lo, std::int64_t hi) {
+    float dots[kTokenChunk * kRowBlock];
+    for (std::int64_t r0 = lo * kRowBlock; r0 < std::min(w.rows, hi * kRowBlock); r0 += kRowBlock) {
+      const std::int64_t rows = std::min(kRowBlock, w.rows - r0);
       for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
         const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
-        RowDots(w, r, in, t0, t1, dots);
+        BlockDots(w, r0, r0 + rows, in, t0, t1, dots);
         for (std::int64_t t = t0; t < t1; ++t) {
-          float& out = y[t * w.rows + r];
-          out = accumulate ? out + dots[t - t0] : dots[t - t0];
+          const float* from = dots + (t - t0) * kRowBlock;
+          float* to = y + t * w.rows + r0;
+          for (std::int64_t r = 0; r < rows; ++r) to[r] = accumulate ? to[r] + from[r] : from[r];
         }
       }
     }
@@ -195,21 +224,24 @@ void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::in
   std::int64_t total = 0;
   for (const WeightMatrix* w : ws) {
     RML_CHECK(w->cols == ws[0]->cols, "weights must share an input width");
-    total += w->rows;
+    total += RowBlocks(*w);
   }
   const Input in = PrepareInput(ws, x, n, scratch);
-  ForRows(total, pool, [&](std::int64_t lo, std::int64_t hi) {
-    float dots[kTokenChunk];
+  ForBlocks(total, pool, [&](std::int64_t lo, std::int64_t hi) {
+    float dots[kTokenChunk * kRowBlock];
     std::size_t m = 0;
-    std::int64_t first_row = 0;
-    for (std::int64_t g = lo; g < hi; ++g) {
-      while (g - first_row >= ws[m]->rows) first_row += ws[m++]->rows;
+    std::int64_t first_block = 0;
+    for (std::int64_t b = lo; b < hi; ++b) {
+      while (b - first_block >= RowBlocks(*ws[m])) first_block += RowBlocks(*ws[m++]);
       const WeightMatrix& w = *ws[m];
-      const std::int64_t r = g - first_row;
+      const std::int64_t r0 = (b - first_block) * kRowBlock;
+      const std::int64_t rows = std::min(kRowBlock, w.rows - r0);
       for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
         const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
-        RowDots(w, r, in, t0, t1, dots);
-        for (std::int64_t t = t0; t < t1; ++t) ys[m][t * w.rows + r] = dots[t - t0];
+        BlockDots(w, r0, r0 + rows, in, t0, t1, dots);
+        for (std::int64_t t = t0; t < t1; ++t) {
+          std::copy_n(dots + (t - t0) * kRowBlock, rows, ys[m] + t * w.rows + r0);
+        }
       }
     }
   });
@@ -221,16 +253,19 @@ void MatMulGlu(const WeightMatrix& gate, const WeightMatrix& up, GluActivation a
   RML_CHECK(gate.rows == up.rows && gate.cols == up.cols, "gate and up must have one shape");
   const WeightMatrix* ws[] = {&gate, &up};
   const Input in = PrepareInput(ws, x, n, scratch);
-  ForRows(gate.rows, pool, [&](std::int64_t lo, std::int64_t hi) {
-    float g[kTokenChunk];
-    float u[kTokenChunk];
-    for (std::int64_t r = lo; r < hi; ++r) {
+  ForBlocks(RowBlocks(gate), pool, [&](std::int64_t lo, std::int64_t hi) {
+    float g[kTokenChunk * kRowBlock];
+    float u[kTokenChunk * kRowBlock];
+    for (std::int64_t r0 = lo * kRowBlock; r0 < std::min(gate.rows, hi * kRowBlock);
+         r0 += kRowBlock) {
+      const std::int64_t rows = std::min(kRowBlock, gate.rows - r0);
       for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
         const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
-        RowDots(gate, r, in, t0, t1, g);
-        RowDots(up, r, in, t0, t1, u);
+        BlockDots(gate, r0, r0 + rows, in, t0, t1, g);
+        BlockDots(up, r0, r0 + rows, in, t0, t1, u);
         for (std::int64_t t = t0; t < t1; ++t) {
-          y[t * gate.rows + r] = Activate(activation, g[t - t0]) * u[t - t0];
+          const std::int64_t at = (t - t0) * kRowBlock;
+          Glu(activation, g + at, u + at, rows, y + t * gate.rows + r0);
         }
       }
     }

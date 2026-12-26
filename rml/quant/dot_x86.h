@@ -30,6 +30,12 @@ X86Isa BestX86Isa();
 float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte* x,
                 std::int64_t n);
 
+// HasPanelDots and PanelDots (rml/quant/dot.h).
+inline constexpr std::size_t kPanelRows = 16;
+bool HasPanelDotsX86(GgmlType weight);
+void PanelDotsX86(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+                  const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
+
 // QuantizeRowQ8_K for CPUs with at least AVX2.
 void QuantizeRowQ8_KAvx2(std::span<const float> src, std::span<BlockQ8_K> dst);
 

@@ -147,6 +147,46 @@ TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
   }
 }
 
+// Enough inputs and rows for the K-quants' panel kernels, with a remainder of
+// both; every product must still be the row's dot product.
+TEST(QuantizedMatMulTest, KQuantBatchesEqualOneInputAtATime) {
+  constexpr std::int64_t kCols = 512;
+  constexpr std::int64_t kInputs = 71;
+  const std::vector<float> x = RandomValues(kInputs * kCols, 4);
+  ThreadPool pool(4);
+  for (const GgmlType type : {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K}) {
+    for (const std::int64_t rows : {16, 37}) {
+      // Any bytes are valid weights; 0x3B masks keep every f16 scale finite.
+      std::vector<std::byte> bytes(static_cast<std::size_t>(rows * kCols) /
+                                   quant::GgmlBlockElems(type) * quant::GgmlBlockBytes(type));
+      for (std::size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<std::byte>((i * 2654435761U >> 13) & 0x3B);
+      }
+      Expected<WeightMatrix> w = MakeWeightMatrix(type, rows, kCols, bytes);
+      ASSERT_TRUE(w.has_value()) << w.status().message();
+      std::vector<std::byte> scratch(QuantizedInputBytes(*w, kInputs));
+      std::vector<float> y(static_cast<std::size_t>(kInputs * rows), NAN);
+      MatMul(*w, x.data(), kInputs, y.data(), &pool, scratch);
+      std::vector<float> one(static_cast<std::size_t>(rows));
+      std::vector<float> row(static_cast<std::size_t>(kCols));
+      for (std::int64_t t = 0; t < kInputs; ++t) {
+        MatMul(*w, x.data() + t * kCols, 1, one.data(), nullptr, scratch);
+        for (std::int64_t r = 0; r < rows; ++r) {
+          DequantizeRow(*w, r, row);
+          float magnitude = 0.0f;
+          for (std::int64_t i = 0; i < kCols; ++i) {
+            magnitude += std::fabs(row[static_cast<std::size_t>(i)] *
+                                   x[static_cast<std::size_t>(t * kCols + i)]);
+          }
+          EXPECT_NEAR(y[static_cast<std::size_t>(t * rows + r)], one[static_cast<std::size_t>(r)],
+                      2e-6f * magnitude)
+              << quant::GgmlTypeName(type) << " input " << t << " row " << r;
+        }
+      }
+    }
+  }
+}
+
 TEST(QuantizedMatMulTest, FallsBackWithoutEnoughScratch) {
   const std::vector<std::byte> bytes = Encode(GgmlType::kQ8_0, RandomValues(4 * 64, 5));
   Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kQ8_0, 4, 64, bytes);
