@@ -14,6 +14,7 @@
 #include "rml/core/status.h"
 #include "rml/quant/blocks.h"
 #include "rml/quant/dequantize.h"
+#include "rml/quant/dot_x86.h"
 #include "rml/quant/ggml_type.h"
 #include "rml/random/philox.h"
 
@@ -76,6 +77,17 @@ std::vector<float> Dequantized(GgmlType type, std::span<const std::byte> data, s
 
 class VecDotTest : public ::testing::TestWithParam<GgmlType> {};
 
+// The magnitude of a dot product's terms, which bounds the rounding of any
+// order of summing them.
+double Magnitude(GgmlType type, std::span<const std::byte> w, GgmlType act,
+                 std::span<const std::byte> x, std::size_t n) {
+  const std::vector<float> wf = Dequantized(type, w, n);
+  const std::vector<float> xf = Dequantized(act, x, n);
+  double sum = 0.0;
+  for (std::size_t i = 0; i < n; ++i) sum += std::fabs(static_cast<double>(wf[i]) * xf[i]);
+  return sum;
+}
+
 TEST_P(VecDotTest, KernelMatchesReference) {
   const GgmlType type = GetParam();
   const GgmlType act = *DotActivationType(type);
@@ -85,10 +97,43 @@ TEST_P(VecDotTest, KernelMatchesReference) {
     const std::vector<std::byte> w = RandomWeights(type, blocks, gen);
     const std::vector<std::byte> x = Quantized(act, RandomFloats(n, gen));
     const auto in = static_cast<std::int64_t>(n);
-    // Same int32 block sums, same float combination: equal up to the
-    // compiler's freedom to contract the combination into fused multiply-adds.
-    EXPECT_FLOAT_EQ(VecDot(type, w.data(), x.data(), in), VecDotRef(type, w.data(), x.data(), in))
+    // The int32 block sums are the same; only f32 rounding may differ.
+    const double tolerance = 1e-6 * Magnitude(type, w, act, x, n);
+    const float expected = VecDotRef(type, w.data(), x.data(), in);
+    EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), expected, tolerance)
         << GgmlTypeName(type) << " x " << n;
+    for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+      if (!internal::Supports(isa)) continue;
+      EXPECT_NEAR(internal::VecDotX86(isa, type, w.data(), x.data(), in), expected, tolerance)
+          << GgmlTypeName(type) << " x " << n << " on instruction set " << static_cast<int>(isa);
+    }
+  }
+}
+
+// Every byte at the end of its range that makes the intermediate sums largest.
+TEST_P(VecDotTest, ExtremeValuesDoNotOverflow) {
+  const GgmlType type = GetParam();
+  const GgmlType act = *DotActivationType(type);
+  const std::size_t blocks = 2;
+  const std::size_t n = blocks * GgmlBlockElems(type);
+  random::Generator gen(5);
+  for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
+    std::vector<std::byte> w = RandomWeights(type, blocks, gen);
+    const std::size_t bytes = GgmlBlockBytes(type);
+    for (std::size_t i = 0; i < w.size(); ++i) {
+      const std::size_t at = i % bytes;
+      const bool scale = type == GgmlType::kQ6_K                              ? at >= bytes - 2
+                         : type == GgmlType::kQ4_K || type == GgmlType::kQ5_K ? at < 4
+                                                                              : at < 2;
+      if (!scale) w[i] = static_cast<std::byte>(byte);
+    }
+    for (const float sign : {-1.0f, 1.0f}) {
+      const std::vector<std::byte> x = Quantized(act, std::vector<float>(n, sign));
+      const auto in = static_cast<std::int64_t>(n);
+      EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), VecDotRef(type, w.data(), x.data(), in),
+                  1e-6 * Magnitude(type, w, act, x, n) + 1e-6)
+          << GgmlTypeName(type) << " byte " << byte << " sign " << sign;
+    }
   }
 }
 

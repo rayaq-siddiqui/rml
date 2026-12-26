@@ -1,0 +1,38 @@
+#ifndef RML_QUANT_DOT_X86_H_
+#define RML_QUANT_DOT_X86_H_
+
+// The x86-64 kernels behind VecDot and QuantizeRowQ8_K (rml/quant/dot.h),
+// one set per instruction set. The library is compiled for baseline x86-64,
+// so the best set the CPU has is picked when the program runs.
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+#include "rml/quant/blocks.h"
+#include "rml/quant/ggml_type.h"
+
+namespace rml::quant::internal {
+
+enum class X86Isa {
+  kNone,        // not x86-64, or older than AVX2
+  kAvx2,        // AVX2, FMA and F16C: Haswell (2013) and Zen on
+  kAvx512Vnni,  // AVX-512 F/BW/DQ/VL and VNNI: Ice Lake and Zen 4 on
+};
+
+bool Supports(X86Isa isa);
+
+// The best supported set; checked once.
+X86Isa BestX86Isa();
+
+// VecDot with `isa`'s kernel. `isa` must be supported and not kNone, and
+// `weight` must have a quantized dot product.
+float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte* x,
+                std::int64_t n);
+
+// QuantizeRowQ8_K for CPUs with at least AVX2.
+void QuantizeRowQ8_KAvx2(std::span<const float> src, std::span<BlockQ8_K> dst);
+
+}  // namespace rml::quant::internal
+
+#endif  // RML_QUANT_DOT_X86_H_

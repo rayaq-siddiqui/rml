@@ -17,6 +17,7 @@
 #include "rml/core/status.h"
 #include "rml/quant/blocks.h"
 #include "rml/quant/dequantize.h"
+#include "rml/quant/dot_x86.h"
 #include "rml/quant/ggml_type.h"
 
 namespace rml::quant {
@@ -64,7 +65,8 @@ void ScaleMin(const std::uint8_t (&s)[12], int j, int& scale, int& min) {
 // vector code; the dot product is the hot loop. On Apple Silicon (ARMv8.4
 // dotprod) it is `sdot`: one instruction multiplies 16 int8 pairs and adds
 // each group of four into an int32 lane, so a 32-element block is two
-// instructions and a horizontal add. Elsewhere it is a plain widening loop,
+// instructions and a horizontal add. x86-64 CPUs with AVX2 or AVX-512 VNNI use
+// the kernels in dot_x86.cc instead. Elsewhere it is a plain widening loop,
 // which x86-64's baseline SSE2 vectorizes with pmaddwd on int16.
 
 template <int N>
@@ -298,6 +300,10 @@ std::optional<GgmlType> DotActivationType(GgmlType weight) {
 
 void QuantizeRowQ8_K(std::span<const float> src, std::span<BlockQ8_K> dst) {
   RML_CHECK(src.size() == dst.size() * kSuperBlock, "Q8_K size mismatch");
+  if (internal::BestX86Isa() != internal::X86Isa::kNone) {
+    internal::QuantizeRowQ8_KAvx2(src, dst);
+    return;
+  }
   for (std::size_t b = 0; b < dst.size(); ++b) {
     const float* x = src.data() + b * kSuperBlock;
     float amax = 0.0f;
@@ -337,6 +343,9 @@ Status QuantizeActivations(GgmlType type, std::span<const float> src, std::span<
 }
 
 float VecDot(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n) {
+  if (const internal::X86Isa isa = internal::BestX86Isa(); isa != internal::X86Isa::kNone) {
+    return internal::VecDotX86(isa, weight, w, x, n);
+  }
   const std::int64_t nb = n / static_cast<std::int64_t>(GgmlBlockElems(weight));
   switch (weight) {
     case GgmlType::kQ8_0:

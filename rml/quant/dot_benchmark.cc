@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "benchmark/benchmark.h"
+#include "rml/core/check.h"
 #include "rml/quant/dot.h"
 #include "rml/quant/ggml_type.h"
 #include "rml/random/philox.h"
@@ -11,8 +12,10 @@ namespace rml::quant {
 namespace {
 
 // One 4096-element row against quantized activations: the inner loop of a
-// decode-time matrix-vector product. Scale bytes are random, so the result is
-// meaningless but the work is the real work.
+// decode-time matrix-vector product. Weight bytes are random, so the result is
+// meaningless but the work is the real work. The activations are quantized
+// from real numbers: random bytes would make some f32 scales subnormal, which
+// x86 multiplies slowly.
 template <GgmlType kType, bool kRef>
 void BM_VecDot(benchmark::State& state) {
   constexpr std::int64_t kN = 4096;
@@ -21,7 +24,9 @@ void BM_VecDot(benchmark::State& state) {
   std::vector<std::byte> w(kN / GgmlBlockElems(kType) * GgmlBlockBytes(kType));
   std::vector<std::byte> x(kN / GgmlBlockElems(act) * GgmlBlockBytes(act));
   for (std::byte& b : w) b = static_cast<std::byte>(gen.NextU32() & 0x3B);
-  for (std::byte& b : x) b = static_cast<std::byte>(gen.NextU32() & 0x3B);
+  std::vector<float> values(kN);
+  for (float& v : values) v = gen.NextNormal();
+  RML_CHECK(QuantizeActivations(act, values, x).ok(), "bad activation size");
   for (auto _ : state) {
     benchmark::DoNotOptimize(kRef ? VecDotRef(kType, w.data(), x.data(), kN)
                                   : VecDot(kType, w.data(), x.data(), kN));
