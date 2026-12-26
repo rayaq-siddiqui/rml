@@ -6,14 +6,14 @@ A machine learning library written from scratch in C++20, with two goals:
    gets a clean, readable, tested implementation, and each module links the page it
    implements.
 2. **Run modern LLMs fast on a laptop.** Load open-weight decoder-only models (Llama 3.1 8B,
-   Qwen3 8B) by `mmap` and decode within ~1.5× of llama.cpp on a 16 GB Apple Silicon Mac,
-   under ~11 GB of memory.
+   Qwen3 8B) by `mmap` and decode within ~1.5× of llama.cpp on an ordinary 16 GB
+   computer (Linux x86-64 first), under ~11 GB of memory.
 
 There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
 model runtime are all here.
 
-> **Status:** Phases 1–7 are done apart from the macOS-only work (real-weight golden tests,
-> NEON and Metal kernels, benchmarks against llama.cpp); see [docs/progress.md](docs/progress.md).
+> **Status:** Phases 1–7 are done apart from optional macOS work (the Metal backend) and
+> matching llama.cpp on x86-64, which is in progress; see [docs/progress.md](docs/progress.md).
 
 ## Build
 

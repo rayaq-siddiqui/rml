@@ -11,8 +11,9 @@ both count:
    https://rayaq.ca/ml-models gets a clean, readable, tested implementation. Each
    module's header doc links its page as `https://rayaq.ca/ml-models/<slug>`.
 2. **Be a fast LLM inference engine.** Load current open-weight decoder-only LLMs by
-   `mmap` and decode within ~1.5x of llama.cpp's CPU speed on a 16 GB Apple Silicon Mac,
-   under ~11 GB peak RSS.
+   `mmap` and decode within ~1.5x of llama.cpp's CPU speed on an ordinary 16 GB computer,
+   under ~11 GB peak RSS. Linux x86-64 is the machine to optimize for and measure on;
+   Apple Silicon must keep working but its speed is optional.
 
 `docs/progress.md` is the phase checklist and the source of truth for what is done and what
 is next. Read it at the start of every session and update it before you finish.
@@ -49,8 +50,9 @@ Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`
 Hard rules:
 
 - C++20, built with Bazel (bzlmod; version pinned in `.bazelversion`, run through
-  bazelisk). Do not add CMake. Apple Clang is the target; the code must also build with
-  Clang and GCC on Linux x86_64 (NEON and Accelerate code sits behind feature checks).
+  bazelisk). Do not add CMake. GCC and Clang on Linux x86_64 are the target; the code must also
+  build with Apple Clang (NEON and Accelerate code sits behind feature checks). x86 kernels
+  beyond SSE2 use `target` attributes and are picked at run time, never by `-march`.
 - No ML dependencies: no libtorch, ggml, ONNX Runtime, Eigen, or BLAS in the core.
   Allowed: the standard library, Accelerate (optional benchmark-only GEMM backend),
   Metal (Phase 6), GoogleTest, Google Benchmark, nlohmann/json, all from the Bazel

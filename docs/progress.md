@@ -2,10 +2,11 @@
 
 Phase checklist, deviations and next steps. Update this file every session.
 
-Milestone definition of done: on a 16 GB Apple Silicon Mac, `rml-chat` loads Llama 3.1 8B
-Instruct at 4-bit by mmap, stays under ~11 GB peak RSS, matches the reference top-1 tokens
+Milestone definition of done: on an ordinary 16 GB computer (Linux x86-64; the owner made the
+Mac optional on 2026-12-26), `rml-chat` loads an 8B model (Qwen3 8B or Llama 3.1 8B
+Instruct) at 4-bit by mmap, stays under ~11 GB peak RSS, matches the reference top-1 tokens
 on the golden prompts, decodes within 1.5× of llama.cpp's CPU tokens/s on the same file,
-and every module has tests that pass in CI. Memory math: [`docs/models.md`](models.md).
+and every module has passing tests. Memory math: [`docs/models.md`](models.md).
 
 ## Status
 
