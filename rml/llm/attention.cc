@@ -8,6 +8,10 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
 #include "rml/core/thread_pool.h"
@@ -21,9 +25,63 @@ std::int64_t WindowStart(const AttentionShape& shape, std::int64_t pos) {
   return shape.sliding_window ? std::max<std::int64_t>(0, pos - *shape.sliding_window + 1) : 0;
 }
 
+#if defined(__x86_64__)
+
+bool HasAvx2() {
+  static const bool has = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+  return has;
+}
+
+// Four sums of eight lanes: `vfmadd` takes 4 cycles and starts two a cycle.
+__attribute__((target("avx2,fma"))) float DotAvx2(const float* a, const float* b, std::int64_t n) {
+  __m256 sums[4] = {_mm256_setzero_ps(), _mm256_setzero_ps(), _mm256_setzero_ps(),
+                    _mm256_setzero_ps()};
+  std::int64_t d = 0;
+  for (; d + 32 <= n; d += 32) {
+#pragma GCC unroll 4
+    for (int j = 0; j < 4; ++j) {
+      sums[j] =
+          _mm256_fmadd_ps(_mm256_loadu_ps(a + d + 8 * j), _mm256_loadu_ps(b + d + 8 * j), sums[j]);
+    }
+  }
+  const __m256 all =
+      _mm256_add_ps(_mm256_add_ps(sums[0], sums[1]), _mm256_add_ps(sums[2], sums[3]));
+  const __m128 half = _mm_add_ps(_mm256_castps256_ps128(all), _mm256_extractf128_ps(all, 1));
+  const __m128 pair = _mm_add_ps(half, _mm_movehl_ps(half, half));
+  float sum = _mm_cvtss_f32(_mm_add_ss(pair, _mm_movehdup_ps(pair)));
+  for (; d < n; ++d) sum += a[d] * b[d];
+  return sum;
+}
+
+__attribute__((target("avx2,fma"))) void AxpyAvx2(float p, const float* x, float* y,
+                                                  std::int64_t n) {
+  const __m256 scale = _mm256_set1_ps(p);
+  std::int64_t d = 0;
+  for (; d + 8 <= n; d += 8) {
+    _mm256_storeu_ps(y + d, _mm256_fmadd_ps(scale, _mm256_loadu_ps(x + d), _mm256_loadu_ps(y + d)));
+  }
+  for (; d < n; ++d) y[d] += p * x[d];
+}
+
+#endif
+
+// y += p * x.
+void Axpy(float p, const float* x, float* y, std::int64_t n) {
+#if defined(__x86_64__)
+  if (HasAvx2()) {
+    AxpyAvx2(p, x, y, n);
+    return;
+  }
+#endif
+  for (std::int64_t d = 0; d < n; ++d) y[d] += p * x[d];
+}
+
 // Four independent partial sums, so the loop is not one long dependency chain
 // and the compiler can keep them in vector lanes.
 float Dot(const float* a, const float* b, std::int64_t n) {
+#if defined(__x86_64__)
+  if (HasAvx2()) return DotAvx2(a, b, n);
+#endif
   float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
   std::int64_t d = 0;
   for (; d + 4 <= n; d += 4) {
@@ -116,9 +174,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
     for (std::int64_t t = 0; t < len; ++t) {
       const float* v = HeadRow<T>(cache, layer, begin + t, 1, kv_offset, head_dim, row);
       for (std::int64_t g = 0; g < group; ++g) {
-        const float p = scores[g][t];
-        float* a = acc + g * head_dim;
-        for (std::int64_t d = 0; d < head_dim; ++d) a[d] += p * v[d];
+        Axpy(scores[g][t], v, acc + g * head_dim, head_dim);
       }
     }
   }

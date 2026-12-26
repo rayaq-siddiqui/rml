@@ -1,10 +1,44 @@
 #include "rml/core/dtype.h"
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
+
 #include "rml/core/check.h"
 
 namespace rml {
 
 namespace {
+
+#if defined(__x86_64__)
+
+bool HasF16c() {
+  static const bool has = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("f16c");
+  return has;
+}
+
+// These convert whole vectors and return how many elements they did.
+__attribute__((target("avx2,f16c"))) std::size_t HalfToFloatF16c(const Float16* src, float* dst,
+                                                                 std::size_t n) {
+  std::size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    const __m128i halves = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+    _mm256_storeu_ps(dst + i, _mm256_cvtph_ps(halves));
+  }
+  return i;
+}
+
+__attribute__((target("avx2,f16c"))) std::size_t FloatToHalfF16c(const float* src, Float16* dst,
+                                                                 std::size_t n) {
+  std::size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i),
+                     _mm256_cvtps_ph(_mm256_loadu_ps(src + i), _MM_FROUND_TO_NEAREST_INT));
+  }
+  return i;
+}
+
+#endif
 
 struct DTypeInfo {
   std::string_view name;
@@ -97,7 +131,11 @@ float Float16::ToFloat() const {
 }
 
 void HalfToFloat(const Float16* src, float* dst, std::size_t n) {
-  for (std::size_t i = 0; i < n; ++i) {
+  std::size_t i = 0;
+#if defined(__x86_64__)
+  if (HasF16c()) i = HalfToFloatF16c(src, dst, n);
+#endif
+  for (; i < n; ++i) {
     const std::uint32_t h = src[i].bits;
     // Exponent and mantissa shifted into f32 position, then multiplied by
     // 2^112 to rebias the exponent from 15 to 127; a subnormal half becomes
@@ -108,6 +146,14 @@ void HalfToFloat(const Float16* src, float* dst, std::size_t n) {
     if (scaled >= 65536.0f) u |= 0x7f800000u;
     dst[i] = std::bit_cast<float>(u | ((h & 0x8000u) << 16));
   }
+}
+
+void FloatToHalf(const float* src, Float16* dst, std::size_t n) {
+  std::size_t i = 0;
+#if defined(__x86_64__)
+  if (HasF16c()) i = FloatToHalfF16c(src, dst, n);
+#endif
+  for (; i < n; ++i) dst[i] = Float16::FromFloat(src[i]);
 }
 
 BFloat16 BFloat16::FromFloat(float f) {

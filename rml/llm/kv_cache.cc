@@ -73,12 +73,9 @@ void KvCache::Store(std::int64_t layer, std::int64_t position, const float* key,
     QuantizeRow(value, Row(layer, position, 1));
     return;
   }
-  Float16* k = Slot<Float16>(layer, position, 0);
-  Float16* v = Slot<Float16>(layer, position, 1);
-  for (std::int64_t i = 0; i < kv_size_; ++i) {
-    k[i] = Float16::FromFloat(key[i]);
-    v[i] = Float16::FromFloat(value[i]);
-  }
+  const auto size = static_cast<std::size_t>(kv_size_);
+  FloatToHalf(key, Slot<Float16>(layer, position, 0), size);
+  FloatToHalf(value, Slot<Float16>(layer, position, 1), size);
 }
 
 void KvCache::QuantizeRow(const float* x, std::byte* row) const {

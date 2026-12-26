@@ -58,9 +58,13 @@ struct BFloat16 {
   float ToFloat() const { return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16); }
 };
 
-// dst[i] = src[i].ToFloat() for n elements, bit for bit, in a branch-free form
-// the compiler vectorizes (attention reads an f16 KV cache through it).
+// dst[i] = src[i].ToFloat() for n elements, exactly, except that a signaling
+// NaN may come out quiet. Uses F16C where the CPU has it (attention reads an
+// f16 KV cache through this).
 void HalfToFloat(const Float16* src, float* dst, std::size_t n);
+
+// dst[i] = Float16::FromFloat(src[i]) for n elements; a NaN stays a NaN.
+void FloatToHalf(const float* src, Float16* dst, std::size_t n);
 
 inline constexpr std::size_t kQuantBlock = 32;
 

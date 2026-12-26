@@ -78,8 +78,9 @@ std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
 
 namespace {
 
-// Tokens handled per weight row at a time: their dot products sit on the stack.
-constexpr std::int64_t kTokenChunk = 64;
+// Tokens handled per weight row at a time: their dot products sit on the
+// stack. A multiple of the ten inputs a panel kernel runs together.
+constexpr std::int64_t kTokenChunk = 60;
 
 // The `n` input rows of a product, with their int8 form when the weights have
 // a quantized dot product and the caller gave scratch for it.

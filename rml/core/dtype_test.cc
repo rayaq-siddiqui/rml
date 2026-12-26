@@ -80,6 +80,27 @@ TEST(Float16, MatchesCompilerConversion) {
 }
 #endif
 
+TEST(Float16, BulkNarrowingMatchesFromFloat) {
+  // Every f32 exponent and sign, with mantissas that round down, up, to even
+  // and up into the next exponent.
+  std::vector<float> floats;
+  for (std::uint32_t top = 0; top < (1U << 9); ++top) {
+    for (const std::uint32_t mantissa : {0x0U, 0x1U, 0xFFFU, 0x1000U, 0x1001U, 0x2FFFU, 0x3000U,
+                                         0x400000U, 0x7FEFFFU, 0x7FF000U, 0x7FFFFFU}) {
+      floats.push_back(std::bit_cast<float>((top << 23) | mantissa));
+    }
+  }
+  std::vector<Float16> halves(floats.size());
+  FloatToHalf(floats.data(), halves.data(), floats.size());
+  for (std::size_t i = 0; i < floats.size(); ++i) {
+    if (std::isnan(floats[i])) {
+      EXPECT_TRUE(std::isnan(halves[i].ToFloat())) << floats[i];
+      continue;
+    }
+    EXPECT_EQ(halves[i].bits, Float16::FromFloat(floats[i]).bits) << floats[i];
+  }
+}
+
 TEST(Float16, BulkConversionMatchesToFloatForEveryHalf) {
   std::vector<Float16> halves(1 << 16);
   for (std::uint32_t b = 0; b < halves.size(); ++b) {
@@ -88,6 +109,10 @@ TEST(Float16, BulkConversionMatchesToFloatForEveryHalf) {
   std::vector<float> floats(halves.size());
   HalfToFloat(halves.data(), floats.data(), halves.size());
   for (std::size_t b = 0; b < halves.size(); ++b) {
+    if (std::isnan(halves[b].ToFloat())) {
+      EXPECT_TRUE(std::isnan(floats[b])) << std::hex << b;
+      continue;
+    }
     EXPECT_EQ(std::bit_cast<std::uint32_t>(floats[b]),
               std::bit_cast<std::uint32_t>(halves[b].ToFloat()))
         << std::hex << b;
