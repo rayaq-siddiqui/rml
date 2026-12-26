@@ -110,29 +110,42 @@ TEST_P(VecDotTest, KernelMatchesReference) {
   }
 }
 
-// Every byte at the end of its range that makes the intermediate sums largest.
+// Finite f16 scales and every other byte `byte`: at the ends of the range the
+// intermediate sums are largest.
+std::vector<std::byte> ExtremeWeights(GgmlType type, std::size_t blocks, unsigned byte) {
+  random::Generator gen(5);
+  std::vector<std::byte> w = RandomWeights(type, blocks, gen);
+  const std::size_t bytes = GgmlBlockBytes(type);
+  for (std::size_t i = 0; i < w.size(); ++i) {
+    const std::size_t at = i % bytes;
+    const bool scale = type == GgmlType::kQ6_K                              ? at >= bytes - 2
+                       : type == GgmlType::kQ4_K || type == GgmlType::kQ5_K ? at < 4
+                                                                            : at < 2;
+    if (!scale) w[i] = static_cast<std::byte>(byte);
+  }
+  return w;
+}
+
 TEST_P(VecDotTest, ExtremeValuesDoNotOverflow) {
   const GgmlType type = GetParam();
   const GgmlType act = *DotActivationType(type);
   const std::size_t blocks = 2;
   const std::size_t n = blocks * GgmlBlockElems(type);
-  random::Generator gen(5);
+  const auto in = static_cast<std::int64_t>(n);
   for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
-    std::vector<std::byte> w = RandomWeights(type, blocks, gen);
-    const std::size_t bytes = GgmlBlockBytes(type);
-    for (std::size_t i = 0; i < w.size(); ++i) {
-      const std::size_t at = i % bytes;
-      const bool scale = type == GgmlType::kQ6_K                              ? at >= bytes - 2
-                         : type == GgmlType::kQ4_K || type == GgmlType::kQ5_K ? at < 4
-                                                                              : at < 2;
-      if (!scale) w[i] = static_cast<std::byte>(byte);
-    }
+    const std::vector<std::byte> w = ExtremeWeights(type, blocks, byte);
     for (const float sign : {-1.0f, 1.0f}) {
       const std::vector<std::byte> x = Quantized(act, std::vector<float>(n, sign));
-      const auto in = static_cast<std::int64_t>(n);
-      EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), VecDotRef(type, w.data(), x.data(), in),
-                  1e-6 * Magnitude(type, w, act, x, n) + 1e-6)
+      const float expected = VecDotRef(type, w.data(), x.data(), in);
+      const double tolerance = 1e-6 * Magnitude(type, w, act, x, n) + 1e-6;
+      EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), expected, tolerance)
           << GgmlTypeName(type) << " byte " << byte << " sign " << sign;
+      for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+        if (!internal::Supports(isa)) continue;
+        EXPECT_NEAR(internal::VecDotX86(isa, type, w.data(), x.data(), in), expected, tolerance)
+            << GgmlTypeName(type) << " byte " << byte << " sign " << sign << " on instruction set "
+            << static_cast<int>(isa);
+      }
     }
   }
 }
@@ -186,30 +199,57 @@ TEST_P(VecDotTest, ZeroActivationsGiveZero) {
   EXPECT_EQ(VecDot(type, w.data(), x.data(), static_cast<std::int64_t>(n)), 0.0f);
 }
 
+// One panel of `w` against `inputs` inputs on `isa`, checked against the
+// reference.
+void ExpectPanelMatches(internal::X86Isa isa, GgmlType type, std::span<const std::byte> w,
+                        std::span<const std::byte> x, std::size_t inputs, std::size_t n) {
+  const GgmlType act = *DotActivationType(type);
+  const auto rows = static_cast<std::size_t>(kDotPanelRows);
+  const std::size_t row_bytes = w.size() / rows;
+  const std::size_t x_bytes = x.size() / inputs;
+  std::vector<float> out(inputs * rows);
+  internal::PanelDotsX86(isa, type, w.data(), row_bytes, static_cast<std::int64_t>(n), x.data(),
+                         x_bytes, static_cast<std::int64_t>(inputs), out.data());
+  for (std::size_t i = 0; i < inputs; ++i) {
+    for (std::size_t r = 0; r < rows; ++r) {
+      const std::span<const std::byte> wr = w.subspan(r * row_bytes, row_bytes);
+      const std::span<const std::byte> xi = x.subspan(i * x_bytes, x_bytes);
+      EXPECT_NEAR(out[i * rows + r],
+                  VecDotRef(type, wr.data(), xi.data(), static_cast<std::int64_t>(n)),
+                  1e-6 * Magnitude(type, wr, act, xi, n) + 1e-6)
+          << GgmlTypeName(type) << " input " << i << " of " << inputs << " row " << r
+          << " on instruction set " << static_cast<int>(isa);
+    }
+  }
+}
+
 TEST_P(VecDotTest, PanelMatchesReference) {
   const GgmlType type = GetParam();
-  if (!HasPanelDots(type)) GTEST_SKIP() << "no panel kernel on this CPU";
-  const GgmlType act = *DotActivationType(type);
   random::Generator gen(23);
-  for (const std::size_t inputs : {1, 9, 10, 23}) {
-    const std::size_t blocks = 3;
-    const std::size_t n = blocks * GgmlBlockElems(type);
-    const auto rows = static_cast<std::size_t>(kDotPanelRows);
-    const std::vector<std::byte> w = RandomWeights(type, rows * blocks, gen);
-    const std::vector<std::byte> x = Quantized(act, RandomFloats(inputs * n, gen));
-    const std::size_t row_bytes = w.size() / rows;
-    const std::size_t x_bytes = x.size() / inputs;
-    std::vector<float> out(inputs * rows);
-    PanelDots(type, w.data(), row_bytes, static_cast<std::int64_t>(n), x.data(), x_bytes,
-              static_cast<std::int64_t>(inputs), out.data());
-    for (std::size_t i = 0; i < inputs; ++i) {
-      for (std::size_t r = 0; r < rows; ++r) {
-        const std::span<const std::byte> wr(w.data() + r * row_bytes, row_bytes);
-        const std::span<const std::byte> xi(x.data() + i * x_bytes, x_bytes);
-        EXPECT_NEAR(out[i * rows + r],
-                    VecDotRef(type, wr.data(), xi.data(), static_cast<std::int64_t>(n)),
-                    1e-6 * Magnitude(type, wr, act, xi, n))
-            << GgmlTypeName(type) << " input " << i << " of " << inputs << " row " << r;
+  const std::size_t blocks = 3;
+  const std::size_t n = blocks * GgmlBlockElems(type);
+  for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+    if (!internal::Supports(isa) || !internal::HasPanelDotsX86(isa, type)) continue;
+    for (const std::size_t inputs : {1, 9, 10, 23}) {
+      const std::vector<std::byte> w = RandomWeights(type, 16 * blocks, gen);
+      const std::vector<std::byte> x =
+          Quantized(*DotActivationType(type), RandomFloats(inputs * n, gen));
+      ExpectPanelMatches(isa, type, w, x, inputs, n);
+    }
+  }
+}
+
+TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
+  const GgmlType type = GetParam();
+  const std::size_t n = GgmlBlockElems(type);
+  for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+    if (!internal::Supports(isa) || !internal::HasPanelDotsX86(isa, type)) continue;
+    for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
+      const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
+      for (const float sign : {-1.0f, 1.0f}) {
+        const std::vector<std::byte> x =
+            Quantized(*DotActivationType(type), std::vector<float>(6 * n, sign));
+        ExpectPanelMatches(isa, type, w, x, 6, n);
       }
     }
   }

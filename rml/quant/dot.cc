@@ -366,11 +366,13 @@ float VecDot(GgmlType weight, const std::byte* w, const std::byte* x, std::int64
 
 static_assert(kDotPanelRows == internal::kPanelRows);
 
-bool HasPanelDots(GgmlType weight) { return internal::HasPanelDotsX86(weight); }
+bool HasPanelDots(GgmlType weight) {
+  return internal::HasPanelDotsX86(internal::BestX86Isa(), weight);
+}
 
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
-  internal::PanelDotsX86(weight, rows, row_bytes, cols, x, x_bytes, n, out);
+  internal::PanelDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, x, x_bytes, n, out);
 }
 
 float VecDotRef(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n) {

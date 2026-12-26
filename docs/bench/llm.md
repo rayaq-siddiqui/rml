@@ -32,18 +32,34 @@ A reply reads every weight from memory once per token, so its speed is memory ba
 prefetching across the hardware prefetcher's 4 KiB page limit is what passed llama.cpp. See the
 comments in `rml/quant/dot_x86.cc`. (The two middle rows are single runs, on shorter prompts.)
 
+## AVX2 only, as on most desktops
+
+The same VM type on another day (2.30 GHz, so slower throughout), 2026-12-26, median of three
+alternating runs. "AVX2" limits rml with `RML_X86_ISA=avx2` and builds llama.cpp with
+`-DGGML_NATIVE=OFF` and AVX2, FMA, F16C and BMI2 on.
+
+| | rml | llama.cpp | rml / llama.cpp |
+|---|---|---|---|
+| AVX2, 172-token prompt | 20.3 tok/s | 14.3 tok/s | 1.42x |
+| AVX2, 24-token reply | 5.5 tok/s | 4.8 tok/s | 1.14x |
+| Everything the CPU has, prompt | 39.3 tok/s | 37.9 tok/s | 1.04x |
+| Everything the CPU has, reply | 5.9 tok/s | 3.8 tok/s | 1.55x |
+
+This is a server CPU running AVX2 code, not a desktop: core count, clock and memory differ.
+
 ## Does it say the same thing?
 
-Every kernel is tested against its scalar reference, and greedy text is identical before and
-after these changes. Against llama.cpp, a 48-token greedy reply agreed until a near-tie
-(" because" 36.86, " due" 36.74 in llama.cpp's logits; the next candidate is at 31.95) and
-continued with the other word. The two engines round differently, so such ties can go either way.
+Every kernel is tested against its scalar reference. A 48-token greedy reply is the same from
+the scalar, AVX2 and AVX-512 kernels and from llama.cpp except at one near-tie: after "The sky
+appears blue", llama.cpp and rml's scalar and AVX2 kernels continue " because", rml's AVX-512
+kernels and its build before this work " due". Llama.cpp puts the two 0.1 to 1 apart, depending
+on how the prompt is batched, with the next candidate about 5 lower. The order of f32 additions
+is enough to tip such a tie.
 
 ## Limits
 
-One model, one machine and short contexts. The AVX2 kernels (CPUs without AVX-512 VNNI) are
-tested under QEMU but not timed, and prompts there still go row by row, so expect slower prompts
-than llama.cpp. Q8_0 and Q4_0 weights have fast dot products but no panels yet.
+One model, short contexts and no real desktop yet. Q8_0 and Q4_0 weights have fast dot products
+but no panels, so their prompts go row by row.
 
 ## Reproduce
 

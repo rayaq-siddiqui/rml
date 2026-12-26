@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <span>
+#include <string_view>
 #include <type_traits>
 
 #include "rml/core/check.h"
@@ -163,29 +165,57 @@ RML_AVX2 inline __m256i FifthBitAvx2(__m256i qh, int bit) {
   return _mm256_and_si256(set, _mm256_set1_epi8(16));
 }
 
-template <class Block, bool kFifthBit>
+// Elements 32 k to 32 k + 31 of a block as unsigned bytes, in order.
+RML_AVX2 inline __m256i UnpackNibbles32(const std::uint8_t* qs, int k) {
+  const __m256i packed = Load256(qs + 32 * (k / 2));
+  return _mm256_and_si256(k % 2 == 0 ? packed : _mm256_srli_epi16(packed, 4),
+                          _mm256_set1_epi8(0xF));
+}
+
+RML_AVX2 inline __m256i Unpack32(const BlockQ4_K& w, int k) { return UnpackNibbles32(w.qs, k); }
+
+RML_AVX2 inline __m256i Unpack32(const BlockQ5_K& w, int k) {
+  return _mm256_or_si256(UnpackNibbles32(w.qs, k), FifthBitAvx2(Load256(w.qh), k));
+}
+
+// Quarter k % 4 of a 128-element half keeps its top bits in that bit pair of
+// the half's qh bytes; quarters 0 and 1 are the low nibbles of ql.
+RML_AVX2 inline __m256i Unpack32(const BlockQ6_K& w, int k) {
+  const __m256i qh = Load256(w.qh + 32 * (k / 4));
+  __m256i low = Load256(w.ql + 64 * (k / 4) + 32 * (k % 2));
+  __m256i high = qh;
+  switch (k % 4) {
+    case 0:
+      high = _mm256_slli_epi16(qh, 4);
+      break;
+    case 1:
+      high = _mm256_slli_epi16(qh, 2);
+      break;
+    case 2:
+      low = _mm256_srli_epi16(low, 4);
+      break;
+    default:
+      low = _mm256_srli_epi16(low, 4);
+      high = _mm256_srli_epi16(qh, 2);
+  }
+  return _mm256_or_si256(_mm256_and_si256(low, _mm256_set1_epi8(0xF)),
+                         _mm256_and_si256(high, _mm256_set1_epi8(0x30)));
+}
+
+template <class Block>
 RML_AVX2 float DotWithMinsAvx2(const std::byte* w, const std::byte* x, std::int64_t nb) {
   const Block* wb = Blocks<Block>(w);
   const BlockQ8_K* xb = Blocks<BlockQ8_K>(x);
-  const __m256i low4 = _mm256_set1_epi8(0xF);
   __m256 acc = _mm256_setzero_ps();
   __m256 acc_mins = _mm256_setzero_ps();
   for (std::int64_t b = 0; b < nb; ++b) {
     PrefetchAhead(wb + b);
-    ScalesMins sm = UnpackScalesMins(wb[b].scales);
+    const ScalesMins sm = UnpackScalesMins(wb[b].scales);
     __m256i sum = _mm256_setzero_si256();
-    for (int c = 0; c < 4; ++c) {
-      const __m256i packed = Load256(wb[b].qs + 32 * c);
-      __m256i lo = _mm256_and_si256(packed, low4);
-      __m256i hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), low4);
-      if constexpr (kFifthBit) {
-        const __m256i qh = Load256(wb[b].qh);
-        lo = _mm256_or_si256(lo, FifthBitAvx2(qh, 2 * c));
-        hi = _mm256_or_si256(hi, FifthBitAvx2(qh, 2 * c + 1));
-      }
-      sum = _mm256_add_epi32(sum, ScaledDotAvx2(lo, xb[b].qs + 64 * c, sm.scales));
-      sum = _mm256_add_epi32(sum, ScaledDotAvx2(hi, xb[b].qs + 64 * c + 32, sm.scales >> 8));
-      sm.scales >>= 16;
+#pragma GCC unroll 8
+    for (int k = 0; k < 8; ++k) {
+      sum = _mm256_add_epi32(
+          sum, ScaledDotAvx2(Unpack32(wb[b], k), xb[b].qs + 32 * k, sm.scales >> (8 * k)));
     }
     acc = _mm256_fmadd_ps(_mm256_set1_ps(xb[b].d * ToF32(wb[b].d)), _mm256_cvtepi32_ps(sum), acc);
     acc_mins = _mm256_fmadd_ps(_mm256_set1_ps(xb[b].d * ToF32(wb[b].dmin)),
@@ -197,35 +227,18 @@ RML_AVX2 float DotWithMinsAvx2(const std::byte* w, const std::byte* x, std::int6
 RML_AVX2 float DotQ6_KAvx2(const std::byte* w, const std::byte* x, std::int64_t nb) {
   const BlockQ6_K* wb = Blocks<BlockQ6_K>(w);
   const BlockQ8_K* xb = Blocks<BlockQ8_K>(x);
-  const __m256i low4 = _mm256_set1_epi8(0xF);
-  const __m256i top2 = _mm256_set1_epi8(0x30);
   __m256 acc = _mm256_setzero_ps();
   for (std::int64_t b = 0; b < nb; ++b) {
     PrefetchAhead(wb + b);
     const __m256i scales = _mm256_cvtepi8_epi16(Load128(wb[b].scales));
     const __m256i offset = _mm256_slli_epi32(_mm256_madd_epi16(scales, Load256(xb[b].bsums)), 5);
     __m256i sum = _mm256_sub_epi32(_mm256_setzero_si256(), offset);
-    for (int half = 0; half < 2; ++half) {
-      const __m256i ql0 = Load256(wb[b].ql + 64 * half);
-      const __m256i ql1 = Load256(wb[b].ql + 64 * half + 32);
-      const __m256i qh = Load256(wb[b].qh + 32 * half);
-      const __m256i q[4] = {
-          _mm256_or_si256(_mm256_and_si256(ql0, low4),
-                          _mm256_and_si256(_mm256_slli_epi16(qh, 4), top2)),
-          _mm256_or_si256(_mm256_and_si256(ql1, low4),
-                          _mm256_and_si256(_mm256_slli_epi16(qh, 2), top2)),
-          _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(ql0, 4), low4),
-                          _mm256_and_si256(qh, top2)),
-          _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi16(ql1, 4), low4),
-                          _mm256_and_si256(_mm256_srli_epi16(qh, 2), top2)),
-      };
-      for (int k = 0; k < 4; ++k) {
-        const int first = 4 * half + k;
-        const __m256i pairs = _mm256_maddubs_epi16(q[k], Load256(xb[b].qs + 32 * first));
-        const __m256i scale = _mm256_set_m128i(_mm_set1_epi16(wb[b].scales[2 * first + 1]),
-                                               _mm_set1_epi16(wb[b].scales[2 * first]));
-        sum = _mm256_add_epi32(sum, _mm256_madd_epi16(pairs, scale));
-      }
+#pragma GCC unroll 8
+    for (int k = 0; k < 8; ++k) {
+      const __m256i pairs = _mm256_maddubs_epi16(Unpack32(wb[b], k), Load256(xb[b].qs + 32 * k));
+      const __m256i scale = _mm256_set_m128i(_mm_set1_epi16(wb[b].scales[2 * k + 1]),
+                                             _mm_set1_epi16(wb[b].scales[2 * k]));
+      sum = _mm256_add_epi32(sum, _mm256_madd_epi16(pairs, scale));
     }
     acc = _mm256_fmadd_ps(_mm256_set1_ps(xb[b].d * ToF32(wb[b].d)), _mm256_cvtepi32_ps(sum), acc);
   }
@@ -407,17 +420,25 @@ RML_AVX512 float DotQ6_KVnni(const std::byte* w, const std::byte* x, std::int64_
 // input reuses the unpacked 16 KiB from L1, and a sub-block's scales cost one
 // multiply per 16 rows.
 //
-// A tile runs kPanelInputs inputs together: `vpdpbusd` takes 5 cycles and
+// AVX-512: a tile runs kPanelInputs inputs together: `vpdpbusd` takes 5 cycles and
 // starts two a cycle, so about ten sums must be in flight. Registers: 10
 // sums, 10 block totals, one weight vector.
+//
+// AVX2: a vector holds 8 rows, so a panel is two halves. `vpmaddubsw` sums
+// pairs into int16, where 8 groups of Q4_K, 4 of Q5_K or 2 of Q6_K products
+// fit before one `vpmaddwd` applies the scale and widens to int32. Registers
+// for kPanelInputsAvx2 = 6 inputs: 6 int16 sums, 6 totals, one weight vector,
+// one broadcast input, one scale vector; one spare.
 
 constexpr int kGroups = static_cast<int>(kSuperBlock) / 4;
 constexpr int kPanelInputs = 10;
+constexpr int kPanelInputsAvx2 = 6;
 
 struct alignas(64) PanelBlock {
-  std::uint8_t q[kGroups][64];     // [group][row][element]
-  std::int32_t scales[16][16];     // [sub-block][row]
-  std::int16_t offsets[8][16][2];  // [pair of 16-value sums][row][sum]
+  std::uint8_t q[kGroups][64];       // [group][row][element]
+  std::int32_t scales[16][16];       // [sub-block][row], for AVX-512
+  std::int16_t scales16[16][16][2];  // the same, each twice, for AVX2
+  std::int16_t offsets[8][16][2];    // [pair of 16-value sums][row][sum]
   float d[16];
   float d_offset[16];
 };
@@ -452,11 +473,35 @@ RML_AVX512 inline void Transpose16(__m512i (&r)[16]) {
   for (int i = 0; i < 16; ++i) r[i] = t[i];
 }
 
+// Row r's word g becomes word r of vector g.
+RML_AVX2 inline void Transpose8(__m256i (&r)[8]) {
+  __m256i t[8];
+#pragma GCC unroll 4
+  for (int i = 0; i < 8; i += 2) {
+    t[i] = _mm256_unpacklo_epi32(r[i], r[i + 1]);
+    t[i + 1] = _mm256_unpackhi_epi32(r[i], r[i + 1]);
+  }
+#pragma GCC unroll 2
+  for (int i = 0; i < 8; i += 4) {
+    r[i] = _mm256_unpacklo_epi64(t[i], t[i + 2]);
+    r[i + 1] = _mm256_unpackhi_epi64(t[i], t[i + 2]);
+    r[i + 2] = _mm256_unpacklo_epi64(t[i + 1], t[i + 3]);
+    r[i + 3] = _mm256_unpackhi_epi64(t[i + 1], t[i + 3]);
+  }
+#pragma GCC unroll 4
+  for (int i = 0; i < 4; ++i) {
+    t[i] = _mm256_permute2x128_si256(r[i], r[i + 4], 0x20);
+    t[i + 4] = _mm256_permute2x128_si256(r[i], r[i + 4], 0x31);
+  }
+#pragma GCC unroll 8
+  for (int i = 0; i < 8; ++i) r[i] = t[i];
+}
+
 template <class Block>
-RML_AVX512 void PackPanelBlock(const std::byte* rows, std::size_t row_bytes, std::int64_t b,
-                               PanelBlock& out) {
-  const Block* blocks[kPanelRows];
-  for (std::size_t r = 0; r < kPanelRows; ++r) blocks[r] = Blocks<Block>(rows + r * row_bytes) + b;
+using PanelBlocks = const Block* [kPanelRows];
+
+template <class Block>
+RML_AVX512 void PackWeightsVnni(const PanelBlocks<Block>& blocks, PanelBlock& out) {
   for (int c = 0; c < 4; ++c) {
     __m512i words[16];
 #pragma GCC unroll 16
@@ -465,13 +510,39 @@ RML_AVX512 void PackPanelBlock(const std::byte* rows, std::size_t row_bytes, std
 #pragma GCC unroll 16
     for (int g = 0; g < 16; ++g) _mm512_store_si512(out.q[16 * c + g], words[g]);
   }
+}
+
+template <class Block>
+RML_AVX2 void PackWeightsAvx2(const PanelBlocks<Block>& blocks, PanelBlock& out) {
+  for (int half = 0; half < 2; ++half) {
+#pragma GCC unroll 8
+    for (int k = 0; k < 8; ++k) {
+      __m256i words[8];
+#pragma GCC unroll 8
+      for (int r = 0; r < 8; ++r) words[r] = Unpack32(*blocks[8 * half + r], k);
+      Transpose8(words);
+#pragma GCC unroll 8
+      for (int g = 0; g < 8; ++g) {
+        _mm256_store_si256(reinterpret_cast<__m256i*>(out.q[8 * k + g] + 32 * half), words[g]);
+      }
+    }
+  }
+}
+
+template <class Block>
+RML_AVX2 void PackScales(const PanelBlocks<Block>& blocks, PanelBlock& out) {
+  const auto set_scale = [&out](int s, int r, int scale) {
+    out.scales[s][r] = scale;
+    out.scales16[s][r][0] = static_cast<std::int16_t>(scale);
+    out.scales16[s][r][1] = static_cast<std::int16_t>(scale);
+  };
   for (int r = 0; r < 16; ++r) {
     const Block& w = *blocks[r];
     out.d[r] = ToF32(w.d);
     if constexpr (std::is_same_v<Block, BlockQ6_K>) {
       out.d_offset[r] = 32.0f * out.d[r];
       for (int s = 0; s < 16; ++s) {
-        out.scales[s][r] = w.scales[s];
+        set_scale(s, r, w.scales[s]);
         out.offsets[s / 2][r][s % 2] = w.scales[s];
       }
     } else {
@@ -479,7 +550,7 @@ RML_AVX512 void PackPanelBlock(const std::byte* rows, std::size_t row_bytes, std
       const ScalesMins sm = UnpackScalesMins(w.scales);
       for (int s = 0; s < 8; ++s) {
         const auto min = static_cast<std::int16_t>((sm.mins >> (8 * s)) & 0xFF);
-        out.scales[s][r] = static_cast<std::int32_t>((sm.scales >> (8 * s)) & 0xFF);
+        set_scale(s, r, static_cast<int>((sm.scales >> (8 * s)) & 0xFF));
         out.offsets[s][r][0] = min;
         out.offsets[s][r][1] = min;
       }
@@ -538,28 +609,124 @@ RML_AVX512 void PanelTile(const PanelBlock& w, const std::byte* x, std::size_t x
   }
 }
 
+RML_AVX2 inline __m256i BroadcastWord256(const void* p) {
+  std::int32_t word;
+  std::memcpy(&word, p, sizeof(word));
+  return _mm256_set1_epi32(word);
+}
+
+RML_AVX2 inline __m256i Load256Aligned(const void* p) {
+  return _mm256_load_si256(static_cast<const __m256i*>(p));
+}
+
+// PanelTile for rows 8 half to 8 half + 7. `kFlush` groups fit in int16.
+template <int kInputs, int kSubBlocks, int kFlush>
+RML_AVX2 void PanelTileAvx2(const PanelBlock& w, int half, const std::byte* x, std::size_t x_bytes,
+                            float* out) {
+  constexpr int kSubGroups = kGroups / kSubBlocks;
+  const BlockQ8_K* xs[kInputs];
+  __m256i total[kInputs];
+#pragma GCC unroll 6
+  for (int i = 0; i < kInputs; ++i) {
+    xs[i] = Blocks<BlockQ8_K>(x + static_cast<std::size_t>(i) * x_bytes);
+    total[i] = _mm256_setzero_si256();
+  }
+  for (int first = 0; first < kGroups; first += kFlush) {
+    __m256i sum[kInputs];
+#pragma GCC unroll 6
+    for (int i = 0; i < kInputs; ++i) sum[i] = _mm256_setzero_si256();
+#pragma GCC unroll 8
+    for (int g = first; g < first + kFlush; ++g) {
+      const __m256i q = Load256Aligned(w.q[g] + 32 * half);
+#pragma GCC unroll 6
+      for (int i = 0; i < kInputs; ++i) {
+        sum[i] =
+            _mm256_add_epi16(sum[i], _mm256_maddubs_epi16(q, BroadcastWord256(xs[i]->qs + 4 * g)));
+      }
+    }
+    const __m256i scales = Load256Aligned(w.scales16[first / kSubGroups][8 * half]);
+#pragma GCC unroll 6
+    for (int i = 0; i < kInputs; ++i) {
+      total[i] = _mm256_add_epi32(total[i], _mm256_madd_epi16(sum[i], scales));
+    }
+  }
+#pragma GCC unroll 6
+  for (int i = 0; i < kInputs; ++i) {
+    __m256i offset = _mm256_setzero_si256();
+#pragma GCC unroll 8
+    for (int j = 0; j < 8; ++j) {
+      offset = _mm256_add_epi32(offset, _mm256_madd_epi16(Load256Aligned(w.offsets[j][8 * half]),
+                                                          BroadcastWord256(xs[i]->bsums + 2 * j)));
+    }
+    const __m256 dot = _mm256_fmsub_ps(
+        _mm256_cvtepi32_ps(total[i]), _mm256_load_ps(w.d + 8 * half),
+        _mm256_mul_ps(_mm256_cvtepi32_ps(offset), _mm256_load_ps(w.d_offset + 8 * half)));
+    float* o = out + static_cast<std::size_t>(i) * kPanelRows + 8 * half;
+    _mm256_storeu_ps(o, _mm256_fmadd_ps(dot, _mm256_set1_ps(xs[i]->d), _mm256_loadu_ps(o)));
+  }
+}
+
+// Groups of four products that `vpmaddubsw` can sum in int16, two to a lane:
+// 2 * max q * 127 each.
 template <class Block>
-RML_AVX512 void PanelDotsVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
-                              const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
+constexpr int kFlushGroups = std::is_same_v<Block, BlockQ4_K>   ? 8
+                             : std::is_same_v<Block, BlockQ5_K> ? 4
+                                                                : 2;
+
+template <class Block, bool kVnni>
+void PanelDots(const std::byte* rows, std::size_t row_bytes, std::int64_t nb, const std::byte* x,
+               std::size_t x_bytes, std::int64_t n, float* out) {
   constexpr int kSubBlocks = std::is_same_v<Block, BlockQ6_K> ? 16 : 8;
+  constexpr int kFlush = kFlushGroups<Block>;
   std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
   PanelBlock w;
   for (std::int64_t b = 0; b < nb; ++b) {
-    PackPanelBlock<Block>(rows, row_bytes, b, w);
-    const std::byte* xb = x + static_cast<std::size_t>(b) * sizeof(BlockQ8_K);
-    std::int64_t i = 0;
-    for (; i + kPanelInputs <= n; i += kPanelInputs) {
-      PanelTile<kPanelInputs, kSubBlocks>(w, xb + static_cast<std::size_t>(i) * x_bytes, x_bytes,
-                                          out + i * static_cast<std::int64_t>(kPanelRows));
+    const Block* blocks[kPanelRows];
+    for (std::size_t r = 0; r < kPanelRows; ++r) {
+      blocks[r] = Blocks<Block>(rows + r * row_bytes) + b;
     }
-    for (; i + 4 <= n; i += 4) {
-      PanelTile<4, kSubBlocks>(w, xb + static_cast<std::size_t>(i) * x_bytes, x_bytes,
-                               out + i * static_cast<std::int64_t>(kPanelRows));
+    PackScales<Block>(blocks, w);
+    const auto input = [&](std::int64_t i) {
+      return x + static_cast<std::size_t>(b) * sizeof(BlockQ8_K) +
+             static_cast<std::size_t>(i) * x_bytes;
+    };
+    const auto output = [&](std::int64_t i) {
+      return out + i * static_cast<std::int64_t>(kPanelRows);
+    };
+    if constexpr (kVnni) {
+      PackWeightsVnni<Block>(blocks, w);
+      std::int64_t i = 0;
+      for (; i + kPanelInputs <= n; i += kPanelInputs) {
+        PanelTile<kPanelInputs, kSubBlocks>(w, input(i), x_bytes, output(i));
+      }
+      for (; i + 4 <= n; i += 4) PanelTile<4, kSubBlocks>(w, input(i), x_bytes, output(i));
+      for (; i < n; ++i) PanelTile<1, kSubBlocks>(w, input(i), x_bytes, output(i));
+    } else {
+      PackWeightsAvx2<Block>(blocks, w);
+      for (int half = 0; half < 2; ++half) {
+        std::int64_t i = 0;
+        for (; i + kPanelInputsAvx2 <= n; i += kPanelInputsAvx2) {
+          PanelTileAvx2<kPanelInputsAvx2, kSubBlocks, kFlush>(w, half, input(i), x_bytes,
+                                                              output(i));
+        }
+        for (; i + 2 <= n; i += 2) {
+          PanelTileAvx2<2, kSubBlocks, kFlush>(w, half, input(i), x_bytes, output(i));
+        }
+        for (; i < n; ++i) {
+          PanelTileAvx2<1, kSubBlocks, kFlush>(w, half, input(i), x_bytes, output(i));
+        }
+      }
     }
-    for (; i < n; ++i) {
-      PanelTile<1, kSubBlocks>(w, xb + static_cast<std::size_t>(i) * x_bytes, x_bytes,
-                               out + i * static_cast<std::int64_t>(kPanelRows));
-    }
+  }
+}
+
+template <class Block>
+void PanelDotsFor(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
+                  const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
+  if (isa == X86Isa::kAvx512Vnni) {
+    PanelDots<Block, true>(rows, row_bytes, nb, x, x_bytes, n, out);
+  } else {
+    PanelDots<Block, false>(rows, row_bytes, nb, x, x_bytes, n, out);
   }
 }
 
@@ -581,9 +748,13 @@ bool Supports(X86Isa isa) {
 }
 
 X86Isa BestX86Isa() {
-  static const X86Isa best = Supports(X86Isa::kAvx512Vnni) ? X86Isa::kAvx512Vnni
-                             : Supports(X86Isa::kAvx2)     ? X86Isa::kAvx2
-                                                           : X86Isa::kNone;
+  static const X86Isa best = [] {
+    const char* limit = std::getenv("RML_X86_ISA");
+    const std::string_view cap = limit == nullptr ? "" : limit;
+    if (cap == "none") return X86Isa::kNone;
+    if (cap != "avx2" && Supports(X86Isa::kAvx512Vnni)) return X86Isa::kAvx512Vnni;
+    return Supports(X86Isa::kAvx2) ? X86Isa::kAvx2 : X86Isa::kNone;
+  }();
   return best;
 }
 
@@ -598,11 +769,9 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
     case GgmlType::kQ4_0:
       return vnni ? DotQ4_0Vnni(w, x, nb) : DotQ4_0Avx2(w, x, nb);
     case GgmlType::kQ4_K:
-      return vnni ? DotWithMinsVnni<BlockQ4_K>(w, x, nb)
-                  : DotWithMinsAvx2<BlockQ4_K, false>(w, x, nb);
+      return vnni ? DotWithMinsVnni<BlockQ4_K>(w, x, nb) : DotWithMinsAvx2<BlockQ4_K>(w, x, nb);
     case GgmlType::kQ5_K:
-      return vnni ? DotWithMinsVnni<BlockQ5_K>(w, x, nb)
-                  : DotWithMinsAvx2<BlockQ5_K, true>(w, x, nb);
+      return vnni ? DotWithMinsVnni<BlockQ5_K>(w, x, nb) : DotWithMinsAvx2<BlockQ5_K>(w, x, nb);
     case GgmlType::kQ6_K:
       return vnni ? DotQ6_KVnni(w, x, nb) : DotQ6_KAvx2(w, x, nb);
     default:
@@ -611,21 +780,22 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
   }
 }
 
-bool HasPanelDotsX86(GgmlType weight) {
-  return BestX86Isa() == X86Isa::kAvx512Vnni &&
+bool HasPanelDotsX86(X86Isa isa, GgmlType weight) {
+  return isa != X86Isa::kNone &&
          (weight == GgmlType::kQ4_K || weight == GgmlType::kQ5_K || weight == GgmlType::kQ6_K);
 }
 
-void PanelDotsX86(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-                  const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
-  RML_DCHECK(HasPanelDotsX86(weight), "no panel kernel");
+void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
+                  std::int64_t cols, const std::byte* x, std::size_t x_bytes, std::int64_t n,
+                  float* out) {
+  RML_DCHECK(HasPanelDotsX86(isa, weight), "no panel kernel");
   const std::int64_t nb = cols / static_cast<std::int64_t>(kSuperBlock);
   if (weight == GgmlType::kQ4_K) {
-    PanelDotsVnni<BlockQ4_K>(rows, row_bytes, nb, x, x_bytes, n, out);
+    PanelDotsFor<BlockQ4_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
   } else if (weight == GgmlType::kQ5_K) {
-    PanelDotsVnni<BlockQ5_K>(rows, row_bytes, nb, x, x_bytes, n, out);
+    PanelDotsFor<BlockQ5_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
   } else {
-    PanelDotsVnni<BlockQ6_K>(rows, row_bytes, nb, x, x_bytes, n, out);
+    PanelDotsFor<BlockQ6_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
   }
 }
 
@@ -646,9 +816,9 @@ float VecDotX86(X86Isa, GgmlType, const std::byte*, const std::byte*, std::int64
   return 0.0f;
 }
 
-bool HasPanelDotsX86(GgmlType) { return false; }
+bool HasPanelDotsX86(X86Isa, GgmlType) { return false; }
 
-void PanelDotsX86(GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
+void PanelDotsX86(X86Isa, GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
                   std::size_t, std::int64_t, float*) {
   RML_CHECK(false, "no x86 kernels");
 }
