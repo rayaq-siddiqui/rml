@@ -76,6 +76,9 @@ std::vector<float> Dequantized(GgmlType type, std::span<const std::byte> data, s
   return out;
 }
 
+constexpr internal::X86Isa kX86Isas[] = {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni,
+                                         internal::X86Isa::kAmxInt8};
+
 class VecDotTest : public ::testing::TestWithParam<GgmlType> {};
 
 // The magnitude of a dot product's terms, which bounds the rounding of any
@@ -103,7 +106,7 @@ TEST_P(VecDotTest, KernelMatchesReference) {
     const float expected = VecDotRef(type, w.data(), x.data(), in);
     EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), expected, tolerance)
         << GgmlTypeName(type) << " x " << n;
-    for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+    for (const auto isa : kX86Isas) {
       if (!internal::Supports(isa)) continue;
       EXPECT_NEAR(internal::VecDotX86(isa, type, w.data(), x.data(), in), expected, tolerance)
           << GgmlTypeName(type) << " x " << n << " on instruction set " << static_cast<int>(isa);
@@ -141,7 +144,7 @@ TEST_P(VecDotTest, ExtremeValuesDoNotOverflow) {
       const double tolerance = 1e-6 * Magnitude(type, w, act, x, n) + 1e-6;
       EXPECT_NEAR(VecDot(type, w.data(), x.data(), in), expected, tolerance)
           << GgmlTypeName(type) << " byte " << byte << " sign " << sign;
-      for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+      for (const auto isa : kX86Isas) {
         if (!internal::Supports(isa)) continue;
         EXPECT_NEAR(internal::VecDotX86(isa, type, w.data(), x.data(), in), expected, tolerance)
             << GgmlTypeName(type) << " byte " << byte << " sign " << sign << " on instruction set "
@@ -227,11 +230,12 @@ void ExpectPanelMatches(internal::X86Isa isa, GgmlType type, std::span<const std
 TEST_P(VecDotTest, PanelMatchesReference) {
   const GgmlType type = GetParam();
   random::Generator gen(23);
-  const std::size_t blocks = 11;  // more than a 32-element-block panel packs at once
+  // More 32-element blocks than any kernel takes at once.
+  const std::size_t blocks = GgmlBlockElems(type) == 32 ? 41 : 3;
   const std::size_t n = blocks * GgmlBlockElems(type);
-  for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+  for (const auto isa : kX86Isas) {
     if (!internal::Supports(isa) || !internal::HasPanelDotsX86(isa, type)) continue;
-    for (const std::size_t inputs : {1, 9, 10, 23}) {
+    for (const std::size_t inputs : {1, 3, 4, 9, 16, 23, 60, 64, 85}) {
       const std::vector<std::byte> w = RandomWeights(type, 16 * blocks, gen);
       const std::vector<std::byte> x =
           Quantized(*DotActivationType(type), RandomFloats(inputs * n, gen));
@@ -243,7 +247,7 @@ TEST_P(VecDotTest, PanelMatchesReference) {
 TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
   const GgmlType type = GetParam();
   const std::size_t n = GgmlBlockElems(type);
-  for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
+  for (const auto isa : kX86Isas) {
     if (!internal::Supports(isa) || !internal::HasPanelDotsX86(isa, type)) continue;
     for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
       const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
@@ -251,6 +255,7 @@ TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
         const std::vector<std::byte> x =
             Quantized(*DotActivationType(type), std::vector<float>(6 * n, sign));
         ExpectPanelMatches(isa, type, w, x, 6, n);
+        ExpectPanelMatches(isa, type, w, std::span(x).first(x.size() / 6), 1, n);
       }
     }
   }

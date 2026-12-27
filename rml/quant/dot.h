@@ -51,8 +51,8 @@ bool HasPanelDots(GgmlType weight);
 
 // out[i * kDotPanelRows + r] = VecDot of weight row r and input i, up to f32
 // rounding, for kDotPanelRows rows `row_bytes` apart and `n` inputs `x_bytes`
-// apart, `cols` elements each. Rearranging the rows costs a few dot products'
-// time, so it pays from a handful of inputs on.
+// apart, `cols` elements each. A handful of inputs or more get the rows
+// rearranged for them; fewer read the rows in place.
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
 

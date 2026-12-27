@@ -79,8 +79,8 @@ std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
 namespace {
 
 // Tokens handled per weight row at a time: their dot products sit on the
-// stack. A multiple of the ten inputs a panel kernel runs together.
-constexpr std::int64_t kTokenChunk = 60;
+// stack. Four AMX tiles of 16 inputs.
+constexpr std::int64_t kTokenChunk = 64;
 
 // The `n` input rows of a product, with their int8 form when the weights have
 // a quantized dot product and the caller gave scratch for it.
@@ -149,16 +149,13 @@ void RowDots(const WeightMatrix& w, std::int64_t r, const Input& in, std::int64_
 
 // Rows handled together: a panel when the weights have a panel kernel.
 constexpr std::int64_t kRowBlock = quant::kDotPanelRows;
-// Rearranging a panel costs about three inputs' row-by-row dot products.
-constexpr std::int64_t kMinPanelInputs = 4;
 
 // out[(t - t0) * kRowBlock + r - r0] = input t · row r of w, for up to
 // kRowBlock rows from r0 and t in [t0, t1), at most kTokenChunk of them.
 void BlockDots(const WeightMatrix& w, std::int64_t r0, std::int64_t r1, const Input& in,
                std::int64_t t0, std::int64_t t1, float* out) {
   const std::int64_t n = t1 - t0;
-  if (in.quantized != nullptr && r1 - r0 == kRowBlock && n >= kMinPanelInputs &&
-      quant::HasPanelDots(w.type)) {
+  if (in.quantized != nullptr && r1 - r0 == kRowBlock && quant::HasPanelDots(w.type)) {
     quant::PanelDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
                      in.quantized + static_cast<std::size_t>(t0) * in.quantized_row_bytes,
                      in.quantized_row_bytes, n, out);

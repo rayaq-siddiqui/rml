@@ -19,12 +19,13 @@ enum class X86Isa {
   kNone,        // not x86-64, or older than AVX2
   kAvx2,        // AVX2, FMA and F16C: Haswell (2013) and Zen on
   kAvx512Vnni,  // AVX-512 F/BW/DQ/VL and VNNI: Ice Lake and Zen 4 on
+  kAmxInt8,     // those and AMX tiles with int8 products: Sapphire Rapids on
 };
 
 bool Supports(X86Isa isa);
 
-// The best supported set; checked once. RML_X86_ISA=avx2 or none in the
-// environment caps it, to time or debug what an older CPU would run.
+// The best supported set; checked once. RML_X86_ISA=avx512, avx2 or none in
+// the environment caps it, to time or debug what an older CPU would run.
 X86Isa BestX86Isa();
 
 // VecDot with `isa`'s kernel. `isa` must be supported and not kNone, and
