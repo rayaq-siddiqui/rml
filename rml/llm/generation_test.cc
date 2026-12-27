@@ -163,5 +163,38 @@ TEST(SessionTest, ResetForgetsTheContext) {
   EXPECT_EQ(session.stats().reused_tokens, 0);
 }
 
+// Greedy and sampled replies are those of a session that guesses nothing.
+TEST(SessionTest, DraftsDoNotChangeTheReply) {
+  DecoderLM model = LoadModel();
+  DecoderLM draft = model.DraftCopy();
+  Expected<DecoderLM> other = DecoderLM::Load("rml/llm/testdata/models/llama.gguf");
+  ASSERT_TRUE(other.has_value());
+  const std::vector<TokenId> prompt = {5, 6, 7, 8, 9, 5, 6, 7};
+  for (const float temperature : {0.0f, 0.8f}) {
+    for (DecoderLM* guesser : {static_cast<DecoderLM*>(nullptr), &draft, &*other}) {
+      const SamplerConfig config{.temperature = temperature, .seed = 5};
+      Expected<Session> plain = Session::Create(model, config, 128, {});
+      Expected<Session> drafting = Session::Create(model, config, 128, {});
+      ASSERT_TRUE(plain.has_value() && drafting.has_value());
+      ASSERT_TRUE(drafting->EnableDrafts(7, guesser).ok());
+      const std::vector<TokenId> expected = Generate(*plain, prompt, 60);
+      EXPECT_EQ(Generate(*drafting, prompt, 60), expected);
+      EXPECT_EQ(drafting->cached_tokens().size(), plain->cached_tokens().size());
+      EXPECT_LE(drafting->stats().accepted_tokens, drafting->stats().drafted_tokens);
+      EXPECT_EQ(drafting->stats().rounds + drafting->stats().accepted_tokens, 59);
+      // The next turn starts from a cache that holds exactly this one.
+      std::vector<TokenId> next = prompt;
+      next.insert(next.end(), expected.begin(), expected.end());
+      EXPECT_EQ(Generate(*drafting, next, 20), Generate(*plain, next, 20));
+    }
+  }
+}
+
+TEST(SessionTest, RejectsBadDrafts) {
+  DecoderLM model = LoadModel();
+  Session session = MakeSession(model);
+  EXPECT_FALSE(session.EnableDrafts(0).ok());
+}
+
 }  // namespace
 }  // namespace rml::llm

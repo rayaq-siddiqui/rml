@@ -17,6 +17,8 @@
 #include "rml/core/thread_pool.h"
 #include "rml/llm/kv_cache.h"
 #include "rml/llm/tokenizer.h"
+#include "rml/quant/ggml_type.h"
+#include "rml/quant/tile_dot.h"
 
 namespace rml::llm {
 namespace {
@@ -202,6 +204,34 @@ TEST(DecoderTest, ThreadedMatchesSerial) {
 
 TEST(DecoderTest, MissingTensorsAreReported) {
   EXPECT_FALSE(DecoderLM::Load(std::string(kDir) + "no_such_model.gguf").has_value());
+}
+
+// Guesses are checked in one pass, which must not change what it computes.
+TEST(DecoderTest, LogitsDoNotDependOnTheBatchWithTiles) {
+  if (!quant::HasTileDots(quant::GgmlType::kQ8_0)) GTEST_SKIP() << "no AMX";
+  for (const char* name : {"llama.q8_0.gguf", "qwen2.gguf"}) {
+    Expected<DecoderLM> model = DecoderLM::Load(std::string("rml/llm/testdata/models/") + name);
+    ASSERT_TRUE(model.has_value()) << model.status().message();
+    const std::size_t vocab = static_cast<std::size_t>(model->config().vocab_size);
+    std::vector<TokenId> tokens;
+    for (int i = 0; i < 90; ++i) tokens.push_back((7 * i + i * i) % 50);
+    std::vector<std::vector<float>> logits;
+    for (const std::size_t batch :
+         {std::size_t{1}, std::size_t{5}, std::size_t{37}, tokens.size()}) {
+      Expected<KvCache> cache = model->NewCache(96);
+      ASSERT_TRUE(cache.has_value());
+      std::vector<float>& all = logits.emplace_back(tokens.size() * vocab);
+      for (std::size_t at = 0; at < tokens.size(); at += batch) {
+        const std::size_t n = std::min(batch, tokens.size() - at);
+        ASSERT_TRUE(model
+                        ->Forward(std::span<const TokenId>(tokens).subspan(at, n), *cache,
+                                  std::span<float>(all).subspan(at * vocab, n * vocab),
+                                  /*all_logits=*/true)
+                        .ok());
+      }
+      EXPECT_EQ(all, logits[0]) << name << " in batches of " << batch;
+    }
+  }
 }
 
 }  // namespace

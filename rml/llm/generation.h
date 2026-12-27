@@ -9,16 +9,26 @@
 // the whole context so far; the session finds how much of it the cache
 // already holds and runs only the rest, so a chat turn costs its new tokens,
 // not the whole history.
+//
+// With EnableDrafts, guesses at the coming tokens (rml/llm/draft.h) are run
+// along with each sampled one and kept while sampling agrees with them. The
+// sampler sees the same positions in the same order either way, so the reply
+// is the one plain decoding gives, up to f32 rounding where a kernel's result
+// depends on the batch (with AMX it does not).
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
+#include "rml/llm/draft.h"
 #include "rml/llm/kv_cache.h"
+#include "rml/llm/prompt_cache.h"
 #include "rml/llm/sampler.h"
 #include "rml/llm/tokenizer.h"
 
@@ -37,6 +47,9 @@ struct GenerationStats {
   std::int64_t generated_tokens = 0;
   double prefill_seconds = 0.0;
   double decode_seconds = 0.0;
+  std::int64_t rounds = 0;  // Forward passes after the prompt's.
+  std::int64_t drafted_tokens = 0;
+  std::int64_t accepted_tokens = 0;  // Drafted tokens that were sampled.
 };
 
 class Session {
@@ -54,6 +67,16 @@ class Session {
   Expected<StopReason> Generate(std::span<const TokenId> prompt, std::int64_t max_new_tokens,
                                 const std::function<bool(TokenId)>& on_token);
 
+  // Guesses up to `max_draft` tokens a pass by copying from the context and,
+  // when `model` is not null, by asking that smaller model, which must share
+  // the vocabulary and outlive the session. InvalidArgument for a max_draft
+  // that is not positive or a model of another vocabulary.
+  Status EnableDrafts(std::int64_t max_draft, DecoderLM* model = nullptr);
+
+  // Looks prompts up in `cache` and stores contexts there when a call has run
+  // enough new tokens to be worth keeping.
+  void set_prompt_cache(PromptCache cache) { prompt_cache_ = std::move(cache); }
+
   // The tokens whose keys and values are cached.
   std::span<const TokenId> cached_tokens() const { return tokens_; }
   std::int64_t context_size() const { return cache_.capacity(); }
@@ -64,13 +87,22 @@ class Session {
   Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<TokenId> stop_ids);
 
   bool IsStop(TokenId token) const;
+  // Fills draft_ with up to `room` guesses at what follows tokens_ and `token`.
+  Status Guess(TokenId token, std::int64_t room);
 
   DecoderLM* model_;
   Sampler sampler_;
   KvCache cache_;
   std::vector<TokenId> stop_ids_;
   std::vector<TokenId> tokens_;
-  std::vector<float> logits_;
+  std::vector<float> logits_;  // One row per token of the largest pass.
+  std::int64_t max_draft_ = 0;
+  CopyDrafter copy_drafter_;
+  std::optional<ModelDrafter> model_drafter_;
+  std::vector<TokenId> draft_;
+  std::vector<TokenId> pass_;    // The sampled token and the draft.
+  double token_seconds_ = 0.05;  // Recent time per reply token.
+  std::optional<PromptCache> prompt_cache_;
   GenerationStats stats_;
 };
 

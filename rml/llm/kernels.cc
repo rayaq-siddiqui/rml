@@ -10,11 +10,13 @@
 #include <vector>
 
 #include "rml/core/check.h"
+#include "rml/core/fast_exp.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/quant/dequantize.h"
 #include "rml/quant/dot.h"
 #include "rml/quant/ggml_type.h"
+#include "rml/quant/tile_dot.h"
 
 namespace rml::llm {
 namespace {
@@ -69,45 +71,102 @@ void DequantizeRow(const WeightMatrix& w, std::int64_t r, std::span<float> out) 
   RML_CHECK(s.ok(), s.message());
 }
 
-std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
+namespace {
+
+// Tokens handled per weight row at a time: their dot products sit on the
+// stack.
+constexpr std::int64_t kTokenChunk = 256;
+static_assert(kTokenChunk == quant::kMaxTileInputs);
+
+// Inputs from which AMX tiles beat reading the rows once per input.
+constexpr std::int64_t kMinTiledInputs = 2;
+constexpr std::size_t kTileAlignment = 64;
+
+bool UsesTiles(const WeightMatrix& w, std::int64_t n) {
+  return n >= kMinTiledInputs && w.rows >= quant::kDotPanelRows && quant::HasTileDots(w.type);
+}
+
+std::size_t ActivationBytes(const WeightMatrix& w, std::int64_t n) {
   const std::optional<quant::GgmlType> act = quant::DotActivationType(w.type);
   if (!act) return 0;
   return static_cast<std::size_t>(n * w.cols) / quant::GgmlBlockElems(*act) *
          quant::GgmlBlockBytes(*act);
 }
 
+// Each chunk of tokens is packed on its own.
+std::size_t PackedChunkOffset(const WeightMatrix& w, std::int64_t chunk) {
+  return static_cast<std::size_t>(chunk) * quant::TileInputBytes(w.type, w.cols, kTokenChunk);
+}
+
+}  // namespace
+
+std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n) {
+  const std::size_t bytes = ActivationBytes(w, n);
+  if (!UsesTiles(w, n)) return bytes;
+  return bytes + kTileAlignment + PackedChunkOffset(w, n / kTokenChunk) +
+         quant::TileInputBytes(w.type, w.cols, n % kTokenChunk);
+}
+
 namespace {
 
-// Tokens handled per weight row at a time: their dot products sit on the
-// stack. Four AMX tiles of 16 inputs.
-constexpr std::int64_t kTokenChunk = 64;
-
 // The `n` input rows of a product, with their int8 form when the weights have
-// a quantized dot product and the caller gave scratch for it.
+// a quantized dot product and the caller gave scratch for it, and that form
+// packed for tiles when there are enough of them.
 struct Input {
   const float* x;
   std::int64_t n;
   const std::byte* quantized = nullptr;
   std::size_t quantized_row_bytes = 0;
+  const std::byte* packed = nullptr;
 };
 
 // Quantizes `x` once for all of `ws` when they share an activation format and
 // `scratch` is large enough; otherwise the products run in f32.
 Input PrepareInput(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
-                   std::span<std::byte> scratch) {
+                   ThreadPool* pool, std::span<std::byte> scratch) {
   Input in{x, n};
-  const std::optional<quant::GgmlType> act = quant::DotActivationType(ws[0]->type);
-  const std::size_t bytes = QuantizedInputBytes(*ws[0], n);
-  if (!act || bytes == 0 || scratch.size() < bytes) return in;
+  const WeightMatrix& first = *ws[0];
+  const std::optional<quant::GgmlType> act = quant::DotActivationType(first.type);
+  if (!act || scratch.size() < QuantizedInputBytes(first, n)) return in;
+  bool tiles = true;
   for (const WeightMatrix* w : ws) {
-    if (quant::DotActivationType(w->type) != act || w->cols != ws[0]->cols) return in;
+    if (quant::DotActivationType(w->type) != act || w->cols != first.cols) return in;
+    tiles = tiles && UsesTiles(*w, n);
   }
-  const Status s = quant::QuantizeActivations(
-      *act, std::span<const float>(x, static_cast<std::size_t>(n * ws[0]->cols)),
-      scratch.first(bytes));
-  RML_DCHECK(s.ok(), s.message());
-  in.quantized = scratch.data();
-  in.quantized_row_bytes = QuantizedInputBytes(*ws[0], 1);
+  const std::size_t row_bytes = ActivationBytes(first, 1);
+  std::byte* quantized = scratch.data();
+  std::byte* packed = quantized + ActivationBytes(first, n);
+  packed +=
+      (kTileAlignment - reinterpret_cast<std::uintptr_t>(packed) % kTileAlignment) % kTileAlignment;
+  const auto prepare = [&](std::int64_t lo, std::int64_t hi) {
+    for (std::int64_t g = lo; g < hi; ++g) {
+      const std::int64_t t0 = g * quant::kTileInputs;
+      const std::int64_t t1 = std::min(n, t0 + quant::kTileInputs);
+      const Status s = quant::QuantizeActivations(
+          *act,
+          std::span<const float>(x + t0 * first.cols,
+                                 static_cast<std::size_t>((t1 - t0) * first.cols)),
+          {quantized + static_cast<std::size_t>(t0) * row_bytes,
+           static_cast<std::size_t>(t1 - t0) * row_bytes});
+      RML_DCHECK(s.ok(), s.message());
+      if (!tiles) continue;
+      const std::int64_t chunk = t0 / kTokenChunk;
+      const std::int64_t start = chunk * kTokenChunk;
+      quant::PackTileInputs(first.type, quantized + static_cast<std::size_t>(start) * row_bytes,
+                            row_bytes, first.cols, t0 - start, t1 - start,
+                            std::min(kTokenChunk, n - start),
+                            packed + PackedChunkOffset(first, chunk));
+    }
+  };
+  const std::int64_t groups = (n + quant::kTileInputs - 1) / quant::kTileInputs;
+  if (pool == nullptr || groups == 1) {
+    prepare(0, groups);
+  } else {
+    pool->ParallelFor(0, groups, 1, prepare);
+  }
+  in.quantized = quantized;
+  in.quantized_row_bytes = row_bytes;
+  if (tiles) in.packed = packed;
   return in;
 }
 
@@ -155,6 +214,11 @@ constexpr std::int64_t kRowBlock = quant::kDotPanelRows;
 void BlockDots(const WeightMatrix& w, std::int64_t r0, std::int64_t r1, const Input& in,
                std::int64_t t0, std::int64_t t1, float* out) {
   const std::int64_t n = t1 - t0;
+  if (in.packed != nullptr && r1 - r0 == kRowBlock) {
+    quant::TileDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
+                    in.packed + PackedChunkOffset(w, t0 / kTokenChunk), n, out);
+    return;
+  }
   if (in.quantized != nullptr && r1 - r0 == kRowBlock && quant::HasPanelDots(w.type)) {
     quant::PanelDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
                      in.quantized + static_cast<std::size_t>(t0) * in.quantized_row_bytes,
@@ -180,8 +244,6 @@ void ForBlocks(std::int64_t blocks, ThreadPool* pool, const Fn& fn) {
   }
 }
 
-float Silu(float x) { return x / (1.0f + std::exp(-x)); }
-
 // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
 // gelu(approximate="tanh").
 float GeluTanh(float x) {
@@ -189,8 +251,17 @@ float GeluTanh(float x) {
   return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
 }
 
-float Activate(GluActivation activation, float x) {
-  return activation == GluActivation::kSilu ? Silu(x) : GeluTanh(x);
+// silu(gate) * up, silu(x) = x / (1 + e^-x), with vector exponentials.
+void SiluGlu(const float* gate, const float* up, std::int64_t size, float* out) {
+  constexpr std::int64_t kBatch = 64;
+  float e[kBatch];
+  for (std::int64_t begin = 0; begin < size; begin += kBatch) {
+    const std::int64_t n = std::min(kBatch, size - begin);
+    const float* g = gate + begin;
+    for (std::int64_t i = 0; i < n; ++i) e[i] = -g[i];
+    ExpInPlace({e, static_cast<std::size_t>(n)});
+    for (std::int64_t i = 0; i < n; ++i) out[begin + i] = g[i] / (1.0f + e[i]) * up[begin + i];
+  }
 }
 
 }  // namespace
@@ -198,7 +269,7 @@ float Activate(GluActivation activation, float x) {
 void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
             std::span<std::byte> scratch, bool accumulate) {
   const WeightMatrix* ws[] = {&w};
-  const Input in = PrepareInput(ws, x, n, scratch);
+  const Input in = PrepareInput(ws, x, n, pool, scratch);
   ForBlocks(RowBlocks(w), pool, [&](std::int64_t lo, std::int64_t hi) {
     float dots[kTokenChunk * kRowBlock];
     for (std::int64_t r0 = lo * kRowBlock; r0 < std::min(w.rows, hi * kRowBlock); r0 += kRowBlock) {
@@ -224,7 +295,7 @@ void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::in
     RML_CHECK(w->cols == ws[0]->cols, "weights must share an input width");
     total += RowBlocks(*w);
   }
-  const Input in = PrepareInput(ws, x, n, scratch);
+  const Input in = PrepareInput(ws, x, n, pool, scratch);
   ForBlocks(total, pool, [&](std::int64_t lo, std::int64_t hi) {
     float dots[kTokenChunk * kRowBlock];
     std::size_t m = 0;
@@ -250,7 +321,7 @@ void MatMulGlu(const WeightMatrix& gate, const WeightMatrix& up, GluActivation a
                std::span<std::byte> scratch) {
   RML_CHECK(gate.rows == up.rows && gate.cols == up.cols, "gate and up must have one shape");
   const WeightMatrix* ws[] = {&gate, &up};
-  const Input in = PrepareInput(ws, x, n, scratch);
+  const Input in = PrepareInput(ws, x, n, pool, scratch);
   ForBlocks(RowBlocks(gate), pool, [&](std::int64_t lo, std::int64_t hi) {
     float g[kTokenChunk * kRowBlock];
     float u[kTokenChunk * kRowBlock];
@@ -281,10 +352,16 @@ void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y) 
 }
 
 void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, float* out) {
-  float sum_squares = 0.0f;
-  for (std::int64_t i = 0; i < size; ++i) {
-    sum_squares += x[i] * x[i];
+  // Sixteen partial sums, which compilers turn into vector lanes.
+  constexpr std::int64_t kLanes = 16;
+  float sums[kLanes] = {};
+  std::int64_t done = 0;
+  for (; done + kLanes <= size; done += kLanes) {
+    for (std::int64_t j = 0; j < kLanes; ++j) sums[j] += x[done + j] * x[done + j];
   }
+  float sum_squares = 0.0f;
+  for (const float sum : sums) sum_squares += sum;
+  for (; done < size; ++done) sum_squares += x[done] * x[done];
   const float scale = 1.0f / std::sqrt(sum_squares / static_cast<float>(size) + eps);
   for (std::int64_t i = 0; i < size; ++i) {
     out[i] = x[i] * scale * weight[i];
@@ -293,8 +370,12 @@ void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, 
 
 void Glu(GluActivation activation, const float* gate, const float* up, std::int64_t size,
          float* out) {
+  if (activation == GluActivation::kSilu) {
+    SiluGlu(gate, up, size, out);
+    return;
+  }
   for (std::int64_t i = 0; i < size; ++i) {
-    out[i] = Activate(activation, gate[i]) * up[i];
+    out[i] = GeluTanh(gate[i]) * up[i];
   }
 }
 

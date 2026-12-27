@@ -17,6 +17,7 @@
 #include "rml/quant/dequantize.h"
 #include "rml/quant/dot_x86.h"
 #include "rml/quant/ggml_type.h"
+#include "rml/quant/tile_dot.h"
 #include "rml/random/philox.h"
 
 namespace rml::quant {
@@ -257,6 +258,64 @@ TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
         ExpectPanelMatches(isa, type, w, x, 6, n);
         ExpectPanelMatches(isa, type, w, std::span(x).first(x.size() / 6), 1, n);
       }
+    }
+  }
+}
+
+// TileDots of all inputs at once, which must be PanelDots of each input alone.
+void ExpectTilesMatch(GgmlType type, std::span<const std::byte> w, std::span<const std::byte> x,
+                      std::size_t inputs, std::size_t n) {
+  const auto rows = static_cast<std::size_t>(kDotPanelRows);
+  const std::size_t row_bytes = w.size() / rows;
+  const std::size_t x_bytes = x.size() / inputs;
+  const auto cols = static_cast<std::int64_t>(n);
+  const auto count = static_cast<std::int64_t>(inputs);
+  std::vector<std::byte> buffer(TileInputBytes(type, cols, count) + 64);
+  std::byte* packed =
+      buffer.data() + (64 - reinterpret_cast<std::uintptr_t>(buffer.data()) % 64) % 64;
+  for (std::int64_t first = 0; first < count; first += kTileInputs) {
+    PackTileInputs(type, x.data(), x_bytes, cols, first, std::min(count, first + kTileInputs),
+                   count, packed);
+  }
+  std::vector<float> out((inputs + 15) / 16 * 16 * rows);
+  TileDots(type, w.data(), row_bytes, cols, packed, count, out.data());
+  std::vector<float> alone(rows);
+  for (std::size_t i = 0; i < inputs; ++i) {
+    PanelDots(type, w.data(), row_bytes, cols, x.data() + i * x_bytes, x_bytes, 1, alone.data());
+    for (std::size_t r = 0; r < rows; ++r) {
+      EXPECT_EQ(out[i * rows + r], alone[r]) << i << " of " << inputs << " row " << r;
+      const std::span<const std::byte> wr = w.subspan(r * row_bytes, row_bytes);
+      const std::span<const std::byte> xi = x.subspan(i * x_bytes, x_bytes);
+      EXPECT_NEAR(alone[r], VecDotRef(type, wr.data(), xi.data(), cols),
+                  1e-6 * Magnitude(type, wr, *DotActivationType(type), xi, n) + 1e-6);
+    }
+  }
+}
+
+TEST_P(VecDotTest, TilesMatchReferenceAndOneInputAtATime) {
+  const GgmlType type = GetParam();
+  if (!HasTileDots(type)) GTEST_SKIP() << "no AMX kernel";
+  random::Generator gen(31);
+  const std::size_t blocks = GgmlBlockElems(type) == 32 ? 41 : 3;
+  const std::size_t n = blocks * GgmlBlockElems(type);
+  for (const std::size_t inputs : {1, 4, 16, 17, 40, 64, 256}) {
+    const std::vector<std::byte> w = RandomWeights(type, 16 * blocks, gen);
+    const std::vector<std::byte> x =
+        Quantized(*DotActivationType(type), RandomFloats(inputs * n, gen));
+    ExpectTilesMatch(type, w, x, inputs, n);
+  }
+}
+
+TEST_P(VecDotTest, TileExtremesDoNotOverflow) {
+  const GgmlType type = GetParam();
+  if (!HasTileDots(type)) GTEST_SKIP() << "no AMX kernel";
+  const std::size_t n = GgmlBlockElems(type);
+  for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
+    const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
+    for (const float sign : {-1.0f, 1.0f}) {
+      const std::vector<std::byte> x =
+          Quantized(*DotActivationType(type), std::vector<float>(6 * n, sign));
+      ExpectTilesMatch(type, w, x, 6, n);
     }
   }
 }

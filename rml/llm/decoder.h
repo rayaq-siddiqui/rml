@@ -26,6 +26,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,6 +58,9 @@ class DecoderLM {
 
   const ModelConfig& config() const { return config_; }
   const WeightSource& weights() const { return weights_; }
+  // Tells weights apart: a hash of the shapes and of samples of every matrix.
+  std::uint64_t Fingerprint() const;
+  ThreadPool* thread_pool() const { return pool_; }
   // Defaults to ThreadPool::Default(); nullptr runs on the calling thread.
   void set_thread_pool(ThreadPool* pool) { pool_ = pool; }
 
@@ -64,9 +68,20 @@ class DecoderLM {
   // of an f32 cache's. kI8 takes about half again, at a few percent.
   Expected<KvCache> NewCache(std::int64_t max_tokens, DType dtype = DType::kF16) const;
 
+  // A coarser, smaller copy of this model that guesses its next tokens for
+  // ModelDrafter (rml/llm/draft.h): Q8_0 matrices are requantized to Q4_0 in
+  // memory, and logits cover only the likelier part of a large vocabulary.
+  // Weights of other types are shared.
+  DecoderLM DraftCopy() const;
+  // Logits per position, normally vocab_size; output i is token OutputToken(i).
+  std::int64_t output_size() const { return output_.rows; }
+  TokenId OutputToken(std::int64_t i) const {
+    return static_cast<TokenId>(i < output_gap_begin_ ? i : i + config_.vocab_size - output_.rows);
+  }
+
   // Runs `tokens` at positions cache.size() onward, appending their keys and
-  // values to `cache`. Writes the last token's vocab_size logits, or every
-  // token's (row-major, tokens.size() * vocab_size) when `all_logits`.
+  // values to `cache`. Writes the last token's output_size() logits, or every
+  // token's (row-major, tokens.size() * output_size()) when `all_logits`.
   // InvalidArgument for an empty input, an out-of-range id or a wrongly sized
   // `logits`; OutOfRange, changing nothing, when the cache is full.
   Status Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
@@ -108,6 +123,9 @@ class DecoderLM {
   void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
                  KvCache& cache, float* out);
   void DenseFfn(const Layer& layer, std::int64_t n, float* out);
+  // Runs fn(lo, hi) over ranges of `n` tokens, on the pool if they are many.
+  template <typename Fn>
+  void ForTokens(std::int64_t n, const Fn& fn);
   // MatMul with this model's pool and quantized-input scratch.
   void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
            bool accumulate = false);
@@ -124,7 +142,10 @@ class DecoderLM {
   WeightMatrix embedding_;
   WeightMatrix output_;
   std::vector<float> output_norm_;
+  // Outputs from here on stand for the vocabulary's last tokens.
+  std::int64_t output_gap_begin_ = 0;
   std::vector<Layer> layers_;
+  std::shared_ptr<const std::vector<std::vector<std::byte>>> owned_;  // DraftCopy's weights.
   ThreadPool* pool_ = &ThreadPool::Default();
   Workspace ws_;
 };

@@ -34,6 +34,10 @@ Expected<Tensor> Dequantize(GgmlType type, std::span<const std::byte> src, const
 void QuantizeRowQ8_0(std::span<const float> src, std::span<BlockQ8_0> dst);
 void QuantizeRowQ4_0(std::span<const float> src, std::span<BlockQ4_0> dst);
 
+// Q8_0 blocks as Q4_0 ones, fast enough to run on a whole model as it loads.
+// Every value is within a Q4_0 step of the original. Whole blocks, equally many.
+void RequantizeQ8_0ToQ4_0(std::span<const std::byte> src, std::span<std::byte> dst);
+
 }  // namespace rml::quant
 
 #endif  // RML_QUANT_DEQUANTIZE_H_

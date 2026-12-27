@@ -11,7 +11,9 @@
 
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
+#include "rml/llm/draft.h"
 #include "rml/llm/kv_cache.h"
+#include "rml/llm/prompt_cache.h"
 #include "rml/llm/sampler.h"
 #include "rml/llm/tokenizer.h"
 
@@ -48,7 +50,49 @@ bool Session::IsStop(TokenId token) const {
 void Session::Reset() {
   cache_.Clear();
   tokens_.clear();
+  copy_drafter_.Reset();
+  if (model_drafter_) model_drafter_->Reset();
   stats_ = {};
+}
+
+Status Session::EnableDrafts(std::int64_t max_draft, DecoderLM* model) {
+  if (max_draft <= 0) return InvalidArgumentError("session: max_draft must be positive");
+  if (model != nullptr) {
+    if (model->config().vocab_size != model_->config().vocab_size) {
+      return InvalidArgumentError("session: the draft and target vocabularies differ");
+    }
+    RML_ASSIGN_OR_RETURN(model_drafter_,
+                         ModelDrafter::Create(*model, cache_.capacity(), cache_.dtype()));
+  }
+  max_draft_ = max_draft;
+  logits_.resize(static_cast<std::size_t>((max_draft + 1) * model_->config().vocab_size));
+  draft_.reserve(static_cast<std::size_t>(max_draft));
+  pass_.reserve(static_cast<std::size_t>(max_draft + 1));
+  return OkStatus();
+}
+
+Status Session::Guess(TokenId token, std::int64_t room) {
+  // A pass takes 16 tokens for nearly the price of two, so short drafts fill
+  // one such group; only a copy that has been right for a while is worth more.
+  constexpr std::int64_t kGroup = 15;
+  constexpr std::int64_t kSureRun = 8;
+  draft_.clear();
+  room = std::min(room, max_draft_);
+  if (room <= 0) return OkStatus();
+  tokens_.push_back(token);
+  copy_drafter_.Draft(tokens_, room, draft_);
+  if (copy_drafter_.run() < kSureRun) {
+    if (static_cast<std::int64_t>(draft_.size()) > kGroup) draft_.resize(kGroup);
+    if (model_drafter_ && copy_drafter_.run() < kSureRun / 2) {
+      draft_.clear();
+      const Status drafted =
+          model_drafter_->Draft(tokens_, std::min(room, kGroup), token_seconds_, draft_);
+      tokens_.pop_back();
+      return drafted;
+    }
+  }
+  tokens_.pop_back();
+  return OkStatus();
 }
 
 Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int64_t max_new_tokens,
@@ -65,25 +109,44 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
   const auto shared = static_cast<std::size_t>(
       std::mismatch(tokens_.begin(), tokens_.end(), prompt.begin(), prompt.end()).first -
       tokens_.begin());
-  const std::size_t reused = std::min(shared, prompt.size() - 1);
+  std::size_t reused = std::min(shared, prompt.size() - 1);
   cache_.Truncate(static_cast<std::int64_t>(reused));
-  tokens_.resize(reused);
+  const auto prefill_start = std::chrono::steady_clock::now();
+  if (prompt_cache_) {
+    const std::int64_t loaded =
+        prompt_cache_->Load(prompt.first(prompt.size() - 1), static_cast<std::int64_t>(reused),
+                            cache_, model_->thread_pool());
+    if (loaded > 0) reused = static_cast<std::size_t>(loaded);
+  }
+  tokens_.assign(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(reused));
 
   stats_ = {};
   stats_.reused_tokens = static_cast<std::int64_t>(reused);
   stats_.prompt_tokens = static_cast<std::int64_t>(prompt.size() - reused);
-  const auto prefill_start = std::chrono::steady_clock::now();
-  RML_RETURN_IF_ERROR(model_->Forward(prompt.subspan(reused), cache_, logits_));
+  const auto vocab = static_cast<std::size_t>(model_->config().vocab_size);
+  const std::span<float> logits = logits_;
+  RML_RETURN_IF_ERROR(model_->Forward(prompt.subspan(reused), cache_, logits.first(vocab)));
   tokens_.insert(tokens_.end(), prompt.begin() + static_cast<std::ptrdiff_t>(reused), prompt.end());
   stats_.prefill_seconds = SecondsSince(prefill_start);
 
   const auto decode_start = std::chrono::steady_clock::now();
   const auto finish = [&](StopReason reason) {
+    // Tokens drafted beyond the end were run but are not part of the reply.
+    cache_.Truncate(static_cast<std::int64_t>(tokens_.size()));
     stats_.decode_seconds = SecondsSince(decode_start);
+    // Shorter prompts are read again faster than they are worth storing. A
+    // cache that cannot be written only costs time later.
+    constexpr std::int64_t kMinStoredTokens = 64;
+    if (prompt_cache_ && stats_.prompt_tokens >= kMinStoredTokens) {
+      static_cast<void>(prompt_cache_->Save(tokens_, cache_));
+    }
     return reason;
   };
+  draft_.clear();
+  std::size_t row = 0;  // Of the logits that follow tokens_.
+  auto pass_start = decode_start;
   for (;;) {
-    const TokenId token = sampler_.Sample(logits_, tokens_);
+    const TokenId token = sampler_.Sample(logits.subspan(row * vocab, vocab), tokens_);
     if (IsStop(token)) {
       return finish(StopReason::kStopToken);
     }
@@ -94,11 +157,31 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     if (stats_.generated_tokens == max_new_tokens) {
       return finish(StopReason::kMaxTokens);
     }
+    if (row < draft_.size() && draft_[row] == token) {
+      ++stats_.accepted_tokens;
+      ++row;
+      tokens_.push_back(token);
+      continue;
+    }
+    cache_.Truncate(static_cast<std::int64_t>(tokens_.size()));
     if (cache_.size() == cache_.capacity()) {
       return finish(StopReason::kContextFull);
     }
-    RML_RETURN_IF_ERROR(model_->Forward(std::span<const TokenId>(&token, 1), cache_, logits_));
+    if (stats_.rounds > 0) {
+      const double seconds = SecondsSince(pass_start) / static_cast<double>(row + 1);
+      token_seconds_ = 0.7 * token_seconds_ + 0.3 * seconds;
+    }
+    pass_start = std::chrono::steady_clock::now();
+    RML_RETURN_IF_ERROR(Guess(token, std::min(max_new_tokens - stats_.generated_tokens - 1,
+                                              cache_.capacity() - cache_.size() - 1)));
+    pass_.assign(1, token);
+    pass_.insert(pass_.end(), draft_.begin(), draft_.end());
+    RML_RETURN_IF_ERROR(model_->Forward(pass_, cache_, logits.first(pass_.size() * vocab),
+                                        /*all_logits=*/true));
+    ++stats_.rounds;
+    stats_.drafted_tokens += static_cast<std::int64_t>(draft_.size());
     tokens_.push_back(token);
+    row = 0;
   }
 }
 

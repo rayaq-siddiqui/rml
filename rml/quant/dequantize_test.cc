@@ -148,5 +148,24 @@ TEST(DequantizeTest, TensorAndErrors) {
             StatusCode::kInvalidArgument);
 }
 
+TEST(RequantizeTest, StaysWithinAStepOfTheOriginal) {
+  std::vector<float> x(32 * 40);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x[i] = std::sin(static_cast<float>(i * i)) * static_cast<float>(i / 32);
+  }
+  std::vector<BlockQ8_0> q8(40);
+  QuantizeRowQ8_0(x, q8);
+  std::vector<BlockQ4_0> q4(40);
+  RequantizeQ8_0ToQ4_0(std::as_bytes(std::span(q8)), std::as_writable_bytes(std::span(q4)));
+  std::vector<float> fine(x.size());
+  std::vector<float> coarse(x.size());
+  ASSERT_TRUE(DequantizeRow(GgmlType::kQ8_0, std::as_bytes(std::span(q8)), fine).ok());
+  ASSERT_TRUE(DequantizeRow(GgmlType::kQ4_0, std::as_bytes(std::span(q4)), coarse).ok());
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    const float step = std::fabs(q4[i / 32].d.ToFloat());
+    EXPECT_NEAR(coarse[i], fine[i], 1.01f * step) << i;
+  }
+}
+
 }  // namespace
 }  // namespace rml::quant

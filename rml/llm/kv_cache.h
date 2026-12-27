@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rml/core/check.h"
@@ -56,6 +57,18 @@ class KvCache {
   std::int64_t row_bytes() const { return row_bytes_; }
   // Pages currently mapped into the page table.
   std::int64_t pages_in_use() const { return static_cast<std::int64_t>(page_table_.size()); }
+
+  // Page `i` of the page table as it is stored: page_size rows of keys, then
+  // of values, for every layer.
+  std::int64_t page_bytes() const { return num_layers_ * 2 * page_size_ * row_bytes_; }
+  std::span<std::byte> Page(std::int64_t i) {
+    RML_CHECK(i >= 0 && i < pages_in_use(), "page not in the cache");
+    return {arena_.get() + page_table_[static_cast<std::size_t>(i)] * page_bytes(),
+            static_cast<std::size_t>(page_bytes())};
+  }
+  std::span<const std::byte> Page(std::int64_t i) const {
+    return const_cast<KvCache*>(this)->Page(i);
+  }
 
   // Makes positions [size, size + n) writable and counts them as stored.
   // OutOfRange, changing nothing, if they do not fit.

@@ -321,4 +321,53 @@ void QuantizeRowQ4_0(std::span<const float> src, std::span<BlockQ4_0> dst) {
   }
 }
 
+namespace {
+
+[[gnu::always_inline]] inline void RequantizeBlocks(const BlockQ8_0* src, BlockQ4_0* dst,
+                                                    std::size_t blocks) {
+  for (std::size_t b = 0; b < blocks; ++b) {
+    std::int8_t low = 0;
+    std::int8_t high = 0;
+    for (std::size_t j = 0; j < kQuantBlock; ++j) {
+      low = std::min(low, src[b].qs[j]);
+      high = std::max(high, src[b].qs[j]);
+    }
+    const int extreme = -low > high ? low : high;
+    const float scale = extreme != 0 ? -8.0f / static_cast<float>(extreme) : 0.0f;
+    std::uint8_t q[kQuantBlock];
+    for (std::size_t j = 0; j < kQuantBlock; ++j) {
+      const auto rounded = static_cast<int>(static_cast<float>(src[b].qs[j]) * scale + 8.5f);
+      q[j] = static_cast<std::uint8_t>(std::min(15, rounded));
+    }
+    dst[b].d = Float16::FromFloat(src[b].d.ToFloat() * static_cast<float>(extreme) / -8.0f);
+    for (std::size_t j = 0; j < kHalf; ++j) {
+      dst[b].qs[j] = static_cast<std::uint8_t>(q[j] | (q[j + kHalf] << 4));
+    }
+  }
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx2,fma"))) void RequantizeBlocksAvx2(const BlockQ8_0* src, BlockQ4_0* dst,
+                                                              std::size_t blocks) {
+  RequantizeBlocks(src, dst, blocks);
+}
+#endif
+
+}  // namespace
+
+void RequantizeQ8_0ToQ4_0(std::span<const std::byte> src, std::span<std::byte> dst) {
+  const std::size_t blocks = src.size() / sizeof(BlockQ8_0);
+  RML_CHECK(src.size() == blocks * sizeof(BlockQ8_0) && dst.size() == blocks * sizeof(BlockQ4_0),
+            "requantize size mismatch");
+  const auto* from = reinterpret_cast<const BlockQ8_0*>(src.data());
+  auto* to = reinterpret_cast<BlockQ4_0*>(dst.data());
+#if defined(__x86_64__)
+  if (internal::BestX86Isa() != internal::X86Isa::kNone) {
+    RequantizeBlocksAvx2(from, to, blocks);
+    return;
+  }
+#endif
+  RequantizeBlocks(from, to, blocks);
+}
+
 }  // namespace rml::quant

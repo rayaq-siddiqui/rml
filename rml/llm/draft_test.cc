@@ -1,0 +1,144 @@
+#include "rml/llm/draft.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
+
+#include "gtest/gtest.h"
+#include "rml/core/dtype.h"
+#include "rml/core/status.h"
+#include "rml/llm/decoder.h"
+#include "rml/llm/kv_cache.h"
+#include "rml/llm/tokenizer.h"
+
+namespace rml::llm {
+namespace {
+
+using Tokens = std::vector<TokenId>;
+
+// Plays `reply` out token by token after `prompt`, drafting as a session does.
+// Returns how many passes it takes when every right guess saves one.
+int PassesFor(const Tokens& prompt, const Tokens& reply, std::int64_t max_draft) {
+  CopyDrafter drafter;
+  Tokens context = prompt;
+  Tokens draft;
+  int passes = 0;
+  for (std::size_t next = 0; next < reply.size(); ++passes) {
+    context.push_back(reply[next++]);
+    drafter.Draft(context, max_draft, draft);
+    EXPECT_LE(static_cast<std::int64_t>(draft.size()), max_draft);
+    for (std::size_t i = 0; i < draft.size() && next < reply.size(); ++i) {
+      if (draft[i] != reply[next]) break;
+      context.push_back(reply[next++]);
+    }
+  }
+  return passes;
+}
+
+Tokens Range(TokenId begin, TokenId end) {
+  Tokens out;
+  for (TokenId t = begin; t < end; ++t) out.push_back(t);
+  return out;
+}
+
+TEST(CopyDrafterTest, ProposesNothingWithoutARepeat) {
+  CopyDrafter drafter;
+  Tokens out = {1};
+  drafter.Draft(Range(0, 40), 8, out);
+  EXPECT_TRUE(out.empty());
+  drafter.Draft(Tokens{5}, 8, out);
+  EXPECT_TRUE(out.empty());
+}
+
+TEST(CopyDrafterTest, ContinuesTheRepeatedText) {
+  Tokens context = Range(100, 140);
+  context.insert(context.end(), {110, 111, 112});
+  CopyDrafter drafter;
+  Tokens out;
+  drafter.Draft(context, 5, out);
+  EXPECT_EQ(out, (Tokens{113, 114, 115, 116, 117}));
+}
+
+TEST(CopyDrafterTest, RunsOnIntoItsOwnDraft) {
+  CopyDrafter drafter;
+  Tokens out;
+  drafter.Draft(Tokens{7, 8, 9, 7, 8, 9}, 7, out);
+  EXPECT_EQ(out, (Tokens{7, 8, 9, 7, 8, 9, 7}));
+}
+
+TEST(CopyDrafterTest, CopiesALongTextInFewPasses) {
+  const Tokens text = Range(100, 164);
+  EXPECT_LE(PassesFor(text, text, 15), 3 + 64 / 16 + 1);
+}
+
+// Token 500 stands for a renamed identifier that occurs every 16 tokens. Its
+// new name is one token in the first case and three in the second.
+TEST(CopyDrafterTest, LearnsAReplacement) {
+  for (const Tokens& name : {Tokens{900}, Tokens{900, 901, 902}}) {
+    Tokens source;
+    Tokens reply;
+    for (TokenId line = 0; line < 8; ++line) {
+      for (Tokens* text : {&source, &reply}) {
+        const Tokens words = Range(100 + 20 * line, 108 + 20 * line);
+        text->insert(text->end(), words.begin(), words.end());
+      }
+      source.push_back(500);
+      reply.insert(reply.end(), name.begin(), name.end());
+      for (Tokens* text : {&source, &reply}) {
+        text->insert(text->end(), {40, 41, 42, 43, 44, 45, 46});
+      }
+    }
+    // Without learning, each of the 8 lines would cost at least a pass for the
+    // name and one for the rest.
+    EXPECT_LE(PassesFor(source, reply, 31), 14) << name.size();
+  }
+}
+
+TEST(CopyDrafterTest, SkipsDeletedText) {
+  const Tokens source = Range(100, 160);
+  Tokens reply = Range(100, 120);
+  const Tokens rest = Range(130, 160);
+  reply.insert(reply.end(), rest.begin(), rest.end());
+  EXPECT_LE(PassesFor(source, reply, 31), 3 + 1 + 2);
+}
+
+TEST(CopyDrafterTest, StartsOverWhenTheContextShrinks) {
+  CopyDrafter drafter;
+  Tokens out;
+  drafter.Draft(Tokens{1, 2, 3, 4, 1, 2, 3}, 1, out);
+  EXPECT_EQ(out, (Tokens{4}));
+  drafter.Draft(Tokens{5, 6, 7}, 4, out);
+  EXPECT_TRUE(out.empty());
+}
+
+TEST(ModelDrafterTest, DraftsTheModelsGreedyContinuation) {
+  Expected<DecoderLM> model = DecoderLM::Load("rml/llm/testdata/models/qwen2.gguf");
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  Expected<ModelDrafter> drafter = ModelDrafter::Create(*model, 64, DType::kF32);
+  ASSERT_TRUE(drafter.has_value());
+  Tokens context = {1, 17, 33, 9, 48};
+  Tokens draft;
+  // The second call follows on from part of the first draft.
+  for (int call = 0; call < 2; ++call) {
+    ASSERT_TRUE(drafter->Draft(context, 6, /*token_seconds=*/1e30, draft).ok());
+    ASSERT_EQ(draft.size(), 6u);
+    Tokens expected;
+    for (std::size_t i = 0; i < draft.size(); ++i) {
+      Tokens tokens = context;
+      tokens.insert(tokens.end(), expected.begin(), expected.end());
+      Expected<KvCache> cache = model->NewCache(64, DType::kF32);
+      std::vector<float> logits(static_cast<std::size_t>(model->output_size()));
+      ASSERT_TRUE(cache.has_value() && model->Forward(tokens, *cache, logits).ok());
+      expected.push_back(
+          static_cast<TokenId>(std::max_element(logits.begin(), logits.end()) - logits.begin()));
+    }
+    EXPECT_EQ(draft, expected);
+    context.insert(context.end(), draft.begin(), draft.begin() + 3);
+    context.push_back(2);
+  }
+  ASSERT_TRUE(drafter->Draft(context, 6, /*token_seconds=*/0.0, draft).ok());
+  EXPECT_TRUE(draft.empty());
+}
+
+}  // namespace
+}  // namespace rml::llm

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,6 +24,8 @@
 #include "rml/llm/rope.h"
 #include "rml/llm/tokenizer.h"
 #include "rml/llm/weight_source.h"
+#include "rml/quant/dequantize.h"
+#include "rml/quant/ggml_type.h"
 
 namespace rml::llm {
 namespace {
@@ -106,6 +109,7 @@ Status DecoderLM::LoadLayers() {
   } else {
     RML_ASSIGN_OR_RETURN(output_, w.Matrix("output.weight", c.vocab_size, c.hidden_size));
   }
+  output_gap_begin_ = output_.rows;
   RML_ASSIGN_OR_RETURN(output_norm_, w.Vector("output_norm.weight", c.hidden_size));
   layers_.resize(Size(c.num_layers));
   for (std::int64_t l = 0; l < c.num_layers; ++l) {
@@ -158,6 +162,87 @@ Status DecoderLM::LoadLayers() {
   return OkStatus();
 }
 
+std::uint64_t DecoderLM::Fingerprint() const {
+  std::uint64_t hash = 0xCBF29CE484222325;  // FNV-1a
+  const auto add = [&hash](std::uint64_t v) { hash = (hash ^ v) * 0x100000001B3; };
+  const auto add_matrix = [&](const WeightMatrix& w) {
+    add(static_cast<std::uint64_t>(w.type));
+    add(static_cast<std::uint64_t>(w.rows));
+    add(static_cast<std::uint64_t>(w.cols));
+    constexpr std::size_t kSample = 64;
+    for (const std::size_t at : {std::size_t{0}, w.data.size() / 2}) {
+      const auto sample = w.data.subspan(at);
+      for (const std::byte b : sample.first(std::min(kSample, sample.size()))) {
+        add(static_cast<std::uint64_t>(b));
+      }
+    }
+  };
+  add_matrix(embedding_);
+  add_matrix(output_);
+  for (const Layer& layer : layers_) {
+    for (const WeightMatrix* w : {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up,
+                                  &layer.down, &layer.router}) {
+      add_matrix(*w);
+    }
+    for (const auto* experts : {&layer.expert_gate, &layer.expert_up, &layer.expert_down}) {
+      for (const WeightMatrix& w : *experts) add_matrix(w);
+    }
+  }
+  return hash;
+}
+
+DecoderLM DecoderLM::DraftCopy() const {
+  // Byte-pair vocabularies list tokens from the most to the least frequent,
+  // with the control tokens at the end.
+  constexpr std::int64_t kCommon = 32768;
+  constexpr std::int64_t kLast = 512;
+  DecoderLM copy = *this;
+  copy.ws_ = {};
+  auto owned = std::make_shared<std::vector<std::vector<std::byte>>>();
+  const auto coarsen = [&](WeightMatrix& w) {
+    if (w.type != quant::GgmlType::kQ8_0) return;
+    WeightMatrix q{quant::GgmlType::kQ4_0, w.rows, w.cols, {}};
+    std::vector<std::byte>& data =
+        owned->emplace_back(static_cast<std::size_t>(w.rows) * q.row_bytes());
+    const auto run = [&](std::int64_t lo, std::int64_t hi) {
+      for (std::int64_t r = lo; r < hi; ++r) {
+        quant::RequantizeQ8_0ToQ4_0(
+            w.Row(r),
+            std::span(data).subspan(static_cast<std::size_t>(r) * q.row_bytes(), q.row_bytes()));
+      }
+    };
+    if (pool_ != nullptr) {
+      pool_->ParallelFor(0, w.rows, 64, run);
+    } else {
+      run(0, w.rows);
+    }
+    q.data = data;
+    w = q;
+  };
+  if (output_.rows > kCommon + kLast) {
+    const std::size_t row = output_.row_bytes();
+    std::vector<std::byte>& data =
+        owned->emplace_back(static_cast<std::size_t>(kCommon + kLast) * row);
+    const auto common = output_.data.first(static_cast<std::size_t>(kCommon) * row);
+    const auto last = output_.data.last(static_cast<std::size_t>(kLast) * row);
+    std::copy(last.begin(), last.end(), std::copy(common.begin(), common.end(), data.begin()));
+    copy.output_ = {output_.type, kCommon + kLast, output_.cols, data};
+    copy.output_gap_begin_ = kCommon;
+  }
+  coarsen(copy.output_);
+  for (Layer& layer : copy.layers_) {
+    for (WeightMatrix* w :
+         {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up, &layer.down}) {
+      coarsen(*w);
+    }
+    for (auto* experts : {&layer.expert_gate, &layer.expert_up, &layer.expert_down}) {
+      for (WeightMatrix& w : *experts) coarsen(w);
+    }
+  }
+  copy.owned_ = std::move(owned);
+  return copy;
+}
+
 Expected<KvCache> DecoderLM::NewCache(std::int64_t max_tokens, DType dtype) const {
   return KvCache::Create(config_, max_tokens, /*page_size=*/16, dtype);
 }
@@ -196,6 +281,17 @@ void DecoderLM::Reserve(std::int64_t n) {
   if (ws_.quantized_input.size() < quantized) ws_.quantized_input.resize(quantized);
 }
 
+template <typename Fn>
+void DecoderLM::ForTokens(std::int64_t n, const Fn& fn) {
+  // A dispatch costs about as much as a couple of tokens' share of a loop.
+  constexpr std::int64_t kGrain = 4;
+  if (pool_ == nullptr || n < 2 * kGrain) {
+    fn(std::int64_t{0}, n);
+  } else {
+    pool_->ParallelFor(0, n, kGrain, fn);
+  }
+}
+
 void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
                     bool accumulate) {
   MatMul(w, x, n, y, pool_, ws_.quantized_input, accumulate);
@@ -212,9 +308,9 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     }
   }
   const std::int64_t num_logits = all_logits ? n : 1;
-  if (static_cast<std::int64_t>(logits.size()) != num_logits * c.vocab_size) {
+  if (static_cast<std::int64_t>(logits.size()) != num_logits * output_size()) {
     return InvalidArgumentError("Forward: logits must hold " +
-                                std::to_string(num_logits * c.vocab_size) + " floats");
+                                std::to_string(num_logits * output_size()) + " floats");
   }
   if (cache.num_layers() != c.num_layers || cache.kv_size() != c.kv_size()) {
     return InvalidArgumentError("Forward: cache was made for a different model");
@@ -241,19 +337,21 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     }
   }
 
+  const auto normalize = [&](const std::vector<float>& weight, std::int64_t from) {
+    ForTokens(n - from, [&](std::int64_t lo, std::int64_t hi) {
+      for (std::int64_t i = lo; i < hi; ++i) {
+        RmsNorm(x + (from + i) * hidden, weight.data(), hidden, c.rms_norm_eps,
+                ws_.normed.data() + i * hidden);
+      }
+    });
+  };
   for (std::int64_t l = 0; l < c.num_layers; ++l) {
     const Layer& layer = layers_[Size(l)];
-    for (std::int64_t i = 0; i < n; ++i) {
-      RmsNorm(x + i * hidden, layer.attn_norm.data(), hidden, c.rms_norm_eps,
-              ws_.normed.data() + i * hidden);
-    }
+    normalize(layer.attn_norm, 0);
     Residual(n, layer.post_attn_norm,
              [&](float* out) { Attention(layer, l, n, start, cache, out); });
 
-    for (std::int64_t i = 0; i < n; ++i) {
-      RmsNorm(x + i * hidden, layer.ffn_norm.data(), hidden, c.rms_norm_eps,
-              ws_.normed.data() + i * hidden);
-    }
+    normalize(layer.ffn_norm, 0);
     Residual(n, layer.post_ffn_norm, [&](float* out) {
       if (c.is_moe()) {
         MoeFfn(layer, n, out);
@@ -263,11 +361,7 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     });
   }
 
-  const std::int64_t first = n - num_logits;
-  for (std::int64_t i = first; i < n; ++i) {
-    RmsNorm(x + i * hidden, output_norm_.data(), hidden, c.rms_norm_eps,
-            ws_.normed.data() + (i - first) * hidden);
-  }
+  normalize(output_norm_, n - num_logits);
   Mul(output_, ws_.normed.data(), num_logits, logits.data());
   return OkStatus();
 }
@@ -297,25 +391,30 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   const WeightMatrix* qkv[] = {&layer.q, &layer.k, &layer.v};
   float* qkv_out[] = {q, k, v};
   MatMulMany(qkv, ws_.normed.data(), n, qkv_out, pool_, ws_.quantized_input);
-  AddBias(q, n, layer.q_bias);
-  AddBias(k, n, layer.k_bias);
-  AddBias(v, n, layer.v_bias);
-  if (c.qk_norm) {
-    NormEach(q, c.qk_norm_whole ? n : n * c.num_heads, layer.q_norm, c.rms_norm_eps);
-    NormEach(k, c.qk_norm_whole ? n : n * c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
-  }
   const bool sliding = c.IsSlidingLayer(l);
   const bool local = sliding && local_rope_.has_value();
   const Rope& rope = local ? *local_rope_ : rope_;
   const float* all_cos = local ? ws_.local_cos.data() : ws_.cos.data();
   const float* all_sin = local ? ws_.local_sin.data() : ws_.sin.data();
-  for (std::int64_t i = 0; i < n; ++i) {
-    const std::span<const float> cos(all_cos + i * half, Size(half));
-    const std::span<const float> sin(all_sin + i * half, Size(half));
-    rope.Apply(q + i * c.q_size(), c.num_heads, cos, sin);
-    rope.Apply(k + i * c.kv_size(), c.num_kv_heads, cos, sin);
-    cache.Store(l, start + i, k + i * c.kv_size(), v + i * c.kv_size());
-  }
+  ForTokens(n, [&](std::int64_t lo, std::int64_t hi) {
+    for (std::int64_t i = lo; i < hi; ++i) {
+      float* qi = q + i * c.q_size();
+      float* ki = k + i * c.kv_size();
+      float* vi = v + i * c.kv_size();
+      AddBias(qi, 1, layer.q_bias);
+      AddBias(ki, 1, layer.k_bias);
+      AddBias(vi, 1, layer.v_bias);
+      if (c.qk_norm) {
+        NormEach(qi, c.qk_norm_whole ? 1 : c.num_heads, layer.q_norm, c.rms_norm_eps);
+        NormEach(ki, c.qk_norm_whole ? 1 : c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
+      }
+      const std::span<const float> cos(all_cos + i * half, Size(half));
+      const std::span<const float> sin(all_sin + i * half, Size(half));
+      rope.Apply(qi, c.num_heads, cos, sin);
+      rope.Apply(ki, c.num_kv_heads, cos, sin);
+      cache.Store(l, start + i, ki, vi);
+    }
+  });
 
   const AttentionShape shape{
       c.num_heads, c.num_kv_heads, head_dim, sliding ? c.sliding_window : std::nullopt,

@@ -379,9 +379,10 @@ struct VnniSums {
   __m512 offsets;  // to subtract
 };
 
-// Adds one super-block of w · x to the sums.
+// Lanes adding up to one super-block's sum of scale * q * x. `offsets` get
+// those of min * x, to be scaled by dmin and subtracted.
 template <class Block>
-RML_AVX512 inline void AddBlock(const Block& w, const BlockQ8_K& x, VnniSums& acc) {
+RML_AVX512 inline __m512i BlockDot(const Block& w, const BlockQ8_K& x, __m256i& offsets) {
   const ScalesMins sm = UnpackScalesMins(w.scales);
   const __m512i scales = _mm512_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<long long>(sm.scales)));
   __m512i sum = _mm512_setzero_si512();
@@ -390,13 +391,12 @@ RML_AVX512 inline void AddBlock(const Block& w, const BlockQ8_K& x, VnniSums& ac
     sum = AddScaledDot(sum, Unpack(w, c), x.qs + 64 * c,
                        _mm512_permutexvar_epi32(PairIndex(c), scales));
   }
-  acc.dots = _mm512_fmadd_ps(_mm512_set1_ps(x.d * ToF32(w.d)), _mm512_cvtepi32_ps(sum), acc.dots);
-  acc.offsets = _mm512_fmadd_ps(
-      _mm512_set1_ps(x.d * ToF32(w.dmin)),
-      _mm512_cvtepi32_ps(_mm512_zextsi256_si512(MinsTimesSums(sm.mins, x))), acc.offsets);
+  offsets = MinsTimesSums(sm.mins, x);
+  return sum;
 }
 
-RML_AVX512 inline void AddBlock(const BlockQ6_K& w, const BlockQ8_K& x, VnniSums& acc) {
+// Q6_K's offset has the block's own scale, so it is in the lanes already.
+RML_AVX512 inline __m512i BlockDot(const BlockQ6_K& w, const BlockQ8_K& x, __m256i&) {
   const __m512i first_scales = _mm512_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3);
   const __m128i scales8 = Load128(w.scales);
   // Zero high halves keep `vpdpwssd` to the products' low halves.
@@ -409,7 +409,19 @@ RML_AVX512 inline void AddBlock(const BlockQ6_K& w, const BlockQ8_K& x, VnniSums
     const __m512i index = _mm512_add_epi32(first_scales, _mm512_set1_epi32(4 * c));
     sum = AddScaledDot(sum, Unpack(w, c), x.qs + 64 * c, _mm512_permutexvar_epi32(index, scales));
   }
+  return sum;
+}
+
+// Adds one super-block of w · x to the sums.
+template <class Block>
+RML_AVX512 inline void AddBlock(const Block& w, const BlockQ8_K& x, VnniSums& acc) {
+  __m256i offsets = _mm256_setzero_si256();
+  const __m512i sum = BlockDot(w, x, offsets);
   acc.dots = _mm512_fmadd_ps(_mm512_set1_ps(x.d * ToF32(w.d)), _mm512_cvtepi32_ps(sum), acc.dots);
+  if constexpr (!std::is_same_v<Block, BlockQ6_K>) {
+    acc.offsets = _mm512_fmadd_ps(_mm512_set1_ps(x.d * ToF32(w.dmin)),
+                                  _mm512_cvtepi32_ps(_mm512_zextsi256_si512(offsets)), acc.offsets);
+  }
 }
 
 template <class Block>
@@ -440,21 +452,76 @@ inline void PrefetchNextRows(const Block* block, std::size_t row_bytes) {
   }
 }
 
+// The row in the low half of pair vector p, whose high half is row 4 later.
+constexpr std::size_t PairRow(std::size_t p) { return p < 4 ? p : p + 4; }
+
+// v[p] holds eight lanes of row PairRow(p), then eight of the row 4 later.
+// Returns each row's sum, in row order.
+RML_AVX512 inline __m512i SumPairs(const __m512i (&v)[kRowPairs]) {
+  __m512i twos[4];
+#pragma GCC unroll 4
+  for (int i = 0; i < 4; ++i) {
+    twos[i] = _mm512_add_epi32(_mm512_unpacklo_epi32(v[2 * i], v[2 * i + 1]),
+                               _mm512_unpackhi_epi32(v[2 * i], v[2 * i + 1]));
+  }
+  const __m512i low = _mm512_add_epi32(_mm512_unpacklo_epi64(twos[0], twos[1]),
+                                       _mm512_unpackhi_epi64(twos[0], twos[1]));
+  const __m512i high = _mm512_add_epi32(_mm512_unpacklo_epi64(twos[2], twos[3]),
+                                        _mm512_unpackhi_epi64(twos[2], twos[3]));
+  return _mm512_add_epi32(_mm512_shuffle_i32x4(low, high, 0x88),
+                          _mm512_shuffle_i32x4(low, high, 0xDD));
+}
+
+// The sum of each of 16 rows' sixteen lanes.
+RML_AVX512 inline __m512i SumRows(const __m512i (&rows)[kPanelRows]) {
+  __m512i pairs[kRowPairs];
+#pragma GCC unroll 8
+  for (std::size_t p = 0; p < kRowPairs; ++p) {
+    const __m512i a = rows[PairRow(p)];
+    const __m512i b = rows[PairRow(p) + 4];
+    pairs[p] = _mm512_add_epi32(_mm512_shuffle_i64x2(a, b, 0x44), _mm512_shuffle_i64x2(a, b, 0xEE));
+  }
+  return SumPairs(pairs);
+}
+
+// Float sums are taken in the order of the panel kernels, a block's exact
+// total at a time, so that a token's outputs do not depend on how many other
+// tokens it was run with.
 template <class Block>
 RML_AVX512 void RowsKVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
                           const std::byte* x, float* out) {
-  VnniSums acc[kPanelRows];
-  for (VnniSums& a : acc) a = {_mm512_setzero_ps(), _mm512_setzero_ps()};
+  __m512 acc = _mm512_setzero_ps();
   for (std::int64_t b = 0; b < nb; ++b) {
+    const BlockQ8_K& xb = Blocks<BlockQ8_K>(x)[b];
+    __m512i dots[kPanelRows];
+    __m256i offsets[kPanelRows];
+    alignas(64) float d[kPanelRows];
+    alignas(64) float dmin[kPanelRows];
     for (std::size_t r = 0; r < kPanelRows; ++r) {
       const Block* w = Blocks<Block>(rows + r * row_bytes) + b;
       PrefetchNextRows(w, row_bytes);
-      AddBlock(*w, Blocks<BlockQ8_K>(x)[b], acc[r]);
+      dots[r] = BlockDot(*w, xb, offsets[r]);
+      d[r] = ToF32(w->d);
+      if constexpr (!std::is_same_v<Block, BlockQ6_K>) dmin[r] = ToF32(w->dmin);
     }
+    const __m512 total = _mm512_cvtepi32_ps(SumRows(dots));
+    __m512 dot;
+    if constexpr (std::is_same_v<Block, BlockQ6_K>) {
+      dot = _mm512_mul_ps(total, _mm512_load_ps(d));
+    } else {
+      __m512i pairs[kRowPairs];
+#pragma GCC unroll 8
+      for (std::size_t p = 0; p < kRowPairs; ++p) {
+        pairs[p] = _mm512_inserti64x4(_mm512_castsi256_si512(offsets[PairRow(p)]),
+                                      offsets[PairRow(p) + 4], 1);
+      }
+      dot =
+          _mm512_fmsub_ps(total, _mm512_load_ps(d),
+                          _mm512_mul_ps(_mm512_cvtepi32_ps(SumPairs(pairs)), _mm512_load_ps(dmin)));
+    }
+    acc = _mm512_fmadd_ps(dot, _mm512_set1_ps(xb.d), acc);
   }
-  for (std::size_t r = 0; r < kPanelRows; ++r) {
-    out[r] = _mm512_reduce_add_ps(_mm512_sub_ps(acc[r].dots, acc[r].offsets));
-  }
+  _mm512_storeu_ps(out, acc);
 }
 
 // ---- Panels: 16 weight rows against many inputs --------------------------
@@ -975,9 +1042,9 @@ void LegacyPanelDots(X86Isa isa, const std::byte* rows, std::size_t row_bytes, s
   }
 }
 
-// 16 rows in place (see RowsKVnni), two to a vector: 8 f32 sums, and the
-// weights plus kBias as in a panel. What that adds to a sum depends only on
-// the input, so it is worked out once per block and starts the 16 rows' sums.
+// 16 rows in place (see RowsKVnni), two to a vector, with the weights plus
+// kBias as in a panel. What that adds to a sum depends only on the input, so
+// it is worked out once per block and starts the 16 rows' sums.
 struct alignas(64) RowInput {
   std::int8_t q[2][kQuantBlock];
   std::int32_t start[16];
@@ -989,9 +1056,7 @@ constexpr std::int64_t kRowInputs = 32;
 template <class Block>
 RML_AVX512 void RowsLegacyVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
                                const std::byte* x, float* out) {
-  __m512 acc[kRowPairs];
-#pragma GCC unroll 8
-  for (int p = 0; p < kRowPairs; ++p) acc[p] = _mm512_setzero_ps();
+  __m512 acc = _mm512_setzero_ps();
   RowInput in[kRowInputs];
   for (std::int64_t first = 0; first < nb; first += kRowInputs) {
     const std::int64_t blocks = std::min(kRowInputs, nb - first);
@@ -1009,26 +1074,26 @@ RML_AVX512 void RowsLegacyVnni(const std::byte* rows, std::size_t row_bytes, std
     for (std::int64_t b = 0; b < blocks; ++b) {
       const __m512i xq = _mm512_load_si512(in[b].q);
       const __m512i start = _mm512_load_si512(in[b].start);
-      const __m512 xd = _mm512_set1_ps(in[b].d);
+      __m512i sums[kRowPairs];
+      alignas(64) float d[kPanelRows];
 #pragma GCC unroll 8
       for (std::size_t p = 0; p < kRowPairs; ++p) {
-        const Block* w0 = Blocks<Block>(rows + 2 * p * row_bytes) + first + b;
-        const Block* w1 = Blocks<Block>(rows + (2 * p + 1) * row_bytes) + first + b;
+        const std::size_t r = PairRow(p);
+        const Block* w0 = Blocks<Block>(rows + r * row_bytes) + first + b;
+        const Block* w1 = Blocks<Block>(rows + (r + 4) * row_bytes) + first + b;
         PrefetchNextRows(w0, row_bytes);
         PrefetchNextRows(w1, row_bytes);
         const __m512i q = _mm512_inserti64x4(_mm512_castsi256_si512(UnpackLegacy<true>(*w0)),
                                              UnpackLegacy<true>(*w1), 1);
-        const __m512 d =
-            _mm512_insertf32x8(_mm512_set1_ps(ToF32(w0->d)), _mm256_set1_ps(ToF32(w1->d)), 1);
-        const __m512 sum = _mm512_cvtepi32_ps(_mm512_dpbusd_epi32(start, q, xq));
-        acc[p] = _mm512_fmadd_ps(sum, _mm512_mul_ps(d, xd), acc[p]);
+        sums[p] = _mm512_dpbusd_epi32(start, q, xq);
+        d[r] = ToF32(w0->d);
+        d[r + 4] = ToF32(w1->d);
       }
+      acc = _mm512_fmadd_ps(_mm512_cvtepi32_ps(SumPairs(sums)),
+                            _mm512_mul_ps(_mm512_load_ps(d), _mm512_set1_ps(in[b].d)), acc);
     }
   }
-  for (std::size_t p = 0; p < kRowPairs; ++p) {
-    out[2 * p] = Sum256(_mm512_castps512_ps256(acc[p]));
-    out[2 * p + 1] = Sum256(_mm512_extractf32x8_ps(acc[p], 1));
-  }
+  _mm512_storeu_ps(out, acc);
 }
 
 // ---- AMX -----------------------------------------------------------------

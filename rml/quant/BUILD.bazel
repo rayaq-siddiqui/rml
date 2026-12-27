@@ -90,6 +90,20 @@ rml_cc_library(
     ],
 )
 
+rml_cc_library(
+    name = "tile_dot",
+    srcs = ["tile_dot.cc"],
+    hdrs = ["tile_dot.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":blocks",
+        ":dot_x86",
+        ":ggml_type",
+        "//rml/core:check",
+        "//rml/core:dtype",
+    ],
+)
+
 rml_cc_test(
     name = "dot_test",
     deps = [
@@ -98,6 +112,7 @@ rml_cc_test(
         ":dot",
         ":dot_x86",
         ":ggml_type",
+        ":tile_dot",
         "//rml/core:dtype",
         "//rml/core:status",
         "//rml/random:philox",

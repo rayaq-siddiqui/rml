@@ -112,7 +112,7 @@ TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
   ASSERT_GT(scratch.size(), 0u);
 
   const quant::GgmlType act = *quant::DotActivationType(type);
-  std::vector<std::byte> xq(scratch.size());
+  std::vector<std::byte> xq(x.size() / quant::GgmlBlockElems(act) * quant::GgmlBlockBytes(act));
   ASSERT_TRUE(quant::QuantizeActivations(act, x, xq).ok());
   const std::size_t x_row_bytes = xq.size() / static_cast<std::size_t>(n);
   std::vector<float> expected(static_cast<std::size_t>(n * rows));
