@@ -479,6 +479,10 @@ Expected<GgufReader> GgufReader::Open(const std::string& path) {
     if (info.offset % reader.alignment_ != 0) {
       return InvalidArgumentError("tensor " + info.name + " is misaligned");
     }
+    // Some writers pad every shape to kMaxDims with outer ones.
+    if (rank == kMaxDims) {
+      while (dims.size() > 1 && dims.front() == 1) dims.erase(dims.begin());
+    }
     info.shape = Shape(dims);
     info.bytes = numel / block * quant::GgmlBlockBytes(info.type);
     if (!reader.index_.emplace(info.name, reader.tensors_.size()).second) {

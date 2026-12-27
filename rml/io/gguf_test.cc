@@ -184,6 +184,23 @@ TEST(GgufTest, RawTensorsAndCustomAlignment) {
   EXPECT_FALSE(WriteGguf(path, {}, partial_block).ok());
 }
 
+TEST(GgufTest, DropsOuterOnesFromShapesPaddedToFourDimensions) {
+  const std::string path = TempPath("padded.gguf");
+  const std::vector<std::pair<std::string, Tensor>> tensors = {
+      {"matrix", Tensor::Zeros({1, 1, 3, 4})}, {"vector", Tensor::Zeros({1, 1, 1, 4})},
+      {"scalar", Tensor::Zeros({1, 1, 1, 1})}, {"inner", Tensor::Zeros({2, 1, 1, 4})},
+      {"row", Tensor::Zeros({1, 4})},
+  };
+  ASSERT_TRUE(WriteGguf(path, {}, tensors).ok());
+  Expected<GgufReader> reader = GgufReader::Open(path);
+  ASSERT_TRUE(reader.has_value()) << reader.status().message();
+  EXPECT_EQ(reader->Info("matrix")->shape, Shape({3, 4}));
+  EXPECT_EQ(reader->Info("vector")->shape, Shape({4}));
+  EXPECT_EQ(reader->Info("scalar")->shape, Shape({1}));
+  EXPECT_EQ(reader->Info("inner")->shape, Shape({2, 1, 1, 4}));
+  EXPECT_EQ(reader->Info("row")->shape, Shape({1, 4}));
+}
+
 TEST(GgufTest, EveryTruncationIsAnError) {
   const std::string full = HandBuiltFile();
   const std::string path = TempPath("truncated.gguf");
