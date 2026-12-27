@@ -132,6 +132,10 @@ Expected<ChatModel> LoadChatModel(const std::string& path,
   return ChatModel{std::move(model), std::move(tokenizer), chat_format, std::move(stop_ids)};
 }
 
+bool DraftIsWorthwhile(const ChatModel& model, const ChatModel& draft) {
+  return draft.model.WeightBytes() <= model.model.WeightBytes() / 2;
+}
+
 Expected<Chat> Chat::Create(ChatModel& model, const ChatOptions& options, ChatModel* draft) {
   if (model.tokenizer.vocab_size() > model.model.config().vocab_size) {
     return InvalidArgumentError("chat: the tokenizer has more tokens than the model");
@@ -141,7 +145,7 @@ Expected<Chat> Chat::Create(ChatModel& model, const ChatOptions& options, ChatMo
   }
   std::unique_ptr<llm::DecoderLM> draft_model;
   if (draft != nullptr && options.num_draft > 0) {
-    if (draft != &model && !SameVocabulary(model.tokenizer, draft->tokenizer)) {
+    if (!SameVocabulary(model.tokenizer, draft->tokenizer)) {
       return InvalidArgumentError("chat: the draft model's tokenizer differs from the model's");
     }
     draft_model = std::make_unique<llm::DecoderLM>(draft->model.DraftCopy());

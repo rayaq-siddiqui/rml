@@ -100,6 +100,7 @@ class Session {
   std::int64_t max_draft_ = 0;
   CopyDrafter copy_drafter_;
   std::optional<ModelDrafter> model_drafter_;
+  std::vector<TokenId> hint_;
   std::vector<TokenId> draft_;
   std::vector<TokenId> pass_;    // The sampled token and the draft.
   double token_seconds_ = 0.05;  // Recent time per reply token.

@@ -79,8 +79,12 @@ class ModelDrafter {
   // Fills `out` with up to `max` guesses. Stops once the chance that all of
   // them are right falls below the time a guess takes over `token_seconds`,
   // what an accepted token saves.
-  Status Draft(std::span<const TokenId> context, std::int64_t max, double token_seconds,
-               std::vector<TokenId>& out);
+  //
+  // `hint` is another drafter's guess. Once the model has agreed with its
+  // first two tokens it reads the rest in one pass, up to where it disagrees,
+  // which takes a fraction of the time of writing them. The result is the same.
+  Status Draft(std::span<const TokenId> context, std::span<const TokenId> hint, std::int64_t max,
+               double token_seconds, std::vector<TokenId>& out);
   void Reset();
 
  private:
@@ -88,6 +92,9 @@ class ModelDrafter {
 
   DecoderLM* model_;
   KvCache cache_;
+  // cache_ holds the tokens cached_, which are those of the context from
+  // start_ on.
+  std::int64_t start_ = 0;
   std::vector<TokenId> cached_;
   std::vector<float> logits_;
   std::vector<float> scratch_;

@@ -52,14 +52,18 @@ struct ChatOptions {
   std::string system_prompt;
   // Most tokens guessed ahead of each pass, by copying from the conversation
   // and by the draft model if there is one. 0 turns guessing off.
-  std::int64_t num_draft = 31;
+  std::int64_t num_draft = 63;
   // Where to keep long prompts' KV caches for later runs; empty keeps none.
   std::string prompt_cache_directory;
 };
 
+// Whether guesses from `draft` can save more time than they take. A pass is as
+// long as its model is large, and a guess is wrong about half the time.
+bool DraftIsWorthwhile(const ChatModel& model, const ChatModel& draft);
+
 class Chat {
  public:
-  // `model` must outlive the chat. `draft`, a smaller model or `model` itself,
+  // `model` must outlive the chat. `draft`, a smaller model,
   // is copied at lower precision to guess tokens that `model` then checks: the
   // same replies at a different speed. InvalidArgument if the draft's
   // tokenizer differs from the model's.

@@ -120,7 +120,7 @@ TEST(ModelDrafterTest, DraftsTheModelsGreedyContinuation) {
   Tokens draft;
   // The second call follows on from part of the first draft.
   for (int call = 0; call < 2; ++call) {
-    ASSERT_TRUE(drafter->Draft(context, 6, /*token_seconds=*/1e30, draft).ok());
+    ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/1e30, draft).ok());
     ASSERT_EQ(draft.size(), 6u);
     Tokens expected;
     for (std::size_t i = 0; i < draft.size(); ++i) {
@@ -136,8 +136,35 @@ TEST(ModelDrafterTest, DraftsTheModelsGreedyContinuation) {
     context.insert(context.end(), draft.begin(), draft.begin() + 3);
     context.push_back(2);
   }
-  ASSERT_TRUE(drafter->Draft(context, 6, /*token_seconds=*/0.0, draft).ok());
+  ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/0.0, draft).ok());
   EXPECT_TRUE(draft.empty());
+}
+
+TEST(ModelDrafterTest, AHintChangesNothing) {
+  Expected<DecoderLM> model = DecoderLM::Load("rml/llm/testdata/models/qwen2.gguf");
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const Tokens context = {1, 17, 33, 9, 48};
+  const auto draft = [&](const Tokens& hint, std::int64_t max) {
+    Expected<ModelDrafter> drafter = ModelDrafter::Create(*model, 64, DType::kF32);
+    EXPECT_TRUE(drafter.has_value());
+    Tokens out;
+    EXPECT_TRUE(drafter->Draft(context, hint, max, 1e30, out).ok());
+    // Whatever was read ahead is gone from what the next call builds on.
+    Tokens longer = context;
+    longer.insert(longer.end(), out.begin(), out.end());
+    longer.push_back(3);
+    Tokens after;
+    EXPECT_TRUE(drafter->Draft(longer, {}, 4, 1e30, after).ok());
+    out.insert(out.end(), after.begin(), after.end());
+    return out;
+  };
+  const Tokens plain = draft({}, 10);
+  ASSERT_EQ(plain.size(), 14u);
+  for (std::size_t wrong = 0; wrong <= 10; ++wrong) {
+    Tokens hint(plain.begin(), plain.begin() + 10);
+    if (wrong < 10) hint[wrong] = (hint[wrong] + 1) % 50;
+    EXPECT_EQ(draft(hint, 10), plain) << "wrong at " << wrong;
+  }
 }
 
 }  // namespace

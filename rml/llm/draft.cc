@@ -31,6 +31,12 @@ constexpr std::int64_t kLongestReplacement = 8;
 constexpr std::int64_t kConfirm = 2;
 constexpr std::size_t kMaxReplacements = 16;
 
+// ModelDrafter: a context it has not seen is read from here on only, which is
+// enough for guesses and does not delay the first of them.
+constexpr std::int64_t kFirstWindow = 256;
+// Tokens of a hint read in one pass, with the one before them.
+constexpr std::int64_t kMaxRows = 16;
+
 std::size_t Size(std::int64_t n) { return static_cast<std::size_t>(n); }
 
 }  // namespace
@@ -157,48 +163,81 @@ Expected<ModelDrafter> ModelDrafter::Create(DecoderLM& model, std::int64_t conte
 ModelDrafter::ModelDrafter(DecoderLM& model, KvCache cache)
     : model_(&model),
       cache_(std::move(cache)),
-      logits_(Size(model.output_size())),
-      scratch_(logits_.size()) {
+      logits_(Size(kMaxRows * model.output_size())),
+      scratch_(Size(model.output_size())) {
   cached_.reserve(Size(cache_.capacity()));
 }
 
 void ModelDrafter::Reset() {
   cache_.Clear();
   cached_.clear();
+  start_ = 0;
 }
 
-Status ModelDrafter::Draft(std::span<const TokenId> context, std::int64_t max, double token_seconds,
-                           std::vector<TokenId>& out) {
+Status ModelDrafter::Draft(std::span<const TokenId> context, std::span<const TokenId> hint,
+                           std::int64_t max, double token_seconds, std::vector<TokenId>& out) {
   out.clear();
-  max = std::min(max, cache_.capacity() - static_cast<std::int64_t>(context.size()));
-  if (max <= 0) return OkStatus();
-  const auto shared = std::min<std::ptrdiff_t>(
-      std::mismatch(cached_.begin(), cached_.end(), context.begin(), context.end()).first -
+  if (context.empty()) return InvalidArgumentError("draft: no context");
+  const auto length = static_cast<std::int64_t>(context.size());
+  if (length - start_ < 1) Reset();
+  auto shared = std::min<std::ptrdiff_t>(
+      std::ranges::mismatch(cached_, context.subspan(static_cast<std::size_t>(start_))).in1 -
           cached_.begin(),
-      static_cast<std::ptrdiff_t>(context.size()) - 1);
+      length - start_ - 1);
+  if (shared == 0) start_ = std::max<std::int64_t>(0, length - kFirstWindow);
+  max = std::min(max, cache_.capacity() - (length - start_));
+  if (max <= 0) return OkStatus();
   cache_.Truncate(shared);
-  cached_.assign(context.begin(), context.end());
-  std::span<const TokenId> input = context.subspan(static_cast<std::size_t>(shared));
+  const std::span<const TokenId> window = context.subspan(static_cast<std::size_t>(start_));
+  cached_.assign(window.begin(), window.end());
+
+  const auto row_size = static_cast<std::size_t>(model_->output_size());
   double chance = 1.0;
-  for (;;) {
+  // Runs cached_[shared, end) and reads the last `rows` rows of logits.
+  for (std::int64_t rows = 1;;) {
     const auto start = std::chrono::steady_clock::now();
-    RML_RETURN_IF_ERROR(model_->Forward(input, cache_, logits_));
-    const auto best = std::max_element(logits_.begin(), logits_.end());
-    for (std::size_t i = 0; i < logits_.size(); ++i) scratch_[i] = logits_[i] - *best;
-    ExpInPlace(scratch_);
-    double sum = 0.0;
-    for (const float p : scratch_) sum += p;
-    chance /= sum;
-    const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    if (input.size() == 1) {
-      step_seconds_ = step_seconds_ == 0.0 ? seconds : 0.8 * step_seconds_ + 0.2 * seconds;
+    const std::span<const TokenId> input =
+        std::span<const TokenId>(cached_).subspan(static_cast<std::size_t>(shared));
+    RML_RETURN_IF_ERROR(model_->Forward(
+        input, cache_, std::span(logits_).first(static_cast<std::size_t>(rows) * row_size),
+        /*all_logits=*/rows > 1));
+    const std::int64_t end = cache_.size();
+    for (std::int64_t row = 0; row < rows; ++row) {
+      const auto logits = std::span<const float>(logits_).subspan(
+          static_cast<std::size_t>(row) * row_size, row_size);
+      const auto best = std::max_element(logits.begin(), logits.end());
+      for (std::size_t i = 0; i < row_size; ++i) scratch_[i] = logits[i] - *best;
+      ExpInPlace(scratch_);
+      double sum = 0.0;
+      for (const float p : scratch_) sum += p;
+      chance /= sum;
+      if (input.size() == 1) {
+        const double seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        step_seconds_ = step_seconds_ == 0.0 ? seconds : 0.8 * step_seconds_ + 0.2 * seconds;
+      }
+      if (chance * token_seconds < step_seconds_) return OkStatus();
+      const TokenId token = model_->OutputToken(best - logits.begin());
+      out.push_back(token);
+      if (static_cast<std::int64_t>(out.size()) >= max) return OkStatus();
+      const std::int64_t next = end - rows + row + 1;
+      if (next < end && cached_[static_cast<std::size_t>(next)] == token) continue;
+      cached_.resize(static_cast<std::size_t>(next));
+      cache_.Truncate(next);
+      cached_.push_back(token);
+      shared = next;
+      break;
     }
-    if (chance * token_seconds < step_seconds_) return OkStatus();
-    out.push_back(model_->OutputToken(best - logits_.begin()));
-    if (static_cast<std::int64_t>(out.size()) >= max) return OkStatus();
-    cached_.push_back(out.back());
-    input = std::span<const TokenId>(&cached_.back(), 1);
+    rows = 1;
+    constexpr std::size_t kAgreed = 2;
+    if (out.size() == kAgreed && hint.size() > kAgreed &&
+        std::equal(out.begin(), out.end(), hint.begin())) {
+      const auto rest = hint.subspan(
+          kAgreed, std::min({hint.size() - kAgreed, static_cast<std::size_t>(kMaxRows - 1),
+                             static_cast<std::size_t>(cache_.capacity() - shared - 1)}));
+      cached_.insert(cached_.end(), rest.begin(), rest.end());
+      rows += static_cast<std::int64_t>(rest.size());
+    }
   }
 }
 

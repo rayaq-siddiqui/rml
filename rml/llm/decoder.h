@@ -58,6 +58,8 @@ class DecoderLM {
 
   const ModelConfig& config() const { return config_; }
   const WeightSource& weights() const { return weights_; }
+  // Bytes of all the matrices a token passes through.
+  std::int64_t WeightBytes() const;
   // Tells weights apart: a hash of the shapes and of samples of every matrix.
   std::uint64_t Fingerprint() const;
   ThreadPool* thread_pool() const { return pool_; }

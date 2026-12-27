@@ -176,16 +176,9 @@ TEST(SpeculativeChatTest, GreedyRepliesMatchTheModelAlone) {
   EXPECT_EQ(speculative->stats().generated_tokens, plain->stats().generated_tokens);
 }
 
-TEST(SpeculativeChatTest, AModelCanDraftForItself) {
-  ChatModel model = ToyModel();
-  ChatOptions options = GreedyOptions();
-  options.max_new_tokens = 24;
-  Expected<Chat> chat = Chat::Create(model, options, &model);
-  options.num_draft = 0;
-  Expected<Chat> plain = Chat::Create(model, options);
-  ASSERT_TRUE(chat.has_value() && plain.has_value());
-  const auto ignore = [](std::string_view) {};
-  EXPECT_EQ(chat->Send("hi", ignore).value(), plain->Send("hi", ignore).value());
+TEST(SpeculativeChatTest, AModelIsNoWorthwhileDraftForItself) {
+  const ChatModel model = ToyModel();
+  EXPECT_FALSE(DraftIsWorthwhile(model, model));
 }
 
 TEST(ChatTest, ALaterChatFindsTheStoredPrompt) {

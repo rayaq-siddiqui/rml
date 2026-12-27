@@ -67,13 +67,14 @@ Status Session::EnableDrafts(std::int64_t max_draft, DecoderLM* model) {
   max_draft_ = max_draft;
   logits_.resize(static_cast<std::size_t>((max_draft + 1) * model_->config().vocab_size));
   draft_.reserve(static_cast<std::size_t>(max_draft));
+  hint_.reserve(static_cast<std::size_t>(max_draft));
   pass_.reserve(static_cast<std::size_t>(max_draft + 1));
   return OkStatus();
 }
 
 Status Session::Guess(TokenId token, std::int64_t room) {
   // A pass takes 16 tokens for nearly the price of two, so short drafts fill
-  // one such group; only a copy that has been right for a while is worth more.
+  // one such group; a copy that has been right for a while is worth more.
   constexpr std::int64_t kGroup = 15;
   constexpr std::int64_t kSureRun = 8;
   draft_.clear();
@@ -81,12 +82,14 @@ Status Session::Guess(TokenId token, std::int64_t room) {
   if (room <= 0) return OkStatus();
   tokens_.push_back(token);
   copy_drafter_.Draft(tokens_, room, draft_);
+  if (copy_drafter_.run() < 4 * kSureRun && draft_.size() > 2 * kGroup)
+    draft_.resize(2 * kGroup + 1);
   if (copy_drafter_.run() < kSureRun) {
     if (static_cast<std::int64_t>(draft_.size()) > kGroup) draft_.resize(kGroup);
     if (model_drafter_ && copy_drafter_.run() < kSureRun / 2) {
-      draft_.clear();
+      std::swap(hint_, draft_);
       const Status drafted =
-          model_drafter_->Draft(tokens_, std::min(room, kGroup), token_seconds_, draft_);
+          model_drafter_->Draft(tokens_, hint_, std::min(room, kGroup), token_seconds_, draft_);
       tokens_.pop_back();
       return drafted;
     }

@@ -162,6 +162,20 @@ Status DecoderLM::LoadLayers() {
   return OkStatus();
 }
 
+std::int64_t DecoderLM::WeightBytes() const {
+  std::size_t bytes = output_.data.size();
+  for (const Layer& layer : layers_) {
+    for (const WeightMatrix* w :
+         {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up, &layer.down}) {
+      bytes += w->data.size();
+    }
+    for (const auto* experts : {&layer.expert_gate, &layer.expert_up, &layer.expert_down}) {
+      for (const WeightMatrix& w : *experts) bytes += w.data.size();
+    }
+  }
+  return static_cast<std::int64_t>(bytes);
+}
+
 std::uint64_t DecoderLM::Fingerprint() const {
   std::uint64_t hash = 0xCBF29CE484222325;  // FNV-1a
   const auto add = [&hash](std::uint64_t v) { hash = (hash ^ v) * 0x100000001B3; };

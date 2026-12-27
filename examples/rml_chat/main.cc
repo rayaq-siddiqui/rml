@@ -13,13 +13,11 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <type_traits>
 #include <utility>
 
@@ -52,11 +50,10 @@ MODEL is a .gguf file or a Hugging Face directory (config.json,
   --kv TYPE              KV cache entries: f32, f16 or i8 (default f16)
   --max-tokens N         reply length limit (default 512)
   --threads N            (default: all cores)
-  --draft MODEL          a small model with the same tokenizer (or MODEL itself)
-                         whose guesses MODEL checks several at a time: the same
-                         replies, sooner
+  --draft MODEL          a small model with the same tokenizer, whose guesses
+                         MODEL checks several at a time: the same replies, sooner
   --draft-tokens N       most tokens guessed per pass, by the draft or by
-                         copying from the conversation (default 31, 0 for none)
+                         copying from the conversation (default 63, 0 for none)
   --prompt-cache DIR     keep long prompts' KV caches in DIR, so that later runs
                          do not read the same document again
 )";
@@ -180,11 +177,11 @@ void PrintStats(const rml::llm::GenerationStats& stats) {
       static_cast<long long>(stats.prompt_tokens), static_cast<long long>(stats.reused_tokens),
       prefill_rate, static_cast<long long>(stats.generated_tokens), decode_rate);
   if (stats.drafted_tokens > 0) {
-    std::fprintf(stderr, "[guesses: %lld of %lld tokens right, %lld passes, %.0f%% of the time spent guessing]\n",
-                 static_cast<long long>(stats.accepted_tokens),
-                 static_cast<long long>(stats.drafted_tokens),
-                 static_cast<long long>(stats.rounds),
-                 100.0 * stats.draft_seconds / stats.decode_seconds);
+    std::fprintf(
+        stderr,
+        "[guesses: %lld of %lld tokens right, %lld passes, %.0f%% of the time spent guessing]\n",
+        static_cast<long long>(stats.accepted_tokens), static_cast<long long>(stats.drafted_tokens),
+        static_cast<long long>(stats.rounds), 100.0 * stats.draft_seconds / stats.decode_seconds);
   }
 }
 
@@ -220,33 +217,35 @@ int main(int argc, char** argv) {
     pool = std::make_unique<rml::ThreadPool>(flags->threads, std::chrono::milliseconds(2));
     model->model.set_thread_pool(pool.get());
   }
-  std::optional<rml::chat::ChatModel> loaded_draft;
-  rml::chat::ChatModel* draft = nullptr;
+  std::optional<rml::chat::ChatModel> draft;
   // The first token never needs a guess.
   if (flags->draft && flags->options.max_new_tokens > 1) {
-    std::error_code error;
-    if (std::filesystem::equivalent(*flags->draft, flags->model, error)) {
-      draft = &*model;
+    rml::Expected<rml::chat::ChatModel> loaded = rml::chat::LoadChatModel(
+        *flags->draft, std::string(rml::llm::ChatFormatName(model->format)));
+    if (!loaded.has_value()) {
+      std::cerr << "rml-chat: draft: " << loaded.status().ToString() << "\n";
+      return 1;
+    }
+    if (rml::chat::DraftIsWorthwhile(*model, *loaded)) {
+      draft = *std::move(loaded);
+      if (pool) draft->model.set_thread_pool(pool.get());
     } else {
-      rml::Expected<rml::chat::ChatModel> loaded = rml::chat::LoadChatModel(
-          *flags->draft, std::string(rml::llm::ChatFormatName(model->format)));
-      if (!loaded.has_value()) {
-        std::cerr << "rml-chat: draft: " << loaded.status().ToString() << "\n";
-        return 1;
-      }
-      loaded_draft = *std::move(loaded);
-      if (pool) loaded_draft->model.set_thread_pool(pool.get());
-      draft = &*loaded_draft;
+      std::cerr << "rml-chat: the draft model is not much smaller than the model; not using it\n";
     }
   }
-  rml::Expected<rml::chat::Chat> chat = rml::chat::Chat::Create(*model, flags->options, draft);
+  rml::Expected<rml::chat::Chat> chat =
+      rml::chat::Chat::Create(*model, flags->options, draft ? &*draft : nullptr);
   if (!chat.has_value()) {
     std::cerr << "rml-chat: " << chat.status().ToString() << "\n";
     return 1;
   }
 
   if (flags->prompt) {
-    return Answer(*chat, *flags->prompt) ? 0 : 1;
+    const bool answered = Answer(*chat, *flags->prompt);
+    std::cout.flush();
+    std::fflush(nullptr);
+    // The system takes the memory back faster than destructors free it.
+    std::_Exit(answered ? 0 : 1);
   }
   std::string line;
   while (true) {
