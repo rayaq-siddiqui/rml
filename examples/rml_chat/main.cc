@@ -180,10 +180,11 @@ void PrintStats(const rml::llm::GenerationStats& stats) {
       static_cast<long long>(stats.prompt_tokens), static_cast<long long>(stats.reused_tokens),
       prefill_rate, static_cast<long long>(stats.generated_tokens), decode_rate);
   if (stats.drafted_tokens > 0) {
-    std::fprintf(stderr, "[guesses: %lld of %lld tokens right, %lld passes]\n",
+    std::fprintf(stderr, "[guesses: %lld of %lld tokens right, %lld passes, %.0f%% of the time spent guessing]\n",
                  static_cast<long long>(stats.accepted_tokens),
                  static_cast<long long>(stats.drafted_tokens),
-                 static_cast<long long>(stats.rounds));
+                 static_cast<long long>(stats.rounds),
+                 100.0 * stats.draft_seconds / stats.decode_seconds);
   }
 }
 

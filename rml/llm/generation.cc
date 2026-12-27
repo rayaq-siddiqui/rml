@@ -174,6 +174,7 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     pass_start = std::chrono::steady_clock::now();
     RML_RETURN_IF_ERROR(Guess(token, std::min(max_new_tokens - stats_.generated_tokens - 1,
                                               cache_.capacity() - cache_.size() - 1)));
+    stats_.draft_seconds += SecondsSince(pass_start);
     pass_.assign(1, token);
     pass_.insert(pass_.end(), draft_.begin(), draft_.end());
     RML_RETURN_IF_ERROR(model_->Forward(pass_, cache_, logits.first(pass_.size() * vocab),

@@ -206,7 +206,7 @@ template <class Block>
 inline void PrefetchNextRows(const Block* block, std::size_t row_bytes) {
   const char* p = reinterpret_cast<const char*>(block) + kRows * row_bytes;
   for (std::size_t line = 0; line < sizeof(Block); line += 64) {
-    _mm_prefetch(p + line, _MM_HINT_T0);
+    _mm_prefetch(p + line, _MM_HINT_T1);
   }
 }
 
@@ -365,7 +365,7 @@ RML_TILE void TileDots8(const std::byte* rows, std::size_t row_bytes, std::int64
       const char* next = reinterpret_cast<const char*>(row) + kRows * row_bytes;
       for (std::size_t line = 0; line < static_cast<std::size_t>(n) * sizeof(BlockQ8_0);
            line += 64) {
-        _mm_prefetch(next + line, _MM_HINT_T0);
+        _mm_prefetch(next + line, _MM_HINT_T1);
       }
       for (std::int64_t b = 0; b < n; ++b) d[b][r] = ToF32(row[b].d);
     }
