@@ -47,7 +47,7 @@ struct GenerationStats {
   std::int64_t generated_tokens = 0;
   double prefill_seconds = 0.0;
   double decode_seconds = 0.0;
-  std::int64_t rounds = 0;  // Forward passes after the prompt's.
+  std::int64_t rounds = 0;     // Forward passes after the prompt's.
   double draft_seconds = 0.0;  // The part of decode_seconds spent guessing.
   std::int64_t drafted_tokens = 0;
   std::int64_t accepted_tokens = 0;  // Drafted tokens that were sampled.

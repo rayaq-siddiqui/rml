@@ -12,6 +12,7 @@
 #if defined(__x86_64__)
 #include <immintrin.h>
 #endif
+#include <utility>
 
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
@@ -125,9 +126,10 @@ const float* HeadRow(const KvCache& cache, std::int64_t layer, std::int64_t posi
 }
 
 // Keys, and values, taken together: widened once for all the queries that
-// read them. The last level of the loops below holds two blocks, 64 KiB at
-// 128 channels, in L2.
-constexpr std::int64_t kKeyBlock = 64;
+// read them. All scores of a block come before any of its values is used, so
+// that L1 holds the block's keys (16 KiB at 128 channels) and then its values,
+// each with the scores (16 KiB for 32 queries of 4 heads).
+constexpr std::int64_t kKeyBlock = 32;
 constexpr std::int64_t kQueryBlock = 32;
 
 #if defined(__x86_64__)
@@ -144,36 +146,84 @@ RML_AVX512 inline __mmask16 Lanes(std::int64_t left) {
   return left >= 16 ? __mmask16{0xFFFF} : static_cast<__mmask16>((1U << left) - 1);
 }
 
-// out[t] = q · k[t] for four keys at a time, padding the last four by
-// repeating a key, so that every product is rounded in one way.
-RML_AVX512 void ScoresAvx512(const float* q, const float* k, std::int64_t n, std::int64_t dim,
-                             float* out) {
+// The sums of the four vectors.
+RML_AVX512 inline __m128 SumEach(__m512 a, __m512 b, __m512 c, __m512 d) {
+  const __m512 ab = _mm512_add_ps(_mm512_unpacklo_ps(a, b), _mm512_unpackhi_ps(a, b));
+  const __m512 cd = _mm512_add_ps(_mm512_unpacklo_ps(c, d), _mm512_unpackhi_ps(c, d));
+  const __m512 all =
+      _mm512_add_ps(_mm512_shuffle_ps(ab, cd, 0x44), _mm512_shuffle_ps(ab, cd, 0xEE));
+  const __m256 half = _mm256_add_ps(_mm512_castps512_ps256(all), _mm512_extractf32x8_ps(all, 1));
+  return _mm_add_ps(_mm256_castps256_ps128(half), _mm256_extractf128_ps(half, 1));
+}
+
+// out[i][t] = q[i] · k[t] for Q queries and four keys at a time, padding the
+// last four by repeating a key. Every product is summed in the same order for
+// any Q and n. With Q = 3 the 12 sums, 3 queries and 4 keys (as operands) keep
+// both FMA units busy through their latency of 4.
+template <int Q>
+RML_AVX512 void ScoresAvx512(const float* const* q, const float* k, std::int64_t n,
+                             std::int64_t dim, float* const* out) {
   for (std::int64_t t = 0; t < n; t += 4) {
     const float* rows[4];
-    __m512 sum[4];
+    for (std::int64_t j = 0; j < 4; ++j) rows[j] = k + std::min(t + j, n - 1) * dim;
+    __m512 sum[Q][4];
 #pragma GCC unroll 4
-    for (std::int64_t j = 0; j < 4; ++j) {
-      rows[j] = k + std::min(t + j, n - 1) * dim;
-      sum[j] = _mm512_setzero_ps();
+    for (int i = 0; i < Q; ++i) {
+#pragma GCC unroll 4
+      for (int j = 0; j < 4; ++j) sum[i][j] = _mm512_setzero_ps();
     }
     for (std::int64_t d = 0; d < dim; d += 16) {
       const __mmask16 lanes = Lanes(dim - d);
-      const __m512 x = _mm512_maskz_loadu_ps(lanes, q + d);
+      __m512 x[Q];
 #pragma GCC unroll 4
-      for (std::int64_t j = 0; j < 4; ++j) {
-        sum[j] = _mm512_fmadd_ps(x, _mm512_maskz_loadu_ps(lanes, rows[j] + d), sum[j]);
+      for (int i = 0; i < Q; ++i) x[i] = _mm512_maskz_loadu_ps(lanes, q[i] + d);
+#pragma GCC unroll 4
+      for (int j = 0; j < 4; ++j) {
+        const __m512 y = _mm512_maskz_loadu_ps(lanes, rows[j] + d);
+#pragma GCC unroll 4
+        for (int i = 0; i < Q; ++i) sum[i][j] = _mm512_fmadd_ps(x[i], y, sum[i][j]);
       }
     }
-    const __m512 ab =
-        _mm512_add_ps(_mm512_unpacklo_ps(sum[0], sum[1]), _mm512_unpackhi_ps(sum[0], sum[1]));
-    const __m512 cd =
-        _mm512_add_ps(_mm512_unpacklo_ps(sum[2], sum[3]), _mm512_unpackhi_ps(sum[2], sum[3]));
-    const __m512 all =
-        _mm512_add_ps(_mm512_shuffle_ps(ab, cd, 0x44), _mm512_shuffle_ps(ab, cd, 0xEE));
-    const __m256 half = _mm256_add_ps(_mm512_castps512_ps256(all), _mm512_extractf32x8_ps(all, 1));
-    const __m128 four = _mm_add_ps(_mm256_castps256_ps128(half), _mm256_extractf128_ps(half, 1));
-    _mm_mask_storeu_ps(out + t, static_cast<__mmask8>(Lanes(std::min<std::int64_t>(4, n - t))),
-                       four);
+    const auto used = static_cast<__mmask8>(Lanes(std::min<std::int64_t>(4, n - t)));
+#pragma GCC unroll 4
+    for (int i = 0; i < Q; ++i) {
+      _mm_mask_storeu_ps(out[i] + t, used, SumEach(sum[i][0], sum[i][1], sum[i][2], sum[i][3]));
+    }
+  }
+}
+
+// Multiplies x[0, n) by `scale` and returns the largest product.
+RML_AVX512 float ScaleAndMaxAvx512(float* x, std::int64_t n, float scale) {
+  __m512 max = _mm512_set1_ps(-std::numeric_limits<float>::infinity());
+  for (std::int64_t i = 0; i < n; i += 16) {
+    const __mmask16 lanes = Lanes(n - i);
+    const __m512 y = _mm512_mul_ps(_mm512_maskz_loadu_ps(lanes, x + i), _mm512_set1_ps(scale));
+    _mm512_mask_storeu_ps(x + i, lanes, y);
+    max = _mm512_mask_max_ps(max, lanes, max, y);
+  }
+  return _mm512_reduce_max_ps(max);
+}
+
+// Replaces x[0, n) by exp(x - max) and returns the sum.
+RML_AVX512 float ExpAndSumAvx512(float* x, std::int64_t n, float max) {
+  for (std::int64_t i = 0; i < n; i += 16) {
+    const __mmask16 lanes = Lanes(n - i);
+    _mm512_mask_storeu_ps(x + i, lanes,
+                          _mm512_sub_ps(_mm512_maskz_loadu_ps(lanes, x + i), _mm512_set1_ps(max)));
+  }
+  ExpInPlace({x, static_cast<std::size_t>(n)});
+  __m512 sum = _mm512_setzero_ps();
+  for (std::int64_t i = 0; i < n; i += 16) {
+    sum = _mm512_add_ps(sum, _mm512_maskz_loadu_ps(Lanes(n - i), x + i));
+  }
+  return _mm512_reduce_add_ps(sum);
+}
+
+RML_AVX512 void ScaleAvx512(float* x, std::int64_t n, float scale) {
+  for (std::int64_t i = 0; i < n; i += 16) {
+    const __mmask16 lanes = Lanes(n - i);
+    _mm512_mask_storeu_ps(
+        x + i, lanes, _mm512_mul_ps(_mm512_maskz_loadu_ps(lanes, x + i), _mm512_set1_ps(scale)));
   }
 }
 
@@ -207,15 +257,21 @@ RML_AVX512 void CombineAvx512(const float* p, const float* v, std::int64_t n, st
 
 #endif
 
-// out[t] = q · k[t] for `n` consecutive rows of `dim` channels.
-void Scores(const float* q, const float* k, std::int64_t n, std::int64_t dim, float* out) {
+// out[i][t] = q[i] · k[t] for `count` <= 3 queries and `n` rows of `dim` channels.
+void Scores(const float* const* q, std::int64_t count, const float* k, std::int64_t n,
+            std::int64_t dim, float* const* out) {
 #if defined(__x86_64__)
   if (HasAvx512()) {
-    ScoresAvx512(q, k, n, dim, out);
+    const auto fn = count == 3   ? &ScoresAvx512<3>
+                    : count == 2 ? &ScoresAvx512<2>
+                                 : &ScoresAvx512<1>;
+    fn(q, k, n, dim, out);
     return;
   }
 #endif
-  for (std::int64_t t = 0; t < n; ++t) out[t] = Dot(q, k + t * dim, dim);
+  for (std::int64_t i = 0; i < count; ++i) {
+    for (std::int64_t t = 0; t < n; ++t) out[i][t] = Dot(q[i], k + t * dim, dim);
+  }
 }
 
 // y += the sum of p[t] v[t].
@@ -227,6 +283,35 @@ void Combine(const float* p, const float* v, std::int64_t n, std::int64_t dim, f
   }
 #endif
   for (std::int64_t t = 0; t < n; ++t) Axpy(p[t], v + t * dim, y, dim);
+}
+
+float ScaleAndMax(float* x, std::int64_t n, float scale) {
+#if defined(__x86_64__)
+  if (HasAvx512()) return ScaleAndMaxAvx512(x, n, scale);
+#endif
+  for (std::int64_t i = 0; i < n; ++i) x[i] *= scale;
+  return *std::max_element(x, x + n);
+}
+
+float ExpAndSum(float* x, std::int64_t n, float max) {
+#if defined(__x86_64__)
+  if (HasAvx512()) return ExpAndSumAvx512(x, n, max);
+#endif
+  for (std::int64_t i = 0; i < n; ++i) x[i] -= max;
+  ExpInPlace({x, static_cast<std::size_t>(n)});
+  float sum = 0.0f;
+  for (std::int64_t i = 0; i < n; ++i) sum += x[i];
+  return sum;
+}
+
+void Scale(float* x, std::int64_t n, float scale) {
+#if defined(__x86_64__)
+  if (HasAvx512()) {
+    ScaleAvx512(x, n, scale);
+    return;
+  }
+#endif
+  for (std::int64_t i = 0; i < n; ++i) x[i] *= scale;
 }
 
 // One kv head against its query heads of `n` consecutive queries from
@@ -250,8 +335,8 @@ void AttendQueries(const AttentionShape& shape, const KvCache& cache, std::int64
   const auto row_offset = [&](std::int64_t r) {
     return (r / group) * q_size + (r % group) * head_dim;
   };
-  float keys[kKeyBlock * kMaxAttentionHeadDim];
-  float values[kKeyBlock * kMaxAttentionHeadDim];
+  alignas(64) float block[kKeyBlock * kMaxAttentionHeadDim];
+  alignas(64) float p[kQueryBlock * kMaxAttentionGroup * kKeyBlock];
   float max[kQueryBlock * kMaxAttentionGroup];
   float sum[kQueryBlock * kMaxAttentionGroup];
   std::fill_n(max, rows, -kInf);
@@ -269,37 +354,49 @@ void AttendQueries(const AttentionShape& shape, const KvCache& cache, std::int64
   for (std::int64_t begin = WindowStart(shape, pos) / kKeyBlock * kKeyBlock; begin <= last;
        begin += kKeyBlock) {
     const std::int64_t len = std::min(kKeyBlock, last + 1 - begin);
-    widen(begin, len, 0, keys);
-    widen(begin, len, 1, values);
-    for (std::int64_t r = 0; r < rows; ++r) {
+    // The keys of the block that query row r reads.
+    const auto window = [&](std::int64_t r) {
       const std::int64_t query = pos + r / group;
       const std::int64_t first =
           std::clamp<std::int64_t>(WindowStart(shape, query) - begin, 0, len);
-      const std::int64_t end = std::clamp<std::int64_t>(query + 1 - begin, first, len);
+      return std::pair{first, std::clamp<std::int64_t>(query + 1 - begin, first, len)};
+    };
+    widen(begin, len, 0, block);
+    for (std::int64_t r = 0; r < rows;) {
+      // Up to three rows with the same window.
+      constexpr std::int64_t kTogether = 3;
+      const float* queries[kTogether];
+      float* scores[kTogether];
+      const auto [first, end] = window(r);
+      std::int64_t count = 0;
+      for (; count < kTogether && r < rows && window(r) == std::pair{first, end}; ++count, ++r) {
+        queries[count] = q + row_offset(r);
+        scores[count] = p + r * kKeyBlock;
+      }
+      if (first < end) {
+        Scores(queries, count, block + first * head_dim, end - first, head_dim, scores);
+      }
+    }
+    widen(begin, len, 1, block);
+    for (std::int64_t r = 0; r < rows; ++r) {
+      const auto [first, end] = window(r);
       const std::int64_t count = end - first;
       if (count == 0) continue;
-      float p[kKeyBlock];
-      Scores(q + row_offset(r), keys + first * head_dim, count, head_dim, p);
-      for (std::int64_t t = 0; t < count; ++t) p[t] *= shape.scale;
-      const float new_max = std::max(max[r], *std::max_element(p, p + count));
-      const float correction = std::exp(max[r] - new_max);
-      max[r] = new_max;
-      for (std::int64_t t = 0; t < count; ++t) p[t] -= new_max;
-      ExpInPlace({p, static_cast<std::size_t>(count)});
-      float block_sum = 0.0f;
-      for (std::int64_t t = 0; t < count; ++t) block_sum += p[t];
-      sum[r] = sum[r] * correction + block_sum;
+      float* w = p + r * kKeyBlock;
+      const float block_max = ScaleAndMax(w, count, shape.scale);
       float* acc = out + row_offset(r);
-      if (correction != 1.0f) {
-        for (std::int64_t d = 0; d < head_dim; ++d) acc[d] *= correction;
+      if (block_max > max[r]) {
+        const float correction = std::exp(max[r] - block_max);
+        max[r] = block_max;
+        sum[r] *= correction;
+        Scale(acc, head_dim, correction);
       }
-      Combine(p, values + first * head_dim, count, head_dim, acc);
+      sum[r] += ExpAndSum(w, count, max[r]);
+      Combine(w, block + first * head_dim, count, head_dim, acc);
     }
   }
   for (std::int64_t r = 0; r < rows; ++r) {
-    const float inv = 1.0f / sum[r];
-    float* o = out + row_offset(r);
-    for (std::int64_t d = 0; d < head_dim; ++d) o[d] *= inv;
+    Scale(out + row_offset(r), head_dim, 1.0f / sum[r]);
   }
 }
 

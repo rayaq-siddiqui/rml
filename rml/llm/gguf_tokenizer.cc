@@ -78,7 +78,11 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
     spec.scores.assign(scores.begin(), scores.end());
   }
   if (gguf.Contains("tokenizer.ggml.merges")) {
-    RML_ASSIGN_OR_RETURN(std::vector<std::string> merges, gguf.GetStrings("tokenizer.ggml.merges"));
+    const io::GgufValue& value = gguf.metadata().at("tokenizer.ggml.merges");
+    if (value.type != io::GgufType::kArray || value.element_type != io::GgufType::kString) {
+      return InvalidArgumentError("tokenizer.ggml.merges is not an array of strings");
+    }
+    const std::vector<std::string>& merges = value.strings;  // Too many to copy.
     spec.merges.reserve(merges.size());
     for (const std::string& merge : merges) {
       const std::size_t space = merge.find(' ', 1);

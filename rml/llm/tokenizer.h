@@ -29,7 +29,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "rml/core/status.h"
@@ -117,15 +117,27 @@ class Tokenizer {
   void set_eos_ids(std::vector<TokenId> ids) { spec_.eos_ids = std::move(ids); }
 
  private:
-  struct StringHash {
-    using is_transparent = void;
-    std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
-  };
-  using TokenMap = std::unordered_map<std::string, TokenId, StringHash, std::equal_to<>>;
   struct Merge {
     float priority;  // Lower merges first: a merge rank, or minus a score.
     TokenId merged;
   };
+
+  // Open-addressing tables with linear probing: a process that loads a
+  // tokenizer of 150,000 tokens to answer one question spends most of its
+  // start building them, and node-based maps take five times as long.
+  struct TokenSlot {
+    std::uint32_t hash = 0;
+    TokenId id = -1;  // -1 marks a free slot.
+  };
+  struct MergeSlot {
+    std::uint64_t pair = kNoPair;
+    Merge merge{};
+  };
+  static constexpr std::uint64_t kNoPair = ~std::uint64_t{0};
+
+  // Both keep the first of two equal keys.
+  void InsertToken(TokenId id);
+  void InsertMerge(TokenId left, TokenId right, Merge merge);
 
   explicit Tokenizer(TokenizerSpec spec) : spec_(std::move(spec)) {}
 
@@ -139,8 +151,8 @@ class Tokenizer {
   void AppendPiece(std::string_view piece, std::vector<TokenId>& out) const;
 
   TokenizerSpec spec_;
-  TokenMap token_to_id_;
-  std::unordered_map<std::uint64_t, Merge> merges_;
+  std::vector<TokenSlot> token_slots_;
+  std::vector<MergeSlot> merge_slots_;  // Empty without merges.
   std::vector<std::string> token_bytes_;
   // Control and user-defined tokens, longest first, for matching in text.
   std::vector<TokenId> specials_;

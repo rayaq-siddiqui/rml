@@ -1,5 +1,6 @@
 #include "rml/io/gguf.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -169,10 +170,7 @@ bool ReadElement(Cursor& cursor, GgufType type, GgufValue& value) {
       return true;
     }
     case GgufType::kString: {
-      std::string v;
-      if (!cursor.ReadString(v)) return false;
-      value.strings.push_back(std::move(v));
-      return true;
+      return cursor.ReadString(value.strings.emplace_back());
     }
     case GgufType::kArray:
       return false;
@@ -201,6 +199,15 @@ Status ReadValue(Cursor& cursor, const std::string& key, GgufValue& value) {
     const std::size_t min_bytes =
         value.element_type == GgufType::kString ? 8 : ScalarBytes(value.element_type);
     if (count > cursor.remaining() / min_bytes) return Truncated(key);
+  }
+  // Only so much, as a corrupt count may still ask for several times the file.
+  const std::size_t reserve = std::min<std::uint64_t>(count, std::uint64_t{1} << 18);
+  if (value.element_type == GgufType::kString) {
+    value.strings.reserve(reserve);
+  } else if (IsFloat(value.element_type)) {
+    value.floats.reserve(reserve);
+  } else {
+    value.ints.reserve(reserve);
   }
   for (std::uint64_t i = 0; i < count; ++i) {
     if (!ReadElement(cursor, value.element_type, value)) return Truncated(key);
