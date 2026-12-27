@@ -25,15 +25,15 @@ constexpr std::int64_t kChunksPerThread = 4;
 constexpr int kSpinsBeforeYield = 1 << 8;
 
 // How long an idle worker spins before it sleeps: RML_THREAD_SPIN_US, else
-// 50 us. Spinning makes models of many small ops 15-25% faster on an idle
+// `preferred`. Spinning 50 us makes models of many small ops 15-25% faster on an idle
 // machine and up to 25% slower on one whose cores are busy with other work;
 // 0 sleeps at once.
-std::chrono::microseconds SpinBeforeSleep() {
+std::chrono::microseconds SpinBeforeSleep(std::chrono::microseconds preferred) {
   if (const char* env = std::getenv("RML_THREAD_SPIN_US")) {
     const int us = std::atoi(env);
     if (us >= 0) return std::chrono::microseconds(us);
   }
-  return std::chrono::microseconds(50);
+  return preferred;
 }
 
 int DefaultThreadCount() {
@@ -46,7 +46,8 @@ int DefaultThreadCount() {
 
 }  // namespace
 
-ThreadPool::ThreadPool(int num_threads) {
+ThreadPool::ThreadPool(int num_threads, std::chrono::microseconds spin)
+    : spin_(SpinBeforeSleep(spin)) {
   RML_CHECK(num_threads >= 1, "a thread pool needs at least one thread");
   workers_.reserve(static_cast<std::size_t>(num_threads - 1));
   for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this, i] { WorkerLoop(i); });
@@ -116,12 +117,11 @@ void ThreadPool::WorkOn(const Job& job, int thread) {
 }
 
 void ThreadPool::WorkerLoop(int thread) {
-  static const std::chrono::microseconds spin_before_sleep = SpinBeforeSleep();
   std::uint64_t seen = 0;
   while (true) {
     // Spin first: in a model, the next parallel loop usually follows within
     // microseconds.
-    const auto deadline = std::chrono::steady_clock::now() + spin_before_sleep;
+    const auto deadline = std::chrono::steady_clock::now() + spin_;
     std::uint64_t generation = generation_.load(std::memory_order_acquire);
     for (int spin = 0; generation == seen && !stop_.load(std::memory_order_relaxed); ++spin) {
       if (spin % 64 == 63 && std::chrono::steady_clock::now() > deadline) break;

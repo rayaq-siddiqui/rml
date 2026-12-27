@@ -21,6 +21,7 @@
 // (default 50; 0 for machines shared with other busy processes).
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
@@ -32,8 +33,14 @@ namespace rml {
 
 class ThreadPool {
  public:
-  // `num_threads` counts the calling thread, so 1 means no workers.
-  explicit ThreadPool(int num_threads);
+  // How long idle workers spin before they sleep, unless RML_THREAD_SPIN_US
+  // says otherwise.
+  static constexpr std::chrono::microseconds kDefaultSpin{50};
+
+  // `num_threads` counts the calling thread, so 1 means no workers. A longer
+  // `spin` suits a program that owns its cores and has serial work between
+  // its loops, such as text generation.
+  explicit ThreadPool(int num_threads, std::chrono::microseconds spin = kDefaultSpin);
   ~ThreadPool();
   ThreadPool(const ThreadPool&) = delete;
   ThreadPool& operator=(const ThreadPool&) = delete;
@@ -105,6 +112,7 @@ class ThreadPool {
   void WorkOn(const Job& job, int thread);
   void WorkerLoop(int thread);
 
+  const std::chrono::microseconds spin_;
   std::vector<std::thread> workers_;
   std::mutex call_mutex_;  // Serializes concurrent Run calls.
   std::mutex sleep_mutex_;

@@ -9,6 +9,7 @@
 // line or end of input quits.
 
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -221,7 +222,9 @@ int main(int argc, char** argv) {
   }
   std::unique_ptr<rml::ThreadPool> pool;
   if (flags->threads > 0) {
-    pool = std::make_unique<rml::ThreadPool>(flags->threads);
+    // Tokens are sampled between forward passes; workers that slept meanwhile
+    // would cost each token about a tenth of its time.
+    pool = std::make_unique<rml::ThreadPool>(flags->threads, std::chrono::milliseconds(2));
     model->model.set_thread_pool(pool.get());
     if (draft) {
       draft->model.set_thread_pool(pool.get());
