@@ -3,8 +3,7 @@
 One section per kernel: what it computes, its scalar reference, the tiling and
 register budget, the test that ties it to the reference, and measured speed. Numbers
 are from `bazel run --config=opt //rml/<module>:<name>_benchmark`; the machine is stated
-with each table because the development container (Linux x86_64) is not the target
-(Apple Silicon).
+with each table. The machine to optimize for is Linux x86-64.
 
 ## GEMM — `rml/linalg/gemm.h`
 
@@ -172,12 +171,41 @@ are a floor; the target is the `sdot` path.
 `llm::MatMul` uses these whenever the weight type has a quantized dot and the caller
 passes scratch for the quantized input (`QuantizedInputBytes`): each input row is
 quantized once, then output rows are split across the thread pool in grains of 16,
-each one `VecDot`. Without scratch, or for float weights, it falls back to
+each one `VecDot`; x86-64 takes 16 rows at a time (below). Without scratch, or for float weights, it falls back to
 dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stays
 allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
 against the float reference, which is what llama.cpp does too.
 
+### x86-64 — `rml/quant/dot_x86.h`
+
+`VecDot` and its many-row forms pick AVX2, AVX-512 VNNI or AMX kernels from the CPU at run time.
+`RML_X86_ISA=avx512|avx2|none` caps the choice, to time or debug an older CPU's path.
+
+`PanelDots` takes 16 weight rows and any number of inputs, and has two ways to do it:
+
+- **Up to 3 inputs, a reply's case: the rows in place.** With VNNI the 16 rows go through one
+  block column at a time. For Q8_0 and Q4_0 a 512-bit register holds two rows' blocks, so 8
+  accumulators cover all 16. What the input alone contributes is worked out once per block and
+  shared by the rows. Each block prefetches the one 16 rows on: a reply's speed is memory
+  bandwidth, and hardware prefetchers stop at 4 KiB pages.
+- **From 4 inputs, a prompt's case: panels.** The 16 rows are rearranged so that one register holds
+  four consecutive weights of each, and the panel then serves up to 64 inputs, so the packing is
+  paid once.
+- **AMX.** The same panel is a weight tile as it stands. `tdpbssd` or `tdpbsud` multiplies it with
+  16 inputs at once, 64 in flight over four sum tiles, because a product takes about 50 cycles but
+  one can start every 16. Linux must grant the process tiles first; without that, or without AMX,
+  the VNNI panels run.
+
+The test compares every kernel with `VecDotRef` at each instruction set the machine has, for 1 to 85
+inputs. Speeds against llama.cpp are in [bench/llm.md](bench/llm.md).
+
 ## Attention — `rml/llm/attention.h`
+
+A prompt's attention is a matrix product, so from 4 queries on `Attend` works in blocks: up to 32
+queries against 64 keys through `linalg::Gemm`, a vectorized softmax (`ExpInPlace`,
+`rml/core/fast_exp.h`) that keeps the running maximum per query, then a second product with the
+values. An 828-token prompt on Qwen3 0.6B went from about 200 to over 400 tok/s with this and the
+AMX panels. What follows describes the path for one query, a reply's.
 
 `Attend` is one pass of online softmax over the KV cache. A task is one kv head and
 one query position, so the `group = num_heads / num_kv_heads` query heads that share a
@@ -302,6 +330,29 @@ and 4 threads. The product then ran unpacked and dominated the step.
 |---|---|---|---|---|---|---|
 | before | 1.03 | 2.78 | 20.3 | 0.60 | 1.54 | 5.7 |
 | after | 1.03 | 2.61 | 19.4 | 0.45 | 1.00 | 5.2 |
+
+## Example: is this machine using its fast kernels?
+
+A chat that feels slow is usually a build without `--config=opt` or an older instruction set. Time
+the same prompt with the kernels capped:
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+for isa in avx512 avx2 none; do
+  echo "== $isa"
+  RML_X86_ISA=$isa .bazel/bin/examples/rml_chat/rml-chat models/gguf/Qwen3-0.6B-Q8_0.gguf \
+      --temp 0 --max-tokens 64 --prompt "Name three uses for a paper clip. /no_think" 2>&1 | grep tok/s
+done
+```
+
+On a 2.1 GHz Xeon the replies came at 67, 53 and 19 tok/s, and the prompt at 359, 226 and 32. If
+`avx2` and `none` match, the CPU has no AVX2. To time the kernels by themselves, and to
+test a change on the path of an older CPU:
+
+```sh
+bazel run --config=opt //rml/quant:dot_benchmark -- --benchmark_filter=PanelDots
+bazel test --config=opt --test_env=RML_X86_ISA=avx2 //rml/quant/... //rml/llm/...
+```
 
 ## Planned (Phase 5)
 

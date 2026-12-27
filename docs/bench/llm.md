@@ -49,27 +49,28 @@ This is a server CPU running AVX2 code, not a desktop: core count, clock and mem
 
 ## Q8_0 and Q4_0
 
-Qwen3 0.6B, 2026-12-27, 2.10 GHz, a noisier machine: median of three alternating runs, a
-172-token prompt and a 48-token reply. The Q4_0 file is `llama-quantize`'s conversion of the
-Q8_0 one. "Before" is rml without panels for these formats.
+Qwen3 0.6B on the first machine (2.10 GHz, AMX), 2026-12-27: median of seven alternating runs, a
+172-token prompt and a 48-token reply. The Q4_0 file is `llama-quantize`'s conversion of the Q8_0
+one. "Before" is rml that morning, without AMX, block attention or rows streamed 16 at a time.
 
 | | rml before | rml | llama.cpp | rml / llama.cpp |
 |---|---|---|---|---|
-| Q8_0 prompt, AVX2 | 102 tok/s | 214 tok/s | 160 tok/s | 1.33x |
-| Q8_0 reply, AVX2 | 36.7 | 37.9 | 28.8 | 1.32x |
-| Q8_0 prompt, AVX-512 VNNI | 83 | 319 | 411 | 0.78x |
-| Q8_0 reply, AVX-512 VNNI | 35.1 | 34.9 | 58.7 | 0.59x |
-| Q4_0 prompt, AVX2 | | 223 | 197 | 1.13x |
-| Q4_0 reply, AVX2 | | 41.0 | 37.2 | 1.10x |
-| Q4_0 prompt, AVX-512 VNNI | | 330 | 370 | 0.89x |
-| Q4_0 reply, AVX-512 VNNI | | 42.9 | 46.9 | 0.91x |
+| Q8_0 prompt | 412 tok/s | 641 tok/s | 451 tok/s | 1.42x |
+| Q8_0 reply | 48.7 | 63.1 | 74.4 | **0.85x** |
+| Q4_0 prompt | 442 | 576 | 495 | 1.16x |
+| Q4_0 reply | 67.6 | 87.6 | 83.5 | 1.05x |
+
+On a noisier machine the same day, AVX2 only on both sides, median of three:
+
+| | rml | llama.cpp | rml / llama.cpp |
+|---|---|---|---|
+| Q8_0 prompt | 214 tok/s | 160 tok/s | 1.33x |
+| Q8_0 reply | 37.9 | 28.8 | 1.32x |
+| Q4_0 prompt | 223 | 197 | 1.13x |
+| Q4_0 reply | 41.0 | 37.2 | 1.10x |
 
 rml writes its reply after the prompt and samples each token; `llama-bench` starts from an empty
-context and does not sample, so the reply rows flatter llama.cpp. With both starting from a
-near-empty context, Q8_0 on AVX-512 was 38.6 against 49.1 tok/s (0.79x), still behind. The
-Q8_0 AVX-512 replies were timed with a row kernel that was then dropped for lack of a clear gain;
-without it, two later runs gave 32 and 38 tok/s. rml could
-not load the Q4_0 file before: `llama-quantize` pads tensor shapes to four dimensions.
+context and does not sample, so the reply rows flatter llama.cpp.
 
 ## Does it say the same thing?
 
@@ -82,13 +83,30 @@ is enough to tip such a tie.
 
 ## Limits
 
-Two models, short contexts and no real desktop yet. On AVX-512 CPUs llama.cpp is
-faster with Q8_0 and Q4_0 weights.
+Two models, short contexts and no real desktop yet. llama.cpp still writes Q8_0 replies faster on
+CPUs with AVX-512 or AMX. The 8B rows were timed before the changes of 2026-12-27.
 
-## Reproduce
+## Example: how fast is it on your machine?
+
+Time the job you have, not a synthetic one: a long prompt with a short answer is mostly reading,
+a short prompt with a long answer mostly writing. rml prints both speeds after every reply.
 
 ```sh
 bazel build --config=opt //examples/rml_chat:rml-chat
-.bazel/bin/examples/rml_chat/rml-chat Qwen3-8B-Q4_K_M.gguf -p "$PROMPT" --max-tokens 32 --temp 0 --threads 4
-llama-bench -m Qwen3-8B-Q4_K_M.gguf -t 4 -p 172 -n 32
+M=models/gguf/Qwen3-8B-Q4_K_M.gguf      # see docs/models.md for the download
+CHAT=".bazel/bin/examples/rml_chat/rml-chat $M --temp 0 --threads $(nproc)"
+$CHAT --max-tokens 32 --prompt "Summarize in one sentence: $(head -c 6000 docs/architecture.md) /no_think"
+$CHAT --max-tokens 200 --prompt "Write a cover letter for a baker. /no_think"
 ```
+
+llama.cpp on the same file, with the prompt and reply lengths rml printed:
+
+```sh
+git clone --depth 1 https://github.com/ggml-org/llama.cpp models/llama.cpp
+cmake -S models/llama.cpp -B models/llama.cpp/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON
+cmake --build models/llama.cpp/build -j --target llama-bench
+models/llama.cpp/build/bin/llama-bench -m $M -t $(nproc) -p 172 -n 32
+```
+
+Run the two alternately, several times each, with nothing else open, and compare medians. Single
+runs on this shared machine differed by 10% and more.

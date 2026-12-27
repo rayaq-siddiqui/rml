@@ -387,3 +387,29 @@ the fastest framework and mode against the fastest rml route.
 - **The StableHLO route is 2-11% slower than the direct exporters on average** (geometric mean
   of direct / StableHLO time: 0.89 PyTorch, 0.98 JAX, 0.95 TensorFlow); the worst single cells
   are about 2.3x slower.
+
+## Example: time your own model
+
+The table covers the zoo. For a model of yours, export it as in
+[graph_ir.md](../graph_ir.md#example-train-in-pytorch-serve-from-c), then time the same batch in
+both, pinned to the same CPU:
+
+```sh
+bazel build --config=opt //examples/graph_run:rml-graph-run
+taskset -c 0 .bazel/bin/examples/graph_run/rml-graph-run models/churn \
+    --inputs models/churn.check.safetensors --check --bench 1000 --threads 1
+taskset -c 0 .bazel/bin/examples/graph_run/rml-graph-run models/churn --profile 200 --threads 1
+```
+
+The first prints the latency and the largest difference from PyTorch, the second where the time
+goes. For PyTorch's side, append this to the training script:
+
+```python
+import timeit
+torch.set_num_threads(1)
+with torch.inference_mode():
+    print(min(timeit.repeat(lambda: model(batch), number=1000, repeat=5)), "ms per batch")
+```
+
+To redo one row of the table: `tools/bench_frameworks.py --help` lists the model, batch and
+thread filters.

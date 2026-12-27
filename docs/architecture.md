@@ -99,3 +99,113 @@ build flags (Accelerate, Metal), and the decode loop calls through the chosen ta
    place, append to the KV cache, fused attention, the output GEMV and residual add,
    then RMSNorm + quantize and the SwiGLU FFN; then the final norm, the LM head and
    sampling. Every buffer is preallocated; the loop allocates nothing.
+
+## Example: rml in your own project
+
+A program that sorts support tickets with a local model, in a repository of its own. Put these four
+files next to a checkout of rml, with a model from [models.md](models.md).
+
+`MODULE.bazel` (`git_override` with a commit works in place of the path):
+
+```python
+module(name = "support_bot")
+
+bazel_dep(name = "rules_cc", version = "0.1.1")
+bazel_dep(name = "rml")
+local_path_override(module_name = "rml", path = "../rml")
+```
+
+`.bazelrc`:
+
+```text
+build --cxxopt=-std=c++20 --host_cxxopt=-std=c++20 -c opt
+```
+
+`BUILD.bazel`:
+
+```python
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+cc_binary(
+    name = "triage",
+    srcs = ["triage.cc"],
+    deps = [
+        "@rml//rml/core:status",
+        "@rml//rml/io:gguf",
+        "@rml//rml/llm:chat_template",
+        "@rml//rml/llm:decoder",
+        "@rml//rml/llm:generation",
+        "@rml//rml/llm:gguf_tokenizer",
+        "@rml//rml/llm:sampler",
+        "@rml//rml/llm:tokenizer",
+    ],
+)
+```
+
+`triage.cc`:
+
+```cpp
+// Labels support tickets, one per line of standard input.
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "rml/core/status.h"
+#include "rml/io/gguf.h"
+#include "rml/llm/chat_template.h"
+#include "rml/llm/decoder.h"
+#include "rml/llm/generation.h"
+#include "rml/llm/gguf_tokenizer.h"
+#include "rml/llm/sampler.h"
+#include "rml/llm/tokenizer.h"
+
+rml::Status Triage(const std::string& path) {
+  RML_ASSIGN_OR_RETURN(rml::io::GgufReader gguf, rml::io::GgufReader::Open(path));
+  RML_ASSIGN_OR_RETURN(rml::llm::Tokenizer tokenizer, rml::llm::LoadGgufTokenizer(gguf));
+  RML_ASSIGN_OR_RETURN(rml::llm::DecoderLM model,
+                       rml::llm::DecoderLM::FromGguf(std::move(gguf)));
+  rml::llm::SamplerConfig greedy;
+  greedy.temperature = 0;
+  RML_ASSIGN_OR_RETURN(rml::llm::Session session,
+                       rml::llm::Session::Create(model, greedy, /*context_size=*/2048,
+                                                 tokenizer.eos_ids()));
+  for (std::string ticket; std::getline(std::cin, ticket);) {
+    const std::vector<rml::llm::ChatMessage> messages = {
+        {"system",
+         "Classify the customer's message as exactly one of: billing, bug, shipping, other. "
+         "Reply with that word only. /no_think"},
+        {"user", ticket}};
+    RML_ASSIGN_OR_RETURN(const std::string prompt,
+                         rml::llm::FormatChat(rml::llm::ChatFormat::kChatMl, messages));
+    std::string label;
+    // The session keeps the instructions cached, so each ticket costs only its own words.
+    RML_RETURN_IF_ERROR(session
+                            .Generate(tokenizer.Encode(prompt), /*max_new_tokens=*/16,
+                                      [&](rml::llm::TokenId id) {
+                                        if (tokenizer.TypeOf(id) == rml::llm::TokenType::kNormal) {
+                                          label += tokenizer.TokenBytes(id);
+                                        }
+                                        return true;
+                                      })
+                            .status());
+    std::cout << label.substr(label.find_last_of('\n') + 1) << "\t" << ticket << std::endl;
+  }
+  return rml::OkStatus();
+}
+
+int main(int argc, char** argv) {
+  const rml::Status status = Triage(argc > 1 ? argv[1] : "model.gguf");
+  if (!status.ok()) std::cerr << status.ToString() << "\n";
+  return status.ok() ? 0 : 1;
+}
+```
+
+```sh
+bazel build //:triage
+printf 'I was charged twice for my March invoice.\nThe app crashes when I open the camera.\n' |
+    bazel-bin/triage ../rml/models/gguf/Qwen3-8B-Q4_K_M.gguf
+```
+
+The path through the layers above: `io` maps the file, `llm` builds the tokenizer and decoder over
+the mapped weights, and one `Session` holds the KV cache that every ticket shares. Use the 8B
+model: Qwen3 0.6B answers "other" to everything here.

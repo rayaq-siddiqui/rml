@@ -28,7 +28,73 @@ bazel test --config=asan //...    # AddressSanitizer (also: ubsan, tsan)
 
 Requires a C++20 compiler: Apple Clang 15+, Clang 16+ or GCC 13+.
 
-## Quick start
+## Use it for something real
+
+Each command runs as written from the repository root, on Linux
+x86-64 with 16 GB of memory.
+
+**Get a model.** Qwen3 8B at 4 bits, a 5 GB file (Apache-2.0):
+
+```sh
+mkdir -p models/gguf
+curl -L -o models/gguf/Qwen3-8B-Q4_K_M.gguf \
+    https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf
+```
+
+**1. Ask questions about a document, privately.** Nothing leaves the machine. The document is read
+once; later questions cost only their own words:
+
+```sh
+bazel run --config=opt //examples/ask_file:ask-file -- \
+    $PWD/models/gguf/Qwen3-8B-Q4_K_M.gguf $PWD/docs/models.md \
+    "Which model does not fit in 16 GB, and why? /no_think" \
+    "How much memory does Qwen3 8B need at Q4_K_M with an 8K context? /no_think"
+```
+
+```text
+The **Qwen3-30B-A3B** model does not fit in 16 GB. This is because, even when quantized to Q4_K_M,
+the total memory required is approximately **19 GB**, which exceeds the 11 GB budget [...]
+[read 2086 tokens (0 reused) in 41.75 s]
+
+Qwen3 8B needs approximately **6.8 GB** of memory at Q4_K_M with an 8K context.
+[read 32 tokens (2063 reused) in 0.78 s]
+```
+
+**2. Chat, or get one answer in a script.** Leave out `--prompt` for a conversation. `/no_think` is
+Qwen3's switch to answer without reasoning first:
+
+```sh
+bazel run --config=opt //examples/rml_chat:rml-chat -- \
+    $PWD/models/gguf/Qwen3-8B-Q4_K_M.gguf --temp 0 \
+    --prompt "Rewrite politely, in two sentences: your invoice is late again, pay by Friday. /no_think"
+```
+
+**3. Predict who will cancel, from a CSV.** Any CSV with a yes/no column works. This one is IBM's
+sample of 7,043 telecom customers:
+
+```sh
+curl -L -o models/churn.csv \
+    https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv
+bazel run --config=opt //examples/tabular -- $PWD/models/churn.csv Churn
+```
+
+```text
+5634 training rows, 1409 test rows, 45 features; predicting Churn = Yes
+model                 accuracy   roc auc
+always the majority      0.735     0.500
+logistic regression      0.796     0.833
+gradient boosting        0.784     0.822
+```
+
+**4. Ship a PyTorch model without Python.** Train in PyTorch, export once, and serve it from C++:
+[a complete example](docs/graph_ir.md#example-train-in-pytorch-serve-from-c) on the same customers.
+
+To call rml from your own C++ project, see
+[using rml as a library](docs/architecture.md#example-rml-in-your-own-project).
+
+## Learn from it
+
+Each demo trains one kind of model from scratch and prints what it learned.
 
 Train a small MLP on synthetic digits (about 99% test accuracy in a few seconds):
 
@@ -234,21 +300,12 @@ Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`)
 bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
-Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
-interactive session; `--help` lists the sampling options, and `--draft MODEL` adds a smaller
-model with the same tokenizer for speculative decoding):
-
-```sh
-bazel run --config=opt //examples/rml_chat:rml-chat -- \
-    $PWD/models/llama-3.1-8b-q4_k_m.gguf --prompt "Explain attention in one paragraph."
-```
-
 ## Models
 
 | Model | Formats | Status |
 |---|---|---|
-| Llama 3.1 8B Instruct | GGUF Q4_K_M, Q8_0; safetensors bf16 | planned |
-| Qwen3 8B | GGUF Q4_K_M, Q8_0 | planned |
+| Llama 3.1 8B Instruct | GGUF Q4_K_M, Q8_0; safetensors bf16 | same code path as Qwen3; not yet run on the real weights (gated download) |
+| Qwen3 8B | GGUF Q4_K_M | runs, benchmarked against llama.cpp |
 | OLMoE-1B-7B (MoE) | GGUF Q4_K_M, Q8_0; safetensors bf16 | golden-tested on the Instruct checkpoint (worst logit error 1.3e-4) |
 | SmolLM2-135M, TinyLlama 1.1B | safetensors, GGUF | test models |
 

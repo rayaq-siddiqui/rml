@@ -73,7 +73,9 @@ Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`d
 - [x] `docs/bench/llm.md`: Qwen3 8B Q4_K_M next to llama.cpp on 4 vCPUs, 2026-12-26: reply 7.7 vs 4.9 tok/s, prompt 53 vs 48 tok/s, peak RSS 4.7 vs 9.6 GB. The milestone (within 1.5x, under 11 GB) is met on x86-64; not run on the Mac
 - [x] AVX2 panels for K-quant prompts, 2.4 to 4x the row-by-row kernels; Qwen3 8B with AVX2 only, 2026-12-26: prompt 20.3 vs llama.cpp's 14.3 tok/s, reply 5.5 vs 4.8. `RML_X86_ISA=avx2|none` caps the kernels to time or debug an older CPU's path
 - [x] Panels for Q8_0 / Q4_0 prompts, and AVX2 rounding of Q8_0 activations. Qwen3 0.6B Q8_0, 2026-12-27: prompt 83 to 319 tok/s with AVX-512 VNNI, 102 to 214 with AVX2 only (`docs/bench/llm.md`)
-- [ ] Q8_0 replies on AVX-512: 35 to 39 tok/s against llama.cpp's 49 to 59 on Qwen3 0.6B. Not worth repeating: a row kernel taking four blocks at a time in 512-bit vectors was slower in L1 and its gain on the whole model (0 to 8%) did not hold up
+- [x] Block attention for prompts through `Gemm` with a vectorized softmax, 2026-12-27: an 828-token prompt on Qwen3 0.6B from about 200 to over 400 tok/s
+- [x] AMX int8 tiles for prompts, 16 rows streamed at a time for replies, and thread-pool workers that spin 2 ms in `rml-chat`, 2026-12-27: Qwen3 0.6B against llama.cpp on AVX-512 with AMX: Q8_0 prompt 641 vs 451 tok/s, Q4_0 prompt 576 vs 495, Q4_0 reply 88 vs 84
+- [ ] Q8_0 replies on AVX-512: 63 tok/s against llama.cpp's 74 on Qwen3 0.6B. Not worth repeating: a row kernel taking four blocks of one row at a time in 512-bit vectors was slower in L1, and its gain on the whole model (0 to 8%) did not hold up
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
 
@@ -327,6 +329,20 @@ marked "—" are prose-only on the site or belong to a later phase.
 - The `tokenizer.json` loader skips an NFC normalizer (Qwen2), which only changes text
   that is not already NFC, and treats Metaspace `prepend_scheme: first` like `always`
   (they differ only right after a special token).
+
+## Example: check the milestone yourself
+
+With the Qwen3 8B file from [models.md](models.md#example-will-this-model-fit-and-does-it-work) in
+place, this runs the claim at the top of this page: an 8B model answers within the memory budget
+at a usable speed. The first command also runs the golden-logit tests of any other checkpoint
+found under `models/`.
+
+```sh
+bazel test --config=opt //rml/llm:real_model_test --nocache_test_results --test_env=RML_MODELS_DIR=$PWD/models
+sed -n '/^## Phase 5/,/^## Phase 6/p' docs/progress.md > models/phase5.md
+bazel run --config=opt //examples/ask_file:ask-file -- $PWD/models/gguf/Qwen3-8B-Q4_K_M.gguf \
+    $PWD/models/phase5.md "Which items are still unchecked? /no_think"
+```
 
 ## Next steps
 

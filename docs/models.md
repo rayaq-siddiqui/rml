@@ -1,7 +1,7 @@
 # Target models and memory math
 
-Budget: a 16 GB Apple Silicon Mac, with peak RSS of the inference process under
-**~11 GB** so macOS, the window server and a browser keep ~5 GB. Weights are `mmap`ed, so
+Budget: a 16 GB computer, with peak RSS of the inference process under
+**~11 GB** so the system, the desktop and a browser keep ~5 GB. Weights are `mmap`ed, so
 they count toward RSS only as pages are touched — but decode touches every weight on every
 token, so in steady state the whole file is resident. Plan as if it all counts.
 
@@ -105,3 +105,35 @@ details turn out to need special handling we do not want.
 
 SmolLM2-135M uses the Llama block with a tied head and GQA 3:1, so it exercises the same
 code path as the 8B target at a size CI can download and run in seconds.
+
+## Example: will this model fit, and does it work?
+
+Pick by free memory: the "Total" rows above, plus what you keep open. On a 16 GB laptop with a
+browser running, that is Qwen3 8B at Q4_K_M; with 4 GB free, Qwen3 0.6B.
+
+```sh
+mkdir -p models/gguf
+curl -L -o models/gguf/Qwen3-8B-Q4_K_M.gguf \
+    https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf      # 5.0 GB
+curl -L -o models/gguf/Qwen3-0.6B-Q8_0.gguf \
+    https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf    # 0.6 GB
+```
+
+Checkpoints in Hugging Face's own layout load too:
+
+```sh
+python3 tools/download_model.py HuggingFaceTB/SmolLM2-135M-Instruct
+bazel run --config=opt //examples/rml_chat:rml-chat -- $PWD/models/SmolLM2-135M-Instruct
+```
+
+Check the peak against the table with GNU time (`apt install time`):
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+/usr/bin/time -f "peak %M KB" .bazel/bin/examples/rml_chat/rml-chat \
+    models/gguf/Qwen3-8B-Q4_K_M.gguf --ctx 8192 --prompt "Plan three dinners from rice, eggs and spinach. /no_think"
+```
+
+If memory is still short, `--kv i8` halves the KV cache and `--ctx 2048` quarters it. A small model
+is quick but gets facts wrong: asked for the memory budget of this very page, Qwen3 0.6B read out a
+number from the wrong table.

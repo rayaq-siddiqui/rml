@@ -32,6 +32,7 @@ rml/<module>/testdata/        Small committed fixtures
 rml/<module>/BUILD.bazel      One cc_library per header/source pair
 rml/copts/                    Shared warning flags and the rml_cc_* build macros
 examples/                     Small runnable programs (training demos, rml-chat, rml-graph-run,
+                              ask-file: questions about a document, tabular: classify a CSV,
                               tiny_net: one net from PyTorch / JAX / TF run from C++,
                               tiny_models: a CNN, LSTM and transformer the same way)
 tools/                        Offline Python only: fixture generation, model download,
@@ -79,7 +80,7 @@ CC=clang bazel test --config=opt //...  # Clang on Linux, before pushing kernel 
 bazel test //rml/core:dtype_test  # one test
 bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
 bazel test --config=opt //rml/llm:real_model_test --nocache_test_results --test_env=RML_MODELS_DIR=$PWD/models  # real weights (Bazel does not see models/ change)
-bazel test --config=opt --test_env=RML_X86_ISA=avx2 //rml/quant/... //rml/llm/...  # quantized kernels as an AVX2-only CPU runs them (or none)
+bazel test --config=opt --test_env=RML_X86_ISA=avx2 //rml/quant/... //rml/llm/...  # quantized kernels as an AVX2-only CPU runs them (or avx512, none)
 ls .bazel/bin .bazel/testlogs     # build outputs (symlinks kept out of the root)
 ~/.venvs/rml-export/bin/python tools/make_graph_fixtures.py  # re-export rml/graph/testdata (venv from tools/requirements-export.txt)
 bazel run --config=opt //examples/graph_run:rml-graph-run -- $PWD/rml/graph/testdata/torch_mlp --bench 100  # run an exported model
@@ -167,6 +168,8 @@ encode it.
 - Keep the repository root minimal: only build entry points (`MODULE.bazel`,
   `.bazelrc`, `.bazelversion`), tool configs, `README.md`, `LICENSE`, `AGENTS.md` and
   `CLAUDE.md`. Other documents go in `docs/`.
+- Every page in `docs/` and the README has an example of a realistic use, with commands that
+  were run as written before being committed.
 - Keep this file current: when a change adds a directory, command, or convention, update
   the relevant section above in the same commit.
 
