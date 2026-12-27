@@ -18,16 +18,17 @@
 namespace rml::llm {
 namespace {
 
-// With their pending token, drafts of these lengths fill whole tiles of 16
-// inputs (rml/quant/dot.h).
-constexpr std::size_t kMinLookup = 15;
-constexpr std::size_t kMaxLookup = 63;
 constexpr std::size_t kMaxSubstitutions = 64;
 // Older outcomes count for less, so that a change of subject shows.
-constexpr double kDecay = 0.9;
+constexpr double kDecay = 0.8;
+// What a draft model scores of a large vocabulary, and how far back a rarer
+// token makes it score everything.
+constexpr std::int64_t kScoredHead = 49152;
+constexpr std::int64_t kScoredTail = 512;
+constexpr std::size_t kRecent = 64;
 
 // The most likely token and its probability.
-std::pair<TokenId, double> Best(std::vector<float>& logits) {
+ModelDrafter::Guess Best(std::vector<float>& logits) {
   const auto best = std::max_element(logits.begin(), logits.end());
   const auto token = static_cast<TokenId>(best - logits.begin());
   const float max = *best;
@@ -100,24 +101,23 @@ void LookupDrafter::Draft(std::span<const TokenId> context, std::size_t max,
   drafted_ = out.size();
 }
 
-double LookupDrafter::confidence() const {
-  return drafted_ == 0 ? 0.0 : outcomes_[match_].right / outcomes_[match_].total;
+double LookupDrafter::accuracy() const {
+  const Outcomes& o = outcomes_[match_];
+  return drafted_ == 0 ? 0.0 : o.right / (o.right + o.wrong);
 }
 
-void LookupDrafter::Observe(std::size_t accepted, TokenId actual) {
-  if (drafted_ == 0) return;
+void LookupDrafter::Observe(std::size_t checked, std::size_t accepted, TokenId actual) {
+  if (drafted_ == 0 || checked == 0) return;
   Outcomes& outcome = outcomes_[match_];
-  outcome.right = outcome.right * kDecay + (accepted > 0 ? 1.0 : 0.0);
-  outcome.total = outcome.total * kDecay + 1.0;
-  if (accepted >= drafted_) {
-    length_ = std::min(kMaxLookup, 2 * length_ + 1);
-    resume_ = source_ + drafted_;
-    drafted_ = 0;
+  outcome.right = outcome.right * kDecay + static_cast<double>(accepted);
+  outcome.wrong = outcome.wrong * kDecay + (accepted < checked ? 1.0 : 0.0);
+  drafted_ = 0;
+  if (accepted >= checked) {
+    resume_ = source_ + checked;
     return;
   }
-  length_ = accepted >= kMinLookup ? length_ : kMinLookup;
-  // Two misses in a row are not an edit but another text.
-  resume_ = match_ == 0 && accepted == 0 ? 0 : source_ + accepted + 1;
+  // A copy that went wrong at once was not an edit but another text.
+  resume_ = accepted == 0 ? 0 : source_ + accepted + 1;
   if (resume_ != 0) {
     const TokenId from = copied_[accepted];
     std::erase_if(substitutions_, [from](const auto& pair) { return pair.first == from; });
@@ -126,7 +126,6 @@ void LookupDrafter::Observe(std::size_t accepted, TokenId actual) {
       substitutions_.insert(substitutions_.begin(), {from, actual});
     }
   }
-  drafted_ = 0;
 }
 
 Expected<ModelDrafter> ModelDrafter::Create(DecoderLM& model, std::int64_t vocab_size,
@@ -150,13 +149,8 @@ void ModelDrafter::Reset() {
   cached_.clear();
 }
 
-Status ModelDrafter::Draft(std::span<const TokenId> context, std::size_t max, double min_chance,
-                           std::vector<TokenId>& out) {
-  out.clear();
-  const auto capacity = static_cast<std::size_t>(cache_.capacity());
-  if (context.empty() || context.size() > capacity) return OkStatus();
-  max = std::min(max, capacity - context.size() + 1);
-  if (max == 0) return OkStatus();
+Expected<ModelDrafter::Guess> ModelDrafter::Next(std::span<const TokenId> context) {
+  if (context.empty()) return InvalidArgumentError("drafter: an empty context");
   // Keep what the context shares with the last one, but run its last token.
   const auto shared = static_cast<std::size_t>(
       std::mismatch(cached_.begin(), cached_.end(), context.begin(), context.end()).first -
@@ -164,18 +158,17 @@ Status ModelDrafter::Draft(std::span<const TokenId> context, std::size_t max, do
   const std::size_t kept = std::min(shared, context.size() - 1);
   cache_.Truncate(static_cast<std::int64_t>(kept));
   cached_.resize(kept);
-  std::span<const TokenId> input = context.subspan(kept);
-  double chance = 1.0;
-  while (true) {
-    RML_RETURN_IF_ERROR(model_->Forward(input, cache_, logits_));
-    cached_.insert(cached_.end(), input.begin(), input.end());
-    const auto [token, probability] = Best(logits_);
-    chance *= probability;
-    if (chance < min_chance) return OkStatus();
-    out.push_back(token);
-    if (out.size() == max) return OkStatus();
-    input = std::span<const TokenId>(&out.back(), 1);
-  }
+
+  const std::int64_t vocab = model_->config().vocab_size;
+  const auto recent = context.last(std::min(context.size(), kRecent));
+  const bool rare = std::any_of(recent.begin(), recent.end(), [vocab](TokenId t) {
+    return t >= kScoredHead && t < vocab - kScoredTail;
+  });
+  model_->set_scored_tokens(rare ? 0 : kScoredHead, rare ? 0 : kScoredTail);
+  const std::span<const TokenId> input = context.subspan(kept);
+  RML_RETURN_IF_ERROR(model_->Forward(input, cache_, logits_));
+  cached_.insert(cached_.end(), input.begin(), input.end());
+  return Best(logits_);
 }
 
 }  // namespace rml::llm

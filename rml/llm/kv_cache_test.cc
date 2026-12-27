@@ -65,6 +65,28 @@ TEST(KvCacheTest, SlotsAreDisjointAndKeepTheirValues) {
   }
 }
 
+TEST(KvCacheTest, PagesHoldTheirPositionsWhole) {
+  Expected<KvCache> from = KvCache::Create(Config(), 8, 4);
+  Expected<KvCache> to = KvCache::Create(Config(), 8, 4);
+  ASSERT_TRUE(from.has_value() && to.has_value());
+  ASSERT_TRUE(from->Extend(8).ok() && to->Extend(8).ok());
+  for (std::int64_t layer = 0; layer < 3; ++layer) {
+    for (std::int64_t pos = 0; pos < 8; ++pos) {
+      std::fill_n(from->Key(layer, pos), 16, static_cast<float>(100 * layer + pos));
+      std::fill_n(from->Value(layer, pos), 16, static_cast<float>(-100 * layer - pos));
+    }
+  }
+  ASSERT_EQ(from->Page(1).size(), from->page_bytes());
+  std::copy(from->Page(1).begin(), from->Page(1).end(), to->MutablePage(1).begin());
+  for (std::int64_t layer = 0; layer < 3; ++layer) {
+    for (std::int64_t pos = 0; pos < 8; ++pos) {
+      const bool copied = pos >= 4;
+      EXPECT_EQ(to->Key(layer, pos)[9], copied ? static_cast<float>(100 * layer + pos) : 0.0f);
+      EXPECT_EQ(to->Value(layer, pos)[15], copied ? static_cast<float>(-100 * layer - pos) : 0.0f);
+    }
+  }
+}
+
 TEST(KvCacheTest, TruncateReturnsPagesForReuse) {
   Expected<KvCache> cache = KvCache::Create(Config(), 16, 4);
   ASSERT_TRUE(cache.has_value());

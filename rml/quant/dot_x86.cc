@@ -1245,8 +1245,10 @@ RML_AMX void PanelDotsAmx(const std::byte* rows, std::size_t row_bytes, std::int
 // Every f32 operation is per weight row and input, in one order, so a result
 // does not depend on how many inputs are multiplied together.
 //
-// Tiles: 0, 1 sums of the low and high planes; 2, 3 the same for the last
-// n % 16 inputs; 4, 5 the weights' planes; 6 inputs, 7 the last n % 16.
+// Tiles for K-quants, with 32 inputs at a time: 0, 1 sums of the low and high
+// planes for the first 16 and 2, 3 for the others; 4, 5 the weights' planes;
+// 6, 7 inputs. For Q8_0: 0 sums, 4 weights, 6 inputs, and 2, 7 for the last
+// n % 16 inputs.
 
 constexpr std::int64_t kLanes = 16;
 
@@ -1403,39 +1405,48 @@ RML_AVX512 inline void SplitRow(const Block& w, std::size_t r, WeightPlanes& pla
   }
 }
 
+// The two bytes of each 16-bit word are multiplied apart: a byte in the high
+// half of a word, times a scale in the high half of another, is the high half
+// of their product.
 RML_AVX512 inline void SplitRow(const BlockQ6_K& w, std::size_t r, WeightPlanes& planes,
                                 RowScales& scales) {
   scales.d[r] = ToF32(w.d);
-  // Four scales for each tile, in its order.
-  alignas(16) std::int32_t fours[4];
-  _mm_store_si128(reinterpret_cast<__m128i*>(fours),
-                  _mm_shuffle_epi8(Load128(w.scales), _mm_setr_epi8(0, 1, 4, 5, 2, 3, 6, 7, 8, 9,
-                                                                    12, 13, 10, 11, 14, 15)));
-  __m512i unpacked[4];
-#pragma GCC unroll 4
-  for (int c = 0; c < 4; ++c) unpacked[c] = Unpack(w, c);
+  const __m512i high_byte = _mm512_set1_epi16(static_cast<short>(0xFF00));
+  const __m512i low_byte = _mm512_set1_epi16(0x00FF);
+  const __m512i all_scales =
+      _mm512_castsi256_si512(_mm256_slli_epi16(_mm256_cvtepi8_epi16(Load128(w.scales)), 8));
 #pragma GCC unroll 4
   for (std::size_t c = 0; c < 4; ++c) {
-    const __m512i zero = _mm512_setzero_si512();
-    const __m512i first = unpacked[c & 2];
-    const __m512i second = unpacked[(c & 2) + 1];
-    const __m512i q = _mm512_sub_epi8(c % 2 == 0 ? _mm512_shuffle_i64x2(first, second, 0x44)
-                                                 : _mm512_shuffle_i64x2(first, second, 0xEE),
-                                      _mm512_set1_epi8(32));
-    const std::int32_t four = fours[c];
-    const __m512i wide = _mm512_cvtepi8_epi64(_mm_cvtsi32_si128(four));
-    const __m512i lanes = _mm512_permutexvar_epi64(_mm512_setr_epi64(0, 0, 1, 1, 2, 2, 3, 3), wide);
-    const __m512i scale = _mm512_shuffle_epi8(lanes, _mm512_set1_epi16(0x0100));
-    const auto product = [&](__m512i high_bytes) RML_AVX512 {
-      return _mm512_mullo_epi16(_mm512_srai_epi16(high_bytes, 8), scale);
+    // Tile c is elements 32 k to 32 k + 31 and the 32 that lie 64 further on,
+    // of half h. The first are low nibbles and bit pair k of the top bits, the
+    // others high nibbles and bit pair k + 2.
+    const std::size_t h = c / 2;
+    const std::size_t k = c % 2;
+    const __m512i nibbles = _mm512_rolv_epi32(
+        _mm512_broadcast_i64x4(Load256(w.ql + 64 * h + 32 * k)),
+        _mm512_setr_epi32(0, 0, 0, 0, 0, 0, 0, 0, 28, 28, 28, 28, 28, 28, 28, 28));
+    const __m512i top = _mm512_rolv_epi32(
+        _mm512_broadcast_i64x4(Load256(w.qh + 32 * h)),
+        k == 0 ? _mm512_setr_epi32(4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0)
+               : _mm512_setr_epi32(2, 2, 2, 2, 2, 2, 2, 2, 30, 30, 30, 30, 30, 30, 30, 30));
+    // 0xCA: the second where the first is 1, else the third.
+    const __m512i bits = _mm512_ternarylogic_epi32(_mm512_set1_epi8(15), nibbles, top, 0xCA);
+    const __m512i q =
+        _mm512_sub_epi8(_mm512_and_si512(bits, _mm512_set1_epi8(63)), _mm512_set1_epi8(32));
+    const auto word = [first = 8 * h + 2 * k](std::size_t lane) {
+      return _mm_set1_epi16(static_cast<short>(first + lane));
     };
-    const __m512i a = product(_mm512_unpacklo_epi8(zero, q));
-    const __m512i b = product(_mm512_unpackhi_epi8(zero, q));
-    const __m512i bits = _mm512_set1_epi16(0x7F);
-    _mm512_store_si512(planes.low[c][r],
-                       _mm512_packus_epi16(_mm512_and_si512(a, bits), _mm512_and_si512(b, bits)));
+    const __m512i lanes =
+        _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_setr_m128i(word(0), word(1))),
+                           _mm256_setr_m128i(word(4), word(5)), 1);
+    const __m512i scale = _mm512_permutexvar_epi16(lanes, all_scales);
+    const __m512i even = _mm512_mulhi_epi16(_mm512_slli_epi16(q, 8), scale);
+    const __m512i odd = _mm512_mulhi_epi16(_mm512_and_si512(q, high_byte), scale);
+    const __m512i low = _mm512_ternarylogic_epi32(low_byte, even, _mm512_slli_epi16(odd, 8), 0xCA);
+    _mm512_store_si512(planes.low[c][r], _mm512_and_si512(low, _mm512_set1_epi8(0x7F)));
     _mm512_store_si512(planes.high[c][r],
-                       _mm512_packs_epi16(_mm512_srai_epi16(a, 7), _mm512_srai_epi16(b, 7)));
+                       _mm512_ternarylogic_epi32(low_byte, _mm512_srli_epi16(even, 7),
+                                                 _mm512_slli_epi16(odd, 1), 0xCA));
   }
 }
 
@@ -1444,59 +1455,64 @@ struct alignas(64) PlaneSums {
   std::int32_t high[kPanelRows][kLanes];
 };
 
-// Tile A of `groups` groups, for n inputs.
-RML_AMX inline void ConfigurePackedTiles(int groups, std::int64_t n) {
+// Tile A of `groups` groups; tiles 2, 3 and 7 for `last` inputs, if any.
+RML_AMX inline void ConfigurePackedTiles(int groups, std::int64_t last) {
   TileConfig config;
   const auto set = [&config](int tile, int rows, std::int64_t bytes) {
     config.rows[tile] = static_cast<std::uint8_t>(rows);
     config.bytes_per_row[tile] = static_cast<std::uint16_t>(bytes);
   };
   constexpr int kRows = static_cast<int>(kPanelRows);
-  const std::int64_t tail = n % kLanes;
   for (const int tile : {0, 1}) set(tile, kRows, 64);
   for (const int tile : {4, 5}) set(tile, kRows, 4 * groups);
   set(6, groups, 64);
-  if (tail != 0) {
-    for (const int tile : {2, 3}) set(tile, kRows, 4 * tail);
-    set(7, groups, 4 * tail);
+  if (last != 0) {
+    for (const int tile : {2, 3}) set(tile, kRows, 4 * last);
+    set(7, groups, 4 * last);
   }
   MemoryBarrier();
   _tile_loadconfig(&config);
 }
 
-#define RML_PLANE_PRODUCTS(lows, highs, input) \
-  _tile_zero(lows);                            \
-  _tile_zero(highs);                           \
-  for (int c = 0; c < 4; ++c) {                \
-    _tile_loadd(4, w.low[c], 64);              \
-    _tile_loadd(input, x.q[c], 64);            \
-    if constexpr (kSigned) {                   \
-      _tile_dpbssd(lows, 4, input);            \
-    } else {                                   \
-      _tile_dpbusd(lows, 4, input);            \
-    }                                          \
-    _tile_loadd(5, w.high[c], 64);             \
-    if constexpr (kSigned) {                   \
-      _tile_dpbssd(highs, 5, input);           \
-    } else {                                   \
-      _tile_dpbusd(highs, 5, input);           \
-    }                                          \
-    between(static_cast<std::size_t>(c));      \
-  }                                            \
-  _tile_stored(lows, out.low, 64);             \
-  _tile_stored(highs, out.high, 64);
+#define RML_ADD_PRODUCT(sum, weights, input) \
+  if constexpr (kSigned) {                   \
+    _tile_dpbssd(sum, weights, input);       \
+  } else {                                   \
+    _tile_dpbusd(sum, weights, input);       \
+  }
 
-// Calls between(c) after the products of quarter c.
+// The sums of w with 16 inputs x0 and, unless null, 16 more x1. Calls
+// between(c) after the products of quarter c.
 template <bool kSigned, class Between>
-RML_AMX inline void PlaneProducts(const WeightPlanes& w, const PackedQ8_K& x, bool full,
-                                  PlaneSums& out, const Between& between) {
-  if (full) {
-    RML_PLANE_PRODUCTS(0, 1, 6)
-  } else {
-    RML_PLANE_PRODUCTS(2, 3, 7)
+RML_AMX inline void PlaneProducts(const WeightPlanes& w, const PackedQ8_K* x0, const PackedQ8_K* x1,
+                                  PlaneSums (&out)[2], const Between& between) {
+  _tile_zero(0);
+  _tile_zero(1);
+  if (x1 != nullptr) {
+    _tile_zero(2);
+    _tile_zero(3);
+  }
+  for (std::size_t c = 0; c < 4; ++c) {
+    _tile_loadd(4, w.low[c], 64);
+    _tile_loadd(5, w.high[c], 64);
+    _tile_loadd(6, x0->q[c], 64);
+    RML_ADD_PRODUCT(0, 4, 6)
+    RML_ADD_PRODUCT(1, 5, 6)
+    if (x1 != nullptr) {
+      _tile_loadd(7, x1->q[c], 64);
+      RML_ADD_PRODUCT(2, 4, 7)
+      RML_ADD_PRODUCT(3, 5, 7)
+    }
+    between(c);
+  }
+  _tile_stored(0, out[0].low, 64);
+  _tile_stored(1, out[0].high, 64);
+  if (x1 != nullptr) {
+    _tile_stored(2, out[1].low, 64);
+    _tile_stored(3, out[1].high, 64);
   }
 }
-#undef RML_PLANE_PRODUCTS
+#undef RML_ADD_PRODUCT
 
 // acc[r][i] += the scaled sums of row r and input i.
 template <bool kSigned, int kShift>
@@ -1550,12 +1566,17 @@ RML_AMX void PackedDotsK(const std::byte* rows, std::size_t row_bytes, std::int6
   std::memset(acc, 0, static_cast<std::size_t>(tiles) * sizeof(acc[0]));
   WeightPlanes planes[2];
   RowScales scales[3];
-  PlaneSums sums[2];
-  ConfigurePackedTiles(16, n);
-  std::int64_t done = 0;
-  const auto add = [&](std::int64_t b, std::int64_t t) RML_AMX {
-    AddPlaneSums<kSigned, kPlaneShift<Block>>(sums[done % 2], scales[b % 3], x[t * nb + b], acc[t]);
-    ++done;
+  PlaneSums sums[2][2];
+  ConfigurePackedTiles(16, kLanes);
+  const std::int64_t pairs = (tiles + 1) / 2;
+  // Adds up the pair of tiles `i`, counted over all super-blocks.
+  const auto add = [&](std::int64_t i) RML_AMX {
+    const std::int64_t b = i / pairs;
+    const std::int64_t first = 2 * (i % pairs);
+    for (std::int64_t t = first; t < std::min(tiles, first + 2); ++t) {
+      AddPlaneSums<kSigned, kPlaneShift<Block>>(sums[i % 2][t % 2], scales[b % 3], x[t * nb + b],
+                                                acc[t]);
+    }
   };
   // A quarter of the rows of super-block b.
   const auto split = [&](std::int64_t b, std::size_t quarter) RML_AMX {
@@ -1569,21 +1590,19 @@ RML_AMX void PackedDotsK(const std::byte* rows, std::size_t row_bytes, std::int6
   };
   for (std::size_t quarter = 0; quarter < 4; ++quarter) split(0, quarter);
   for (std::int64_t b = 0; b < nb; ++b) {
-    for (std::int64_t t = 0; t < tiles; ++t) {
-      const bool split_next = t == tiles - 1 && b + 1 < nb;
-      PlaneProducts<kSigned>(planes[b % 2], x[t * nb + b], (t + 1) * kLanes <= n,
-                             sums[(b * tiles + t) % 2], [&](std::size_t quarter) RML_AMX {
+    for (std::int64_t pair = 0; pair < pairs; ++pair) {
+      const std::int64_t i = b * pairs + pair;
+      const bool split_next = pair == pairs - 1 && b + 1 < nb;
+      const PackedQ8_K* x0 = x + 2 * pair * nb + b;
+      PlaneProducts<kSigned>(planes[b % 2], x0, 2 * pair + 1 < tiles ? x0 + nb : nullptr,
+                             sums[i % 2], [&](std::size_t quarter) RML_AMX {
                                if (split_next) split(b + 1, quarter);
                              });
       MemoryBarrier();
-      if (t > 0) {
-        add(b, t - 1);
-      } else if (b > 0) {
-        add(b - 1, tiles - 1);
-      }
+      if (i > 0) add(i - 1);
     }
   }
-  add(nb - 1, tiles - 1);
+  add(nb * pairs - 1);
   _tile_release();
   WriteOutputs(acc[0], n, out);
 }
@@ -1594,7 +1613,7 @@ RML_AMX void PackedDotsQ8_0(const std::byte* rows, std::size_t row_bytes, std::i
   alignas(64) float acc[kPackedInputs / kLanes][kPanelRows * kLanes];
   std::memset(acc, 0, static_cast<std::size_t>(tiles) * sizeof(acc[0]));
   alignas(64) std::int32_t sums[2][kPanelRows][kLanes];
-  ConfigurePackedTiles(8, n);
+  ConfigurePackedTiles(8, n % kLanes);
   const auto weights = [&](std::int64_t b, std::size_t r) {
     return Blocks<BlockQ8_0>(rows + r * row_bytes) + b;
   };

@@ -40,14 +40,14 @@ class LookupDrafter {
   // nothing there resembles its end.
   void Draft(std::span<const TokenId> context, std::size_t max, std::vector<TokenId>& out);
 
-  // Reports the outcome of the last Draft: the first `accepted` guesses were
-  // right and, if there was another, `actual` came instead of it.
-  void Observe(std::size_t accepted, TokenId actual);
+  // Reports the outcome of the last Draft, of which the first `checked`
+  // guesses were used: the first `accepted` were right and, if fewer than
+  // `checked`, `actual` came instead of the next.
+  void Observe(std::size_t checked, std::size_t accepted, TokenId actual);
 
-  // The share of guesses like the last draft's first one that came true.
-  double confidence() const;
-  // Guesses worth making next: more after drafts that were right throughout.
-  std::size_t suggested_length() const { return length_; }
+  // How likely a guess of the last draft is right if those before it are,
+  // from past drafts whose match was as long.
+  double accuracy() const;
   void Reset() { *this = LookupDrafter(); }
 
  private:
@@ -55,14 +55,14 @@ class LookupDrafter {
 
   TokenId Substitute(TokenId token) const;
 
-  // Past outcomes by how many tokens matched; 0 for going on after a miss.
+  // Past guesses by how many tokens matched, 0 for going on after a miss. They
+  // start as if a few had been seen.
   struct Outcomes {
     double right;
-    double total;
+    double wrong;
   };
-  Outcomes outcomes_[kMaxMatch + 1] = {{0.7, 1}, {0.1, 1}, {0.3, 1}, {0.5, 1}, {0.6, 1},
-                                       {0.7, 1}, {0.8, 1}, {0.8, 1}, {0.9, 1}};
-  std::size_t length_ = 15;
+  Outcomes outcomes_[kMaxMatch + 1] = {{3.6, 0.4}, {0.3, 1.7}, {0.7, 1.3}, {1.2, 0.8}, {1.6, 0.4},
+                                       {1.7, 0.3}, {1.8, 0.2}, {1.8, 0.2}, {1.9, 0.1}};
   std::size_t match_ = 0;
   std::size_t source_ = 0;       // Where the last draft was copied from.
   std::size_t drafted_ = 0;      // Its length.
@@ -71,8 +71,10 @@ class LookupDrafter {
   std::vector<std::pair<TokenId, TokenId>> substitutions_;
 };
 
-// Greedy guesses from a smaller model with the same vocabulary, as many as it
-// is confident of.
+// Greedy guesses from a smaller model with the same vocabulary. A byte-pair
+// vocabulary is in order of frequency, so unless the context has rarer tokens
+// the model scores only its beginning, and its end, where special tokens are:
+// a wrong guess costs time, never correctness.
 class ModelDrafter {
  public:
   // `model` must outlive the drafter. InvalidArgument unless the vocabularies
@@ -80,10 +82,12 @@ class ModelDrafter {
   static Expected<ModelDrafter> Create(DecoderLM& model, std::int64_t vocab_size,
                                        std::int64_t context_size, DType kv_dtype);
 
-  // As LookupDrafter::Draft. Stops early once the chance that all guesses so
-  // far are right, by the model's own probabilities, falls below `min_chance`.
-  Status Draft(std::span<const TokenId> context, std::size_t max, double min_chance,
-               std::vector<TokenId>& out);
+  struct Guess {
+    TokenId token;
+    double probability;  // The model's own.
+  };
+  // What follows `context`. Only what differs from the last call's is run.
+  Expected<Guess> Next(std::span<const TokenId> context);
   void Reset();
 
  private:

@@ -69,6 +69,14 @@ class DecoderLM {
   // of an f32 cache's. kI8 takes about half again, at a few percent.
   Expected<KvCache> NewCache(std::int64_t max_tokens, DType dtype = DType::kF16) const;
 
+  // From now on Forward computes the logits of the first `head` and the last
+  // `tail` token ids only, and the rest are -infinity: for a draft model,
+  // whose guesses may be wrong. Zero for both means all of them.
+  void set_scored_tokens(std::int64_t head, std::int64_t tail) {
+    scored_head_ = head;
+    scored_tail_ = tail;
+  }
+
   // Runs `tokens` at positions cache.size() onward, appending their keys and
   // values to `cache`. Writes the last token's vocab_size logits, or every
   // token's (row-major, tokens.size() * vocab_size) when `all_logits`.
@@ -114,6 +122,8 @@ class DecoderLM {
                  KvCache& cache, float* out);
   void DenseFfn(const Layer& layer, std::int64_t n, float* out);
   // MatMul with this model's pool and quantized-input scratch.
+  // The logits of `n` normed states.
+  void Score(std::int64_t n, float* logits);
   void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
            bool accumulate = false);
   void MoeFfn(const Layer& layer, std::int64_t n, float* out);
@@ -130,6 +140,8 @@ class DecoderLM {
   WeightMatrix output_;
   std::vector<float> output_norm_;
   std::vector<Layer> layers_;
+  std::int64_t scored_head_ = 0;
+  std::int64_t scored_tail_ = 0;
   ThreadPool* pool_ = &ThreadPool::Default();
   Workspace ws_;
 };

@@ -55,6 +55,21 @@ struct GenerationStats {
   std::int64_t accepted_tokens = 0;  // Guesses that were right.
 };
 
+// Predicts the time of a forward pass from those seen, by its number of
+// tokens. Which guesses pay depends on it, and it differs between computers:
+// with AMX 16 tokens take twice as long as one, with AVX2 almost 16 times.
+class PassTimes {
+ public:
+  double Predict(std::size_t tokens) const;
+  void Observe(std::size_t tokens, double seconds);
+
+ private:
+  // Tokens up to 1, 4, 8, 16, 32, 64, and 0 seconds for one not seen yet.
+  static constexpr std::size_t kSizes = 6;
+  static std::size_t SizeIndex(std::size_t tokens);
+  double seconds_[kSizes] = {};
+};
+
 class Session {
  public:
   // A cache of `context_size` tokens of `kv_dtype` for `model`, which must
@@ -93,8 +108,15 @@ class Session {
   Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<TokenId> stop_ids);
 
   bool IsStop(TokenId token) const;
-  // Guesses for what follows tokens_ and `next`, at most `max`, in drafts_.
+  // Guesses for what follows tokens_ and `next`, at most `max`, in drafts_, if
+  // checking them is likely to be faster than going on without.
   Status Draft(TokenId next, std::size_t max);
+  Status DraftWithModel(std::size_t max);
+  // Adds to drafts_ as many of lookup_'s guesses for what follows tokens_ as
+  // make the pass's time per token shortest, given that `expected` of those in
+  // drafts_ are right, all of them with `chance`. Returns that time, or
+  // `best` when no number of guesses beats it.
+  double AddLookup(std::size_t max, double expected, double chance, double best);
 
   DecoderLM* model_;
   Sampler sampler_;
@@ -104,10 +126,16 @@ class Session {
   std::vector<float> logits_;  // Of the last pass, a row per token it checked.
   std::vector<TokenId> drafts_;
   bool lookup_on_ = true;
-  bool lookup_used_ = false;  // Whether drafts_ came from lookup_.
+  std::vector<TokenId> copies_;  // What lookup_ proposed.
+  std::size_t first_copy_ = 0;   // Drafts from here on are lookup_'s.
   LookupDrafter lookup_;
   std::optional<ModelDrafter> draft_model_;
   std::size_t max_model_drafts_ = 0;
+  PassTimes pass_times_;
+  // Running averages: of a draft model's time per guess, and of the time per
+  // reply token when it guesses.
+  double draft_seconds_ = 0.0;
+  double drafted_reply_seconds_ = 0.0;
   std::optional<PromptCache> prompt_cache_;
   Status prompt_cache_status_;
   GenerationStats stats_;

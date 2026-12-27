@@ -24,13 +24,41 @@ double SecondsSince(std::chrono::steady_clock::time_point start) {
 
 // The most guesses in one pass.
 constexpr std::size_t kMaxDrafts = 63;
-// A lookup this likely to be right is not worth asking a draft model about.
-constexpr double kSureLookup = 0.5;
-// A draft model stops when another guess would cost more than it is likely to
-// save: its pass costs about a third of what a right guess is worth.
-constexpr double kMinDraftChance = 0.3;
+constexpr double kNewWeight = 0.3;
+// How accurate copying must have been to take over from a draft model.
+constexpr double kSureCopy = 0.75;
+
+void Average(double& average, double value) {
+  average = average == 0.0 ? value : average + kNewWeight * (value - average);
+}
 
 }  // namespace
+
+std::size_t PassTimes::SizeIndex(std::size_t tokens) {
+  std::size_t i = 0;
+  for (std::size_t size : {1, 4, 8, 16, 32}) {
+    if (tokens <= size) return i;
+    ++i;
+  }
+  return i;
+}
+
+// A size not seen yet is assumed to relate to the nearest one seen as on a CPU
+// with AMX; trying it once tells.
+double PassTimes::Predict(std::size_t tokens) const {
+  constexpr double kRelative[kSizes] = {1.0, 1.7, 1.8, 1.9, 2.7, 4.8};
+  const std::size_t i = SizeIndex(tokens);
+  for (std::size_t distance = 0; distance < kSizes; ++distance) {
+    for (const std::size_t j : {i - distance, i + distance}) {  // Wraps to a large j.
+      if (j < kSizes && seconds_[j] > 0.0) return seconds_[j] * kRelative[i] / kRelative[j];
+    }
+  }
+  return kRelative[i];
+}
+
+void PassTimes::Observe(std::size_t tokens, double seconds) {
+  Average(seconds_[SizeIndex(tokens)], seconds);
+}
 
 Expected<Session> Session::Create(DecoderLM& model, const SamplerConfig& sampler,
                                   std::int64_t context_size, std::vector<TokenId> stop_ids,
@@ -47,6 +75,7 @@ Session::Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<T
       stop_ids_(std::move(stop_ids)),
       logits_(static_cast<std::size_t>(model.config().vocab_size)) {
   drafts_.reserve(kMaxDrafts);
+  copies_.reserve(kMaxDrafts);
   tokens_.reserve(static_cast<std::size_t>(cache_.capacity()));
 }
 
@@ -72,24 +101,77 @@ Status Session::SetDraftModel(DecoderLM& draft, std::int64_t max_guesses, DType 
   return OkStatus();
 }
 
+double Session::AddLookup(std::size_t max, double expected, double chance, double best) {
+  lookup_.Draft(tokens_, max, copies_);
+  const double accuracy = lookup_.accuracy();
+  std::size_t length = 0;
+  double tokens = 1.0 + expected;  // Reply tokens a pass is likely to give.
+  for (std::size_t i = 1; i <= copies_.size(); ++i) {
+    chance *= accuracy;
+    tokens += chance;
+    const double seconds = pass_times_.Predict(1 + drafts_.size() + i) / tokens;
+    if (seconds < best) {
+      best = seconds;
+      length = i;
+    }
+  }
+  first_copy_ = drafts_.size();
+  drafts_.insert(drafts_.end(), copies_.begin(),
+                 copies_.begin() + static_cast<std::ptrdiff_t>(length));
+  return best;
+}
+
 Status Session::Draft(TokenId next, std::size_t max) {
   drafts_.clear();
-  lookup_used_ = false;
+  first_copy_ = 0;
   max = std::min(max, kMaxDrafts);
-  if (max == 0 || (!lookup_on_ && !draft_model_)) return OkStatus();
+  if (max == 0) return OkStatus();
   tokens_.push_back(next);
+  double best = pass_times_.Predict(1);  // Seconds per reply token.
+  if (lookup_on_) best = AddLookup(max, 0.0, 1.0, best);
   Status status;
-  if (lookup_on_) {
-    lookup_.Draft(tokens_, std::min(max, lookup_.suggested_length()), drafts_);
-    lookup_used_ = !drafts_.empty();
-  }
-  if (draft_model_ && (!lookup_used_ || lookup_.confidence() < kSureLookup)) {
-    lookup_used_ = false;
-    status =
-        draft_model_->Draft(tokens_, std::min(max, max_model_drafts_), kMinDraftChance, drafts_);
+  if (draft_model_ && (drafts_.empty() || best > drafted_reply_seconds_)) {
+    const std::size_t size = tokens_.size();
+    status = DraftWithModel(max);
+    tokens_.resize(size);
   }
   tokens_.pop_back();
   return status;
+}
+
+Status Session::DraftWithModel(std::size_t max) {
+  drafts_.clear();
+  const double plain = pass_times_.Predict(1);
+  // Another guess is worth its time if what it is likely to save is more.
+  const double typical =
+      drafted_reply_seconds_ > 0.0 ? std::min(plain, drafted_reply_seconds_) : plain;
+  double chance = 1.0;  // That all guesses so far are right.
+  double expected = 0.0;
+  while (drafts_.size() < std::min(max, max_model_drafts_)) {
+    const auto start = std::chrono::steady_clock::now();
+    RML_ASSIGN_OR_RETURN(const ModelDrafter::Guess guess, draft_model_->Next(tokens_));
+    // The first guess also reads what the last pass added.
+    if (!drafts_.empty() || draft_seconds_ == 0.0) Average(draft_seconds_, SecondsSince(start));
+    chance *= guess.probability;
+    if (chance < std::clamp(draft_seconds_ / typical, 0.1, 0.9)) break;
+    expected += chance;
+    drafts_.push_back(guess.token);
+    tokens_.push_back(guess.token);
+    // Guesses that have run into a repetition need no model to go on.
+    if (lookup_on_ && drafts_.size() < max) {
+      const std::size_t guessed = drafts_.size();
+      AddLookup(max - guessed, expected, chance,
+                pass_times_.Predict(1 + guessed) / (1.0 + expected));
+      if (drafts_.size() > guessed && lookup_.accuracy() >= kSureCopy) return OkStatus();
+      drafts_.resize(guessed);
+    }
+  }
+  first_copy_ = drafts_.size();
+  if (pass_times_.Predict(1 + drafts_.size()) / (1.0 + expected) > plain) {
+    drafts_.clear();
+    first_copy_ = 0;
+  }
+  return OkStatus();
 }
 
 Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int64_t max_new_tokens,
@@ -135,6 +217,9 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     return reason;
   };
   drafts_.clear();
+  first_copy_ = 0;
+  bool model_guessed = false;
+  double pass_seconds = 0.0;
   std::size_t row = 0;  // Of logits_: the one that follows tokens_.
   while (true) {
     const TokenId token =
@@ -160,7 +245,13 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     }
 
     cache_.Truncate(static_cast<std::int64_t>(tokens_.size()));
-    if (lookup_used_) lookup_.Observe(row, token);
+    if (row >= first_copy_ && first_copy_ < drafts_.size()) {
+      lookup_.Observe(drafts_.size() - first_copy_, row - first_copy_, token);
+    }
+    if (model_guessed) {
+      Average(drafted_reply_seconds_, pass_seconds / static_cast<double>(row + 1));
+    }
+    const auto pass_start = std::chrono::steady_clock::now();
     const std::int64_t room = std::min(cache_.capacity() - cache_.size() - 1,
                                        max_new_tokens - stats_.generated_tokens - 1);
     RML_RETURN_IF_ERROR(Draft(token, static_cast<std::size_t>(room)));
@@ -169,9 +260,13 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     TokenId batch[kMaxDrafts + 1];
     batch[0] = token;
     std::copy(drafts_.begin(), drafts_.end(), batch + 1);
+    const auto forward_start = std::chrono::steady_clock::now();
     RML_RETURN_IF_ERROR(model_->Forward({batch, rows}, cache_,
                                         std::span(logits_).first(rows * vocab),
                                         /*all_logits=*/true));
+    pass_times_.Observe(rows, SecondsSince(forward_start));
+    pass_seconds = SecondsSince(pass_start);
+    model_guessed = first_copy_ > 0;
     tokens_.push_back(token);
     ++stats_.passes;
     stats_.drafted_tokens += static_cast<std::int64_t>(drafts_.size());

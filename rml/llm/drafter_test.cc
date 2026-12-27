@@ -1,6 +1,7 @@
 #include "rml/llm/drafter.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -61,7 +62,7 @@ TEST(LookupDrafterTest, LearnsAReplacement) {
     std::size_t right = 0;
     while (right < guesses.size() && guesses[right] == target[done + right]) ++right;
     const std::size_t end = std::min(target.size(), done + right + 1);
-    if (end > done + right) drafter.Observe(right, target[done + right]);
+    drafter.Observe(guesses.size(), right, end > done + right ? target[done + right] : 0);
     context.insert(context.end(), target.begin() + static_cast<std::ptrdiff_t>(done),
                    target.begin() + static_cast<std::ptrdiff_t>(end));
     done = end;
@@ -71,29 +72,21 @@ TEST(LookupDrafterTest, LearnsAReplacement) {
   EXPECT_LE(passes, 6);
 }
 
-TEST(LookupDrafterTest, DraftsMoreAfterSuccessAndLessAfterFailure) {
+TEST(LookupDrafterTest, AccuracyFollowsOutcomes) {
   LookupDrafter drafter;
   const std::vector<TokenId> loop = {1, 2, 3, 1, 2, 3};
-  const std::size_t before = drafter.suggested_length();
-  const std::vector<TokenId> guesses = Lookup(drafter, loop, before);
-  drafter.Observe(guesses.size(), 1);
-  EXPECT_GT(drafter.suggested_length(), before);
+  EXPECT_EQ(drafter.accuracy(), 0.0);
   Lookup(drafter, loop, 4);
-  drafter.Observe(0, 9);
-  EXPECT_EQ(drafter.suggested_length(), before);
-}
-
-TEST(LookupDrafterTest, ConfidenceFollowsOutcomes) {
-  LookupDrafter drafter;
-  const std::vector<TokenId> loop = {1, 2, 3, 1, 2, 3};
+  const double before = drafter.accuracy();
+  drafter.Observe(4, 4, 0);
   Lookup(drafter, loop, 4);
-  const double before = drafter.confidence();
+  const double after = drafter.accuracy();
+  EXPECT_GT(after, before);
   for (int i = 0; i < 5; ++i) {
+    drafter.Observe(4, 0, 9);
     Lookup(drafter, loop, 4);
-    drafter.Observe(0, 9);
   }
-  Lookup(drafter, loop, 4);
-  EXPECT_LT(drafter.confidence(), before);
+  EXPECT_LT(drafter.accuracy(), 0.4);
 }
 
 TEST(ModelDrafterTest, GuessesTheModelsOwnGreedyContinuation) {
@@ -103,23 +96,22 @@ TEST(ModelDrafterTest, GuessesTheModelsOwnGreedyContinuation) {
   Expected<ModelDrafter> drafter = ModelDrafter::Create(*model, vocab, 64, DType::kF32);
   ASSERT_TRUE(drafter.has_value());
   std::vector<TokenId> context = {1, 17, 33, 9, 48};
-  for (int round = 0; round < 2; ++round) {
-    std::vector<TokenId> out;
-    ASSERT_TRUE(drafter->Draft(context, 4, 0.0, out).ok());
-    ASSERT_EQ(out.size(), 4u);
-    std::vector<TokenId> tokens = context;
-    std::vector<float> logits(static_cast<std::size_t>(vocab));
-    for (const TokenId guess : out) {
-      Expected<KvCache> cache = model->NewCache(64, DType::kF32);
-      ASSERT_TRUE(cache.has_value());
-      ASSERT_TRUE(model->Forward(tokens, *cache, logits).ok());
-      EXPECT_EQ(guess, std::max_element(logits.begin(), logits.end()) - logits.begin());
-      tokens.push_back(guess);
-    }
-    context.push_back(3);  // The model chose otherwise.
-    ASSERT_TRUE(drafter->Draft(context, 4, 1.1, out).ok());
-    EXPECT_TRUE(out.empty());  // No chance is good enough.
+  std::vector<float> logits(static_cast<std::size_t>(vocab));
+  for (int i = 0; i < 8; ++i) {
+    if (i == 4) context[3] = 21;  // The draft model's cache holds another token.
+    Expected<ModelDrafter::Guess> guess = drafter->Next(context);
+    ASSERT_TRUE(guess.has_value());
+    Expected<KvCache> cache = model->NewCache(64, DType::kF32);
+    ASSERT_TRUE(cache.has_value());
+    ASSERT_TRUE(model->Forward(context, *cache, logits).ok());
+    const auto best = std::max_element(logits.begin(), logits.end());
+    EXPECT_EQ(guess->token, best - logits.begin());
+    double total = 0.0;
+    for (const float x : logits) total += std::exp(static_cast<double>(x) - *best);
+    EXPECT_NEAR(guess->probability, 1.0 / total, 1e-4);
+    context.push_back(guess->token);
   }
+  EXPECT_FALSE(drafter->Next({}).has_value());
 }
 
 TEST(ModelDrafterTest, RejectsAnotherVocabulary) {

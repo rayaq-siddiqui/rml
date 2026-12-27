@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <limits>
 #include <span>
 #include <string>
 #include <utility>
@@ -198,6 +199,34 @@ TEST(DecoderTest, ThreadedMatchesSerial) {
   cache->Clear();
   ASSERT_TRUE(model->Forward(tokens, *cache, threaded).ok());
   EXPECT_EQ(serial, threaded);
+}
+
+TEST(DecoderTest, FingerprintTellsModelsApart) {
+  Expected<DecoderLM> a = DecoderLM::Load(std::string(kDir) + "qwen2.gguf");
+  Expected<DecoderLM> same = DecoderLM::Load(std::string(kDir) + "qwen2.gguf");
+  Expected<DecoderLM> other = DecoderLM::Load(std::string(kDir) + "llama.gguf");
+  ASSERT_TRUE(a.has_value() && same.has_value() && other.has_value());
+  EXPECT_EQ(a->Fingerprint(), same->Fingerprint());
+  EXPECT_NE(a->Fingerprint(), other->Fingerprint());
+}
+
+TEST(DecoderTest, ScoredTokensKeepTheirLogits) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + "qwen2.gguf");
+  ASSERT_TRUE(model.has_value());
+  const std::vector<TokenId> tokens = {1, 17, 33};
+  std::vector<float> all(static_cast<std::size_t>(model->config().vocab_size));
+  std::vector<float> some(all.size());
+  Expected<KvCache> cache = model->NewCache(8, DType::kF32);
+  ASSERT_TRUE(cache.has_value());
+  ASSERT_TRUE(model->Forward(tokens, *cache, all).ok());
+  model->set_scored_tokens(16, 16);
+  cache->Clear();
+  ASSERT_TRUE(model->Forward(tokens, *cache, some).ok());
+  ASSERT_EQ(all.size(), 64u);
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    const bool scored = i < 16 || i >= 48;
+    EXPECT_EQ(some[i], scored ? all[i] : -std::numeric_limits<float>::infinity()) << i;
+  }
 }
 
 TEST(DecoderTest, MissingTensorsAreReported) {

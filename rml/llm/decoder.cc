@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -275,6 +276,26 @@ void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float
   MatMul(w, x, n, y, pool_, ws_.quantized_input, accumulate);
 }
 
+void DecoderLM::Score(std::int64_t n, float* logits) {
+  const std::int64_t vocab = config_.vocab_size;
+  // Whole blocks of 16 rows, as the kernels take them.
+  const std::int64_t tail_begin = (vocab - scored_tail_) / 16 * 16;
+  if (n != 1 || scored_head_ + scored_tail_ == 0 || scored_head_ >= tail_begin) {
+    Mul(output_, ws_.normed.data(), n, logits);
+    return;
+  }
+  const auto rows = [this](std::int64_t begin, std::int64_t end) {
+    WeightMatrix part = output_;
+    part.rows = end - begin;
+    part.data = output_.data.subspan(Size(begin) * output_.row_bytes(),
+                                     Size(part.rows) * output_.row_bytes());
+    return part;
+  };
+  std::fill(logits, logits + vocab, -std::numeric_limits<float>::infinity());
+  Mul(rows(0, scored_head_), ws_.normed.data(), 1, logits);
+  Mul(rows(tail_begin, vocab), ws_.normed.data(), 1, logits + tail_begin);
+}
+
 Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
                           bool all_logits) {
   const ModelConfig& c = config_;
@@ -342,7 +363,7 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
     RmsNorm(x + i * hidden, output_norm_.data(), hidden, c.rms_norm_eps,
             ws_.normed.data() + (i - first) * hidden);
   }
-  Mul(output_, ws_.normed.data(), num_logits, logits.data());
+  Score(num_logits, logits.data());
   return OkStatus();
 }
 

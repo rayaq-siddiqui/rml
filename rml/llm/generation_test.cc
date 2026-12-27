@@ -163,5 +163,20 @@ TEST(SessionTest, ResetForgetsTheContext) {
   EXPECT_EQ(session.stats().reused_tokens, 0);
 }
 
+TEST(PassTimesTest, PredictsWhatItSawAndScalesTheRest) {
+  PassTimes times;
+  EXPECT_LT(times.Predict(1), times.Predict(2));
+  times.Observe(1, 0.1);
+  EXPECT_DOUBLE_EQ(times.Predict(1), 0.1);
+  EXPECT_NEAR(times.Predict(16), 0.19, 1e-12);
+  times.Observe(12, 1.6);  // A CPU without AMX.
+  EXPECT_DOUBLE_EQ(times.Predict(16), 1.6);
+  EXPECT_DOUBLE_EQ(times.Predict(1), 0.1);
+  EXPECT_GT(times.Predict(64), 1.6);
+  times.Observe(1, 0.2);
+  EXPECT_GT(times.Predict(1), 0.1);
+  EXPECT_LT(times.Predict(1), 0.2);
+}
+
 }  // namespace
 }  // namespace rml::llm
