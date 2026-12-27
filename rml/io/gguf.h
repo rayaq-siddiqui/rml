@@ -15,7 +15,9 @@
 // weight of shape [out, in] is stored as dims {in, out}; the reader reverses
 // them into rml's row-major Shape.
 //
-// The reader maps the file: metadata is parsed eagerly (it is small), tensor
+// The reader maps the file: metadata is parsed eagerly (it is small) except
+// that string arrays, a tokenizer's hundreds of thousands of strings, are only
+// checked and left in the file until asked for. Tensor
 // data is never touched until used. Every length, count and offset is bounds
 // checked, so a truncated or hostile file returns an error instead of
 // reading past the mapping.
@@ -110,6 +112,7 @@ class GgufReader {
 
   std::uint32_t version() const { return version_; }
   std::uint32_t alignment() const { return alignment_; }
+  // String arrays have an empty `strings` here; use GetStrings.
   const std::map<std::string, GgufValue>& metadata() const { return metadata_; }
   bool Contains(const std::string& key) const { return metadata_.contains(key); }
 
@@ -121,6 +124,8 @@ class GgufReader {
   Expected<std::vector<std::int64_t>> GetInts(const std::string& key) const;
   Expected<std::vector<double>> GetFloats(const std::string& key) const;
   Expected<std::vector<std::string>> GetStrings(const std::string& key) const;
+  // The same as views into the mapping, valid while the reader exists.
+  Expected<std::vector<std::string_view>> GetStringViews(const std::string& key) const;
 
   // Tensor table in file order.
   const std::vector<GgufTensorInfo>& tensors() const { return tensors_; }
@@ -139,6 +144,12 @@ class GgufReader {
   std::uint32_t alignment_ = 32;
   std::uint64_t data_start_ = 0;
   std::map<std::string, GgufValue> metadata_;
+  // Where each string array's first string starts, and how many there are.
+  struct StringArray {
+    std::size_t position;
+    std::size_t count;
+  };
+  std::map<std::string, StringArray> string_arrays_;
   std::vector<GgufTensorInfo> tensors_;
   std::map<std::string, std::size_t> index_;
 };

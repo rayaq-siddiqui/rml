@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string_view>
 
 #include "rml/core/status.h"
 #include "rml/quant/blocks.h"
@@ -55,6 +56,33 @@ bool HasPanelDots(GgmlType weight);
 // rearranged for them; fewer read the rows in place.
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
+
+// Packed products: on CPUs with AMX the inputs are rearranged once for all
+// weight rows, after which up to 16 inputs cost little more than one. The
+// result for one input does not depend on the others or on their number, to
+// the last bit.
+inline constexpr std::int64_t kPackedDotTile = 16;     // Inputs come in tiles of 16.
+inline constexpr std::int64_t kMaxPackedInputs = 128;  // Per call of PackedDots.
+
+bool HasPackedDots(GgmlType weight);
+
+// Bytes that PackInputs fills for `n` inputs of `cols` elements of activation
+// type `activation`; 0 if this CPU has no packed products.
+std::size_t PackedInputBytes(GgmlType activation, std::int64_t cols, std::int64_t n);
+
+// Rearranges `n` quantized inputs, `x_bytes` apart, into `out`, which must be
+// aligned to 64 bytes. Tiles are independent: inputs from 16 t on start at
+// PackedInputBytes(activation, cols, 16 t).
+void PackInputs(GgmlType activation, const std::byte* x, std::size_t x_bytes, std::int64_t cols,
+                std::int64_t n, std::byte* out);
+
+// PanelDots for the first `n` <= kMaxPackedInputs inputs at `packed`.
+void PackedDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+                const std::byte* packed, std::int64_t n, float* out);
+
+// Names the kernels this process uses ("avx512-vnni"). Kernels differ in f32
+// rounding, so results saved for reuse should record it.
+std::string_view DotKernelName();
 
 // The definition: each element decoded on its own, exactly as the block
 // format describes it, with the same int32 block sums and float combination.

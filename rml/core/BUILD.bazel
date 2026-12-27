@@ -21,6 +21,18 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "hash",
+    srcs = ["hash.cc"],
+    hdrs = ["hash.h"],
+    visibility = ["//visibility:public"],
+)
+
+rml_cc_test(
+    name = "hash_test",
+    deps = [":hash"],
+)
+
+rml_cc_library(
     name = "check",
     srcs = ["check.cc"],
     hdrs = ["check.h"],

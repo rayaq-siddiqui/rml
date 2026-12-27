@@ -112,7 +112,7 @@ TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
   ASSERT_GT(scratch.size(), 0u);
 
   const quant::GgmlType act = *quant::DotActivationType(type);
-  std::vector<std::byte> xq(scratch.size());
+  std::vector<std::byte> xq(x.size() / quant::GgmlBlockElems(act) * quant::GgmlBlockBytes(act));
   ASSERT_TRUE(quant::QuantizeActivations(act, x, xq).ok());
   const std::size_t x_row_bytes = xq.size() / static_cast<std::size_t>(n);
   std::vector<float> expected(static_cast<std::size_t>(n * rows));
@@ -185,6 +185,26 @@ TEST(QuantizedMatMulTest, KQuantBatchesEqualOneInputAtATime) {
         }
       }
     }
+  }
+}
+
+TEST(QuantizedMatMulTest, PackedProductsDoNotDependOnTheBatch) {
+  constexpr std::int64_t kRows = 48;
+  constexpr std::int64_t kCols = 256;
+  constexpr std::int64_t kInputs = 150;  // More than one call of PackedDots.
+  if (!quant::HasPackedDots(GgmlType::kQ8_0)) GTEST_SKIP() << "no packed products on this CPU";
+  const std::vector<std::byte> bytes = Encode(GgmlType::kQ8_0, RandomValues(kRows * kCols, 8));
+  Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kQ8_0, kRows, kCols, bytes);
+  ASSERT_TRUE(w.has_value());
+  const std::vector<float> x = RandomValues(kInputs * kCols, 9);
+  std::vector<std::byte> scratch(QuantizedInputBytes(*w, kInputs));
+  std::vector<float> all(static_cast<std::size_t>(kInputs * kRows));
+  ThreadPool pool(3);
+  MatMul(*w, x.data(), kInputs, all.data(), &pool, scratch);
+  std::vector<float> two(static_cast<std::size_t>(2 * kRows));
+  for (std::int64_t t = 0; t + 2 <= kInputs; ++t) {
+    MatMul(*w, x.data() + t * kCols, 2, two.data(), &pool, scratch);
+    EXPECT_TRUE(std::equal(two.begin(), two.end(), all.begin() + t * kRows)) << t;
   }
 }
 

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -78,12 +79,13 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
     spec.scores.assign(scores.begin(), scores.end());
   }
   if (gguf.Contains("tokenizer.ggml.merges")) {
-    RML_ASSIGN_OR_RETURN(std::vector<std::string> merges, gguf.GetStrings("tokenizer.ggml.merges"));
+    RML_ASSIGN_OR_RETURN(const std::vector<std::string_view> merges,
+                         gguf.GetStringViews("tokenizer.ggml.merges"));
     spec.merges.reserve(merges.size());
-    for (const std::string& merge : merges) {
+    for (const std::string_view merge : merges) {
       const std::size_t space = merge.find(' ', 1);
       if (space == std::string::npos) {
-        return InvalidArgumentError("GGUF merge \"" + merge + "\" has no space");
+        return InvalidArgumentError("GGUF merge \"" + std::string(merge) + "\" has no space");
       }
       spec.merges.emplace_back(merge.substr(0, space), merge.substr(space + 1));
     }

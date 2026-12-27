@@ -101,7 +101,8 @@ bool IsKnownValueType(std::uint32_t type) { return type <= 12; }
 // Reads little-endian fields from the mapping, refusing to run past its end.
 class Cursor {
  public:
-  explicit Cursor(std::span<const std::byte> bytes) : bytes_(bytes) {}
+  explicit Cursor(std::span<const std::byte> bytes, std::size_t position = 0)
+      : bytes_(bytes), position_(position) {}
 
   std::size_t position() const { return position_; }
   std::size_t remaining() const { return bytes_.size() - position_; }
@@ -114,17 +115,24 @@ class Cursor {
     return true;
   }
 
-  bool ReadString(std::string& out) {
+  bool ReadString(std::string_view& out) {
     std::uint64_t length = 0;
     if (!Read(length) || length > remaining()) return false;
-    out.assign(reinterpret_cast<const char*>(bytes_.data() + position_), length);
+    out = {reinterpret_cast<const char*>(bytes_.data() + position_), length};
     position_ += length;
+    return true;
+  }
+
+  bool ReadString(std::string& out) {
+    std::string_view view;
+    if (!ReadString(view)) return false;
+    out = view;
     return true;
   }
 
  private:
   std::span<const std::byte> bytes_;
-  std::size_t position_ = 0;
+  std::size_t position_;
 };
 
 Status Truncated(std::string_view what) {
@@ -180,7 +188,9 @@ bool ReadElement(Cursor& cursor, GgufType type, GgufValue& value) {
   return false;
 }
 
-Status ReadValue(Cursor& cursor, const std::string& key, GgufValue& value) {
+// Reads a value; of a string array only the count, skipping the strings.
+Status ReadValue(Cursor& cursor, const std::string& key, GgufValue& value, std::size_t& position,
+                 std::size_t& count_read) {
   std::uint32_t type = 0;
   if (!cursor.Read(type)) return Truncated(key);
   if (!IsKnownValueType(type)) {
@@ -201,6 +211,15 @@ Status ReadValue(Cursor& cursor, const std::string& key, GgufValue& value) {
     const std::size_t min_bytes =
         value.element_type == GgufType::kString ? 8 : ScalarBytes(value.element_type);
     if (count > cursor.remaining() / min_bytes) return Truncated(key);
+  }
+  position = cursor.position();
+  count_read = count;
+  if (value.is_array() && value.element_type == GgufType::kString) {
+    std::string_view skipped;
+    for (std::uint64_t i = 0; i < count; ++i) {
+      if (!cursor.ReadString(skipped)) return Truncated(key);
+    }
+    return OkStatus();
   }
   for (std::uint64_t i = 0; i < count; ++i) {
     if (!ReadElement(cursor, value.element_type, value)) return Truncated(key);
@@ -433,7 +452,11 @@ Expected<GgufReader> GgufReader::Open(const std::string& path) {
     std::string key;
     if (!cursor.ReadString(key)) return Truncated("a metadata key");
     GgufValue value;
-    RML_RETURN_IF_ERROR(ReadValue(cursor, key, value));
+    StringArray strings = {};
+    RML_RETURN_IF_ERROR(ReadValue(cursor, key, value, strings.position, strings.count));
+    if (value.is_array() && value.element_type == GgufType::kString) {
+      reader.string_arrays_.emplace(key, strings);
+    }
     if (!reader.metadata_.emplace(key, std::move(value)).second) {
       return InvalidArgumentError("duplicate GGUF key " + key);
     }
@@ -549,12 +572,21 @@ Expected<std::vector<double>> GgufReader::GetFloats(const std::string& key) cons
   return value->floats;
 }
 
-Expected<std::vector<std::string>> GgufReader::GetStrings(const std::string& key) const {
-  RML_ASSIGN_OR_RETURN(const GgufValue* value, Find(key));
-  if (!value->is_array() || value->element_type != GgufType::kString) {
-    return InvalidArgumentError(key + " is not a string array");
+Expected<std::vector<std::string_view>> GgufReader::GetStringViews(const std::string& key) const {
+  RML_RETURN_IF_ERROR(Find(key).status());
+  const auto it = string_arrays_.find(key);
+  if (it == string_arrays_.end()) return InvalidArgumentError(key + " is not a string array");
+  std::vector<std::string_view> views(it->second.count);
+  Cursor cursor(file_->bytes(), it->second.position);
+  for (std::string_view& view : views) {
+    if (!cursor.ReadString(view)) return Truncated(key);
   }
-  return value->strings;
+  return views;
+}
+
+Expected<std::vector<std::string>> GgufReader::GetStrings(const std::string& key) const {
+  RML_ASSIGN_OR_RETURN(const std::vector<std::string_view> views, GetStringViews(key));
+  return std::vector<std::string>(views.begin(), views.end());
 }
 
 Expected<GgufTensorInfo> GgufReader::Info(const std::string& name) const {

@@ -57,8 +57,13 @@ class DecoderLM {
 
   const ModelConfig& config() const { return config_; }
   const WeightSource& weights() const { return weights_; }
+  // Identifies the weights and settings: two models with the same value give
+  // the same keys and values. Reads all settings and small tensors, and 64
+  // bytes of every MiB of the matrices.
+  std::uint64_t Fingerprint() const;
   // Defaults to ThreadPool::Default(); nullptr runs on the calling thread.
   void set_thread_pool(ThreadPool* pool) { pool_ = pool; }
+  ThreadPool* thread_pool() const { return pool_; }
 
   // f16 entries by default: half the memory, and logits within about 1e-2
   // of an f32 cache's. kI8 takes about half again, at a few percent.

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -257,6 +258,75 @@ TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
         ExpectPanelMatches(isa, type, w, x, 6, n);
         ExpectPanelMatches(isa, type, w, std::span(x).first(x.size() / 6), 1, n);
       }
+    }
+  }
+}
+
+// PackedDots for inputs [first, first + count) of x on their own.
+std::vector<float> Packed(GgmlType type, std::span<const std::byte> w, std::span<const std::byte> x,
+                          std::size_t x_bytes, std::size_t first, std::size_t count,
+                          std::int64_t n) {
+  const GgmlType act = *DotActivationType(type);
+  const auto inputs = static_cast<std::int64_t>(count);
+  const std::size_t bytes = PackedInputBytes(act, n, inputs);
+  std::vector<std::byte> buffer(bytes + 64);
+  void* aligned = buffer.data();
+  std::size_t room = buffer.size();
+  std::align(64, bytes, aligned, room);
+  auto* packed = static_cast<std::byte*>(aligned);
+  PackInputs(act, x.data() + first * x_bytes, x_bytes, n, inputs, packed);
+  std::vector<float> out(count * static_cast<std::size_t>(kDotPanelRows));
+  PackedDots(type, w.data(), w.size() / static_cast<std::size_t>(kDotPanelRows), n, packed, inputs,
+             out.data());
+  return out;
+}
+
+void ExpectPackedMatches(GgmlType type, std::span<const std::byte> w, std::span<const std::byte> x,
+                         std::size_t inputs, std::size_t n) {
+  const GgmlType act = *DotActivationType(type);
+  const auto rows = static_cast<std::size_t>(kDotPanelRows);
+  const std::size_t row_bytes = w.size() / rows;
+  const std::size_t x_bytes = x.size() / inputs;
+  const auto cols = static_cast<std::int64_t>(n);
+  const std::vector<float> all = Packed(type, w, x, x_bytes, 0, inputs, cols);
+  for (std::size_t i = 0; i < inputs; ++i) {
+    const std::vector<float> alone = Packed(type, w, x, x_bytes, i, 1, cols);
+    const std::span<const std::byte> xi = x.subspan(i * x_bytes, x_bytes);
+    for (std::size_t r = 0; r < rows; ++r) {
+      const std::span<const std::byte> wr = w.subspan(r * row_bytes, row_bytes);
+      EXPECT_NEAR(all[i * rows + r], VecDotRef(type, wr.data(), xi.data(), cols),
+                  1e-6 * Magnitude(type, wr, act, xi, n) + 1e-6)
+          << GgmlTypeName(type) << " input " << i << " of " << inputs << " row " << r;
+      EXPECT_EQ(all[i * rows + r], alone[r])
+          << GgmlTypeName(type) << " input " << i << " row " << r;
+    }
+  }
+}
+
+TEST_P(VecDotTest, PackedMatchesReferenceForAnyBatch) {
+  const GgmlType type = GetParam();
+  if (!HasPackedDots(type)) GTEST_SKIP() << "no packed kernel";
+  random::Generator gen(31);
+  constexpr std::size_t kBlocks = 3;
+  const std::size_t n = kBlocks * GgmlBlockElems(type);
+  for (const std::size_t inputs : {1, 2, 15, 16, 17, 40, 128}) {
+    const std::vector<std::byte> w = RandomWeights(type, 16 * kBlocks, gen);
+    const std::vector<std::byte> x =
+        Quantized(*DotActivationType(type), RandomFloats(inputs * n, gen));
+    ExpectPackedMatches(type, w, x, inputs, n);
+  }
+}
+
+TEST_P(VecDotTest, PackedExtremesDoNotOverflow) {
+  const GgmlType type = GetParam();
+  if (!HasPackedDots(type)) GTEST_SKIP() << "no packed kernel";
+  const std::size_t n = GgmlBlockElems(type);
+  for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
+    const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
+    for (const float sign : {-1.0f, 1.0f}) {
+      const std::vector<std::byte> x =
+          Quantized(*DotActivationType(type), std::vector<float>(5 * n, sign));
+      ExpectPackedMatches(type, w, x, 5, n);
     }
   }
 }

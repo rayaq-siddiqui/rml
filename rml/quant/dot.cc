@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 #if defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
 #include <arm_neon.h>
@@ -373,6 +374,45 @@ bool HasPanelDots(GgmlType weight) {
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
   internal::PanelDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, x, x_bytes, n, out);
+}
+
+bool HasPackedDots(GgmlType weight) {
+  return internal::HasPackedDotsX86(internal::BestX86Isa(), weight);
+}
+
+std::size_t PackedInputBytes(GgmlType activation, std::int64_t cols, std::int64_t n) {
+  return internal::PackedInputBytesX86(internal::BestX86Isa(), activation, cols, n);
+}
+
+void PackInputs(GgmlType activation, const std::byte* x, std::size_t x_bytes, std::int64_t cols,
+                std::int64_t n, std::byte* out) {
+  internal::PackInputsX86(activation, x, x_bytes, cols, n, out);
+}
+
+void PackedDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+                const std::byte* packed, std::int64_t n, float* out) {
+  static_assert(kMaxPackedInputs == internal::kPackedInputs);
+  internal::PackedDotsX86(weight, rows, row_bytes, cols, packed, n, out);
+}
+
+std::string_view DotKernelName() {
+  switch (internal::BestX86Isa()) {
+    case internal::X86Isa::kAvx2:
+      return "avx2";
+    case internal::X86Isa::kAvx512Vnni:
+      return "avx512-vnni";
+    case internal::X86Isa::kAmxInt8:
+      return "amx-int8";
+    case internal::X86Isa::kNone:
+      break;
+  }
+#if defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD)
+  return "neon-dotprod";
+#elif defined(__ARM_NEON)
+  return "neon";
+#else
+  return "scalar";
+#endif
 }
 
 float VecDotRef(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n) {
