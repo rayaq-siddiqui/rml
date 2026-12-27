@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <span>
 
+#include "rml/core/dtype.h"
 #include "rml/quant/blocks.h"
 #include "rml/quant/ggml_type.h"
 
@@ -38,7 +39,9 @@ void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_
                   std::int64_t cols, const std::byte* x, std::size_t x_bytes, std::int64_t n,
                   float* out);
 
-// QuantizeRowQ8_K for CPUs with at least AVX2.
+// QuantizeRowQ8_0 (rml/quant/dequantize.h) and QuantizeRowQ8_K for CPUs with
+// at least AVX2.
+void QuantizeRowQ8_0Avx2(std::span<const float> src, std::span<BlockQ8_0> dst);
 void QuantizeRowQ8_KAvx2(std::span<const float> src, std::span<BlockQ8_K> dst);
 
 }  // namespace rml::quant::internal

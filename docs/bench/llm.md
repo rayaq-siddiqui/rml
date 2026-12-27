@@ -47,6 +47,30 @@ alternating runs. "AVX2" limits rml with `RML_X86_ISA=avx2` and builds llama.cpp
 
 This is a server CPU running AVX2 code, not a desktop: core count, clock and memory differ.
 
+## Q8_0 and Q4_0
+
+Qwen3 0.6B, 2026-12-27, 2.10 GHz, a noisier machine: median of three alternating runs, a
+172-token prompt and a 48-token reply. The Q4_0 file is `llama-quantize`'s conversion of the
+Q8_0 one. "Before" is rml without panels for these formats.
+
+| | rml before | rml | llama.cpp | rml / llama.cpp |
+|---|---|---|---|---|
+| Q8_0 prompt, AVX2 | 102 tok/s | 214 tok/s | 160 tok/s | 1.33x |
+| Q8_0 reply, AVX2 | 36.7 | 37.9 | 28.8 | 1.32x |
+| Q8_0 prompt, AVX-512 VNNI | 83 | 319 | 411 | 0.78x |
+| Q8_0 reply, AVX-512 VNNI | 35.1 | 34.9 | 58.7 | 0.59x |
+| Q4_0 prompt, AVX2 | | 223 | 197 | 1.13x |
+| Q4_0 reply, AVX2 | | 41.0 | 37.2 | 1.10x |
+| Q4_0 prompt, AVX-512 VNNI | | 330 | 370 | 0.89x |
+| Q4_0 reply, AVX-512 VNNI | | 42.9 | 46.9 | 0.91x |
+
+rml writes its reply after the prompt and samples each token; `llama-bench` starts from an empty
+context and does not sample, so the reply rows flatter llama.cpp. With both starting from a
+near-empty context, Q8_0 on AVX-512 was 38.6 against 49.1 tok/s (0.79x), still behind. The
+Q8_0 AVX-512 replies were timed with a row kernel that was then dropped for lack of a clear gain;
+without it, two later runs gave 32 and 38 tok/s. rml could
+not load the Q4_0 file before: `llama-quantize` pads tensor shapes to four dimensions.
+
 ## Does it say the same thing?
 
 Every kernel is tested against its scalar reference. A 48-token greedy reply is the same from
@@ -58,8 +82,8 @@ is enough to tip such a tie.
 
 ## Limits
 
-One model, short contexts and no real desktop yet. Q8_0 and Q4_0 weights have fast dot products
-but no panels, so their prompts go row by row.
+Two models, short contexts and no real desktop yet. On AVX-512 CPUs llama.cpp is
+faster with Q8_0 and Q4_0 weights.
 
 ## Reproduce
 

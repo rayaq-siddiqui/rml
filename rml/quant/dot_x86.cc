@@ -1,5 +1,6 @@
 #include "rml/quant/dot_x86.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -98,11 +99,15 @@ RML_AVX2 inline __m256i MinsTimesSums(std::uint64_t mins, const BlockQ8_K& x) {
   return _mm256_madd_epi16(_mm256_cvtepu8_epi16(_mm_unpacklo_epi8(m, m)), Load256(x.bsums));
 }
 
-// The 32 values of a Q4_0 block as signed bytes: low nibbles first.
-RML_AVX2 inline __m256i UnpackQ4_0(const BlockQ4_0& w) {
+// The 32 values of a Q4_0 block plus 8, as unsigned bytes: low nibbles first.
+RML_AVX2 inline __m256i UnpackQ4_0Biased(const BlockQ4_0& w) {
   const __m128i packed = Load128(w.qs);
   const __m256i nibbles = _mm256_set_m128i(_mm_srli_epi16(packed, 4), packed);
-  return _mm256_sub_epi8(_mm256_and_si256(nibbles, _mm256_set1_epi8(0xF)), _mm256_set1_epi8(8));
+  return _mm256_and_si256(nibbles, _mm256_set1_epi8(0xF));
+}
+
+RML_AVX2 inline __m256i UnpackQ4_0(const BlockQ4_0& w) {
+  return _mm256_sub_epi8(UnpackQ4_0Biased(w), _mm256_set1_epi8(8));
 }
 
 // Fetches the weights a few blocks on. A decode step streams every weight from
@@ -730,6 +735,227 @@ void PanelDotsFor(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std:
   }
 }
 
+// ---- Panels of 32-element blocks -----------------------------------------
+//
+// Q8_0 and Q4_0 blocks have an f16 scale per 32 elements and no sums of the
+// activations, so the block sums go to f32 every 8 groups. Up to 8 blocks of
+// 16 rows are packed at a time and each input's f32 sums stay in registers
+// across them. Weights are stored plus `kBias` to make them unsigned, and
+// kBias times the block's activation sum comes off again; the sum costs a
+// `vpsadbw` per input and block.
+//
+// AVX2 cannot do that for Q8_0: two products of a byte up to 255 overflow
+// int16. Its weights stay signed, and |w| * (sign(w) x) is widened at once.
+
+constexpr int kLegacyBlocks = 8;
+constexpr int kLegacyGroups = static_cast<int>(kQuantBlock) / 4;
+
+struct alignas(64) LegacyPanel {
+  std::uint8_t q[kLegacyBlocks][kLegacyGroups][64];  // [block][group][row][element]
+  float d[kLegacyBlocks][16];
+};
+
+template <class Block>
+constexpr int kBias = std::is_same_v<Block, BlockQ8_0> ? 128 : 8;
+
+template <bool kBiased>
+RML_AVX2 inline __m256i UnpackLegacy(const BlockQ8_0& w) {
+  const __m256i q = Load256(w.qs);
+  return kBiased ? _mm256_xor_si256(q, _mm256_set1_epi8(-128)) : q;
+}
+
+template <bool kBiased>
+RML_AVX2 inline __m256i UnpackLegacy(const BlockQ4_0& w) {
+  static_assert(kBiased);
+  return UnpackQ4_0Biased(w);
+}
+
+template <class Block, bool kBiased>
+RML_AVX2 void PackLegacy(const std::byte* rows, std::size_t row_bytes, std::int64_t first,
+                         int blocks, LegacyPanel& out) {
+  for (int b = 0; b < blocks; ++b) {
+    for (int half = 0; half < 2; ++half) {
+      __m256i words[8];
+#pragma GCC unroll 8
+      for (int r = 0; r < 8; ++r) {
+        const auto row = static_cast<std::size_t>(8 * half + r);
+        const Block& w = Blocks<Block>(rows + row * row_bytes)[first + b];
+        words[r] = UnpackLegacy<kBiased>(w);
+        out.d[b][row] = ToF32(w.d);
+      }
+      Transpose8(words);
+#pragma GCC unroll 8
+      for (int g = 0; g < 8; ++g) {
+        _mm256_store_si256(reinterpret_cast<__m256i*>(out.q[b][g] + 32 * half), words[g]);
+      }
+    }
+  }
+}
+
+// The sum of a block's 32 activations.
+RML_AVX2 inline int BlockSum(const BlockQ8_0& x) {
+  const __m256i biased = _mm256_xor_si256(Load256(x.qs), _mm256_set1_epi8(-128));
+  const __m256i fours = _mm256_sad_epu8(biased, _mm256_setzero_si256());
+  const __m128i twos =
+      _mm_add_epi32(_mm256_castsi256_si128(fours), _mm256_extracti128_si256(fours, 1));
+  return _mm_cvtsi128_si32(_mm_add_epi32(twos, _mm_unpackhi_epi64(twos, twos))) - 32 * 128;
+}
+
+// Adds `blocks` blocks' dot products for `kInputs` inputs to out[i][row].
+template <int kInputs, int kWeightBias>
+RML_AVX512 void LegacyTileVnni(const LegacyPanel& w, int blocks, const std::byte* x,
+                               std::size_t x_bytes, float* out) {
+  const BlockQ8_0* xs[kInputs];
+  __m512 acc[kInputs];
+#pragma GCC unroll 10
+  for (int i = 0; i < kInputs; ++i) {
+    xs[i] = Blocks<BlockQ8_0>(x + static_cast<std::size_t>(i) * x_bytes);
+    acc[i] = _mm512_loadu_ps(out + static_cast<std::size_t>(i) * kPanelRows);
+  }
+  for (int b = 0; b < blocks; ++b) {
+    __m512i sum[kInputs];
+#pragma GCC unroll 10
+    for (int i = 0; i < kInputs; ++i) {
+      sum[i] = _mm512_set1_epi32(-kWeightBias * BlockSum(xs[i][b]));
+    }
+#pragma GCC unroll 8
+    for (int g = 0; g < kLegacyGroups; ++g) {
+      const __m512i q = _mm512_load_si512(w.q[b][g]);
+#pragma GCC unroll 10
+      for (int i = 0; i < kInputs; ++i) {
+        sum[i] = _mm512_dpbusd_epi32(sum[i], q, BroadcastWord(xs[i][b].qs + 4 * g));
+      }
+    }
+    const __m512 d = _mm512_load_ps(w.d[b]);
+#pragma GCC unroll 10
+    for (int i = 0; i < kInputs; ++i) {
+      acc[i] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(sum[i]),
+                               _mm512_mul_ps(d, _mm512_set1_ps(ToF32(xs[i][b].d))), acc[i]);
+    }
+  }
+#pragma GCC unroll 10
+  for (int i = 0; i < kInputs; ++i) {
+    _mm512_storeu_ps(out + static_cast<std::size_t>(i) * kPanelRows, acc[i]);
+  }
+}
+
+// LegacyTileVnni for rows 8 half to 8 half + 7.
+template <int kInputs, class Block>
+RML_AVX2 void LegacyTileAvx2(const LegacyPanel& w, int half, int blocks, const std::byte* x,
+                             std::size_t x_bytes, float* out) {
+  const __m256i ones = _mm256_set1_epi16(1);
+  const BlockQ8_0* xs[kInputs];
+  __m256 acc[kInputs];
+#pragma GCC unroll 4
+  for (int i = 0; i < kInputs; ++i) {
+    xs[i] = Blocks<BlockQ8_0>(x + static_cast<std::size_t>(i) * x_bytes);
+    acc[i] = _mm256_loadu_ps(out + static_cast<std::size_t>(i) * kPanelRows + 8 * half);
+  }
+  for (int b = 0; b < blocks; ++b) {
+    __m256i sum[kInputs];
+#pragma GCC unroll 4
+    for (int i = 0; i < kInputs; ++i) sum[i] = _mm256_setzero_si256();
+#pragma GCC unroll 8
+    for (int g = 0; g < kLegacyGroups; ++g) {
+      const __m256i q = Load256Aligned(w.q[b][g] + 32 * half);
+      const __m256i magnitude = _mm256_abs_epi8(q);
+#pragma GCC unroll 4
+      for (int i = 0; i < kInputs; ++i) {
+        const __m256i word = BroadcastWord256(xs[i][b].qs + 4 * g);
+        if constexpr (std::is_same_v<Block, BlockQ8_0>) {
+          const __m256i pairs = _mm256_maddubs_epi16(magnitude, _mm256_sign_epi8(word, q));
+          sum[i] = _mm256_add_epi32(sum[i], _mm256_madd_epi16(pairs, ones));
+        } else {
+          sum[i] = _mm256_add_epi16(sum[i], _mm256_maddubs_epi16(q, word));
+        }
+      }
+    }
+    const __m256 d = _mm256_load_ps(w.d[b] + 8 * half);
+#pragma GCC unroll 4
+    for (int i = 0; i < kInputs; ++i) {
+      if constexpr (std::is_same_v<Block, BlockQ4_0>) {
+        sum[i] = _mm256_sub_epi32(_mm256_madd_epi16(sum[i], ones),
+                                  _mm256_set1_epi32(kBias<Block> * BlockSum(xs[i][b])));
+      }
+      acc[i] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(sum[i]),
+                               _mm256_mul_ps(d, _mm256_set1_ps(ToF32(xs[i][b].d))), acc[i]);
+    }
+  }
+#pragma GCC unroll 4
+  for (int i = 0; i < kInputs; ++i) {
+    _mm256_storeu_ps(out + static_cast<std::size_t>(i) * kPanelRows + 8 * half, acc[i]);
+  }
+}
+
+template <class Block>
+void LegacyPanelDots(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
+                     const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
+  std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
+  LegacyPanel w;
+  for (std::int64_t first = 0; first < nb; first += kLegacyBlocks) {
+    const int blocks = static_cast<int>(std::min<std::int64_t>(kLegacyBlocks, nb - first));
+    const auto input = [&](std::int64_t i) {
+      return x + static_cast<std::size_t>(first) * sizeof(BlockQ8_0) +
+             static_cast<std::size_t>(i) * x_bytes;
+    };
+    const auto output = [&](std::int64_t i) {
+      return out + i * static_cast<std::int64_t>(kPanelRows);
+    };
+    if (isa == X86Isa::kAvx512Vnni) {
+      PackLegacy<Block, true>(rows, row_bytes, first, blocks, w);
+      std::int64_t i = 0;
+      for (; i + kPanelInputs <= n; i += kPanelInputs) {
+        LegacyTileVnni<kPanelInputs, kBias<Block>>(w, blocks, input(i), x_bytes, output(i));
+      }
+      for (; i + 4 <= n; i += 4) {
+        LegacyTileVnni<4, kBias<Block>>(w, blocks, input(i), x_bytes, output(i));
+      }
+      for (; i < n; ++i) {
+        LegacyTileVnni<1, kBias<Block>>(w, blocks, input(i), x_bytes, output(i));
+      }
+    } else {
+      PackLegacy<Block, std::is_same_v<Block, BlockQ4_0>>(rows, row_bytes, first, blocks, w);
+      for (int half = 0; half < 2; ++half) {
+        std::int64_t i = 0;
+        for (; i + 4 <= n; i += 4) {
+          LegacyTileAvx2<4, Block>(w, half, blocks, input(i), x_bytes, output(i));
+        }
+        for (; i < n; ++i) {
+          LegacyTileAvx2<1, Block>(w, half, blocks, input(i), x_bytes, output(i));
+        }
+      }
+    }
+  }
+}
+
+RML_AVX2 void QuantizeQ8_0Avx2(const float* x, BlockQ8_0& out) {
+  const __m256 sign = _mm256_set1_ps(-0.0f);
+  __m256 amax = _mm256_setzero_ps();
+  for (std::size_t i = 0; i < kQuantBlock; i += 8) {
+    amax = _mm256_max_ps(amax, _mm256_andnot_ps(sign, _mm256_loadu_ps(x + i)));
+  }
+  alignas(32) float lanes[8];
+  _mm256_store_ps(lanes, amax);
+  float max = 0.0f;
+  for (const float lane : lanes) max = lane > max ? lane : max;
+  const float d = max / 127.0f;
+  out.d = Float16::FromFloat(d);
+  const __m256 id = _mm256_set1_ps(d != 0.0f ? 1.0f / d : 0.0f);
+  // Truncating after adding the largest float below 0.5 rounds halves away
+  // from zero, as std::lround does.
+  const __m256 below_half = _mm256_set1_ps(0x1.fffffep-2f);
+  __m256i q[4];
+#pragma GCC unroll 4
+  for (std::size_t j = 0; j < 4; ++j) {
+    const __m256 v = _mm256_mul_ps(_mm256_loadu_ps(x + 8 * j), id);
+    q[j] = _mm256_cvttps_epi32(_mm256_add_ps(v, _mm256_or_ps(below_half, _mm256_and_ps(v, sign))));
+  }
+  const __m256i bytes = _mm256_permutevar8x32_epi32(
+      _mm256_packs_epi16(_mm256_packs_epi32(q[0], q[1]), _mm256_packs_epi32(q[2], q[3])),
+      _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(out.qs), bytes);
+}
+
 }  // namespace
 
 bool Supports(X86Isa isa) {
@@ -781,21 +1007,48 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
 }
 
 bool HasPanelDotsX86(X86Isa isa, GgmlType weight) {
-  return isa != X86Isa::kNone &&
-         (weight == GgmlType::kQ4_K || weight == GgmlType::kQ5_K || weight == GgmlType::kQ6_K);
+  if (isa == X86Isa::kNone) return false;
+  switch (weight) {
+    case GgmlType::kQ8_0:
+    case GgmlType::kQ4_0:
+    case GgmlType::kQ4_K:
+    case GgmlType::kQ5_K:
+    case GgmlType::kQ6_K:
+      return true;
+    default:
+      return false;
+  }
 }
 
 void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
                   std::int64_t cols, const std::byte* x, std::size_t x_bytes, std::int64_t n,
                   float* out) {
   RML_DCHECK(HasPanelDotsX86(isa, weight), "no panel kernel");
-  const std::int64_t nb = cols / static_cast<std::int64_t>(kSuperBlock);
-  if (weight == GgmlType::kQ4_K) {
-    PanelDotsFor<BlockQ4_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
-  } else if (weight == GgmlType::kQ5_K) {
-    PanelDotsFor<BlockQ5_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
-  } else {
-    PanelDotsFor<BlockQ6_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+  const std::int64_t nb = cols / static_cast<std::int64_t>(GgmlBlockElems(weight));
+  switch (weight) {
+    case GgmlType::kQ8_0:
+      LegacyPanelDots<BlockQ8_0>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+      break;
+    case GgmlType::kQ4_0:
+      LegacyPanelDots<BlockQ4_0>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+      break;
+    case GgmlType::kQ4_K:
+      PanelDotsFor<BlockQ4_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+      break;
+    case GgmlType::kQ5_K:
+      PanelDotsFor<BlockQ5_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+      break;
+    case GgmlType::kQ6_K:
+      PanelDotsFor<BlockQ6_K>(isa, rows, row_bytes, nb, x, x_bytes, n, out);
+      break;
+    default:
+      RML_CHECK(false, "no panel kernel for this type");
+  }
+}
+
+void QuantizeRowQ8_0Avx2(std::span<const float> src, std::span<BlockQ8_0> dst) {
+  for (std::size_t b = 0; b < dst.size(); ++b) {
+    QuantizeQ8_0Avx2(src.data() + b * kQuantBlock, dst[b]);
   }
 }
 
@@ -820,6 +1073,10 @@ bool HasPanelDotsX86(X86Isa, GgmlType) { return false; }
 
 void PanelDotsX86(X86Isa, GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
                   std::size_t, std::int64_t, float*) {
+  RML_CHECK(false, "no x86 kernels");
+}
+
+void QuantizeRowQ8_0Avx2(std::span<const float>, std::span<BlockQ8_0>) {
   RML_CHECK(false, "no x86 kernels");
 }
 

@@ -37,6 +37,7 @@ rml_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":blocks",
+        ":dot_x86",
         ":ggml_type",
         "//rml/core:check",
         "//rml/core:dtype",

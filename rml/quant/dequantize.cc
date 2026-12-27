@@ -15,6 +15,7 @@
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
 #include "rml/quant/blocks.h"
+#include "rml/quant/dot_x86.h"
 #include "rml/quant/ggml_type.h"
 
 namespace rml::quant {
@@ -280,6 +281,10 @@ Expected<Tensor> Dequantize(GgmlType type, std::span<const std::byte> src, const
 
 void QuantizeRowQ8_0(std::span<const float> src, std::span<BlockQ8_0> dst) {
   RML_CHECK(src.size() == dst.size() * kQuantBlock, "Q8_0 size mismatch");
+  if (internal::BestX86Isa() != internal::X86Isa::kNone) {
+    internal::QuantizeRowQ8_0Avx2(src, dst);
+    return;
+  }
   for (std::size_t b = 0; b < dst.size(); ++b) {
     const float* x = src.data() + b * kQuantBlock;
     float amax = 0;

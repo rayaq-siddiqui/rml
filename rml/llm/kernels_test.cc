@@ -125,7 +125,6 @@ TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
   ThreadPool pool(4);
   std::vector<float> y(expected.size(), NAN);
   MatMul(*w, x.data(), n, y.data(), &pool, scratch);
-  EXPECT_EQ(y, expected);
 
   // Quantizing an activation moves it by at most half a step, max|x| / 254
   // (both activation formats are symmetric with q in [-127, 127]).
@@ -142,6 +141,8 @@ TEST_P(QuantizedMatMulTest, IsTheInt8DotOfEachRow) {
         sum_w += std::fabs(row[static_cast<std::size_t>(i)]);
       }
       const std::size_t i = static_cast<std::size_t>(t * rows + r);
+      // The panel kernels may add the blocks up in another order.
+      EXPECT_NEAR(y[i], expected[i], 1e-6f * max_x * sum_w) << r << ", " << t;
       EXPECT_NEAR(y[i], exact[i], max_x / 254.0f * sum_w * 1.01f + 1e-3f) << r << ", " << t;
     }
   }

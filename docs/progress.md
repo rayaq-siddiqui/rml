@@ -69,10 +69,11 @@ Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`d
 - [x] f16 KV cache (default for `NewCache`), widened per row inside the attention tile
 - [x] Fusions: shared-input q/k/v and gate/up (one quantize, one dispatch), SwiGLU in the GEMV, residual add as accumulate, in-place RoPE — bit-identical to unfused; no measurable change on x86 decode
 - [x] Zero allocations per decoded token, verified by `decoder_alloc_test` (counts every `operator new`; dense, MoE, q8_0, serial and pooled)
-- [x] x86-64 quantized kernels, picked at run time: AVX2 and AVX-512 VNNI dot products for Q8_0, Q4_0, Q4_K, Q5_K and Q6_K, 16-row panels for prompts (VNNI, K-quants), weight prefetching, F16C
+- [x] x86-64 quantized kernels, picked at run time: AVX2 and AVX-512 VNNI dot products for Q8_0, Q4_0, Q4_K, Q5_K and Q6_K, 16-row panels for prompts, weight prefetching, F16C
 - [x] `docs/bench/llm.md`: Qwen3 8B Q4_K_M next to llama.cpp on 4 vCPUs, 2026-12-26: reply 7.7 vs 4.9 tok/s, prompt 53 vs 48 tok/s, peak RSS 4.7 vs 9.6 GB. The milestone (within 1.5x, under 11 GB) is met on x86-64; not run on the Mac
 - [x] AVX2 panels for K-quant prompts, 2.4 to 4x the row-by-row kernels; Qwen3 8B with AVX2 only, 2026-12-26: prompt 20.3 vs llama.cpp's 14.3 tok/s, reply 5.5 vs 4.8. `RML_X86_ISA=avx2|none` caps the kernels to time or debug an older CPU's path
-- [ ] Panels for Q8_0 / Q4_0
+- [x] Panels for Q8_0 / Q4_0 prompts, and AVX2 rounding of Q8_0 activations. Qwen3 0.6B Q8_0, 2026-12-27: prompt 83 to 319 tok/s with AVX-512 VNNI, 102 to 214 with AVX2 only (`docs/bench/llm.md`)
+- [ ] Q8_0 replies on AVX-512: 35 to 39 tok/s against llama.cpp's 49 to 59 on Qwen3 0.6B. Not worth repeating: a row kernel taking four blocks at a time in 512-bit vectors was slower in L1 and its gain on the whole model (0 to 8%) did not hold up
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
 
@@ -329,7 +330,7 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Panels for Q8_0 / Q4_0 prompts, and a timing on a real AVX2 desktop. A measured speculative-decoding
+1. Q8_0 replies on AVX-512 CPUs, and a timing on a real AVX2 desktop. A measured speculative-decoding
    speedup and Llama 3.1 8B against its golden. Optional, on the Mac: the Metal backend.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.

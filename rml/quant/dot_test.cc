@@ -1,5 +1,6 @@
 #include "rml/quant/dot.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -226,7 +227,7 @@ void ExpectPanelMatches(internal::X86Isa isa, GgmlType type, std::span<const std
 TEST_P(VecDotTest, PanelMatchesReference) {
   const GgmlType type = GetParam();
   random::Generator gen(23);
-  const std::size_t blocks = 3;
+  const std::size_t blocks = 11;  // more than a 32-element-block panel packs at once
   const std::size_t n = blocks * GgmlBlockElems(type);
   for (const auto isa : {internal::X86Isa::kAvx2, internal::X86Isa::kAvx512Vnni}) {
     if (!internal::Supports(isa) || !internal::HasPanelDotsX86(isa, type)) continue;
@@ -282,6 +283,30 @@ TEST(QuantizeRowQ8_KTest, RoundsToNearestStepAndSumsGroups) {
       int sum = 0;
       for (std::size_t i = 0; i < 16; ++i) sum += q[b].qs[16 * g + i];
       EXPECT_EQ(q[b].bsums[g], sum);
+    }
+  }
+}
+
+// Halves round away from zero, and the largest value lands on 127.
+TEST(QuantizeRowQ8_0Test, MatchesTheDefinition) {
+  random::Generator gen(29);
+  std::vector<float> x = RandomFloats(64 * kQuantBlock, gen);
+  for (std::size_t i = 0; i < kQuantBlock; ++i) {
+    x[i] = static_cast<float>(i) - 15.5f;
+    x[kQuantBlock + i] = 0.0f;
+  }
+  x[0] = -127.0f;
+  std::vector<BlockQ8_0> q(x.size() / kQuantBlock);
+  QuantizeRowQ8_0(x, q);
+  for (std::size_t b = 0; b < q.size(); ++b) {
+    const float* xb = x.data() + b * kQuantBlock;
+    float amax = 0.0f;
+    for (std::size_t i = 0; i < kQuantBlock; ++i) amax = std::max(amax, std::fabs(xb[i]));
+    const float d = amax / 127.0f;
+    const float id = d != 0.0f ? 1.0f / d : 0.0f;
+    EXPECT_EQ(q[b].d.bits, Float16::FromFloat(d).bits) << b;
+    for (std::size_t i = 0; i < kQuantBlock; ++i) {
+      EXPECT_EQ(q[b].qs[i], std::lround(xb[i] * id)) << b << ", " << i;
     }
   }
 }

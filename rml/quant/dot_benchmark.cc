@@ -63,6 +63,8 @@ void BM_PanelDots(benchmark::State& state) {
   state.SetItemsProcessed(state.iterations() * kN * kInputs * kDotPanelRows);
 }
 
+BENCHMARK(BM_PanelDots<GgmlType::kQ8_0>)->Name("PanelDots/Q8_0");
+BENCHMARK(BM_PanelDots<GgmlType::kQ4_0>)->Name("PanelDots/Q4_0");
 BENCHMARK(BM_PanelDots<GgmlType::kQ4_K>)->Name("PanelDots/Q4_K");
 BENCHMARK(BM_PanelDots<GgmlType::kQ5_K>)->Name("PanelDots/Q5_K");
 BENCHMARK(BM_PanelDots<GgmlType::kQ6_K>)->Name("PanelDots/Q6_K");
