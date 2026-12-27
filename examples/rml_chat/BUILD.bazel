@@ -12,6 +12,7 @@ rml_cc_library(
     name = "chat_lib",
     srcs = ["chat.cc"],
     hdrs = ["chat.h"],
+    visibility = ["//examples/ask_file:__pkg__"],
     deps = [
         "//rml/core:dtype",
         "//rml/core:status",

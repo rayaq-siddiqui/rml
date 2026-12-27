@@ -13,7 +13,10 @@ exports_files(
         "testdata/models/llama.gguf",
         "testdata/models/qwen2.gguf",
     ],
-    visibility = ["//examples/rml_chat:__pkg__"],
+    visibility = [
+        "//examples/ask_file:__pkg__",
+        "//examples/rml_chat:__pkg__",
+    ],
 )
 
 rml_cc_library(

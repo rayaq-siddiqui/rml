@@ -1,0 +1,47 @@
+load("//rml/copts:rml.bzl", "rml_cc_binary", "rml_cc_library", "rml_cc_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = [
+        "layering_check",
+        "parse_headers",
+    ],
+)
+
+rml_cc_library(
+    name = "tabular_lib",
+    srcs = ["tabular.cc"],
+    hdrs = ["tabular.h"],
+    deps = [
+        "//rml/classical:gradient_boosting",
+        "//rml/classical:logistic_regression",
+        "//rml/core:dtype",
+        "//rml/core:shape",
+        "//rml/core:status",
+        "//rml/core:tensor",
+        "//rml/data:preprocessing",
+        "//rml/data:split",
+        "//rml/metrics:classification",
+        "//rml/metrics:ranking",
+        "//rml/random:philox",
+    ],
+)
+
+rml_cc_binary(
+    name = "tabular",
+    srcs = ["main.cc"],
+    deps = [
+        ":tabular_lib",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "tabular_test",
+    size = "small",
+    deps = [
+        ":tabular_lib",
+        "//rml/core:status",
+        "//rml/random:philox",
+    ],
+)
