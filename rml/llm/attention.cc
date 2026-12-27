@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -14,7 +15,9 @@
 
 #include "rml/core/check.h"
 #include "rml/core/dtype.h"
+#include "rml/core/fast_exp.h"
 #include "rml/core/thread_pool.h"
+#include "rml/linalg/gemm.h"
 #include "rml/llm/kernels.h"
 #include "rml/llm/kv_cache.h"
 
@@ -160,11 +163,10 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
       const float new_max = std::max(max[g], tile_max);
       const float correction = std::exp(max[g] - new_max);
       max[g] = new_max;
+      for (std::int64_t t = 0; t < len; ++t) scores[g][t] -= new_max;
+      ExpInPlace({scores[g], static_cast<std::size_t>(len)});
       float tile_sum = 0.0f;
-      for (std::int64_t t = 0; t < len; ++t) {
-        scores[g][t] = std::exp(scores[g][t] - new_max);
-        tile_sum += scores[g][t];
-      }
+      for (std::int64_t t = 0; t < len; ++t) tile_sum += scores[g][t];
       sum[g] = sum[g] * correction + tile_sum;
       if (correction != 1.0f) {
         float* a = acc + g * head_dim;
@@ -181,6 +183,100 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
   for (std::int64_t g = 0; g < group; ++g) {
     const float inv = 1.0f / sum[g];
     for (std::int64_t d = 0; d < head_dim; ++d) out[g * head_dim + d] = acc[g * head_dim + d] * inv;
+  }
+}
+
+// Queries taken together when a prompt brings several, and the keys they share.
+constexpr std::int64_t kQueryBlock = 32;
+constexpr std::int64_t kKeyBlock = 64;
+constexpr std::int64_t kMinBlockQueries = 4;
+
+// Working memory of AttendQueries, kept per thread so that only a thread's
+// first prompt allocates it.
+struct QueryBlockScratch {
+  std::vector<float> queries;  // [rows, head_dim]
+  std::vector<float> acc;      // [rows, head_dim]
+  std::vector<float> kv;       // [kKeyBlock, head_dim]
+  std::vector<float> scores;   // [rows, kKeyBlock]
+};
+
+// One kv head against its query heads of `n` consecutive queries from
+// position `pos` on. The same online softmax as AttendGroup, but the block of
+// keys is widened once for all queries, and scores and outputs are matrix
+// products: Q K^T, then P V. Positions a query must not see get
+// weight 0.
+template <class T>
+void AttendQueries(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,
+                   const float* q, std::int64_t kv_head, std::int64_t pos, std::int64_t n,
+                   float* out, ThreadPool& serial) {
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  const std::int64_t head_dim = shape.head_dim;
+  const std::int64_t group = shape.num_heads / shape.num_kv_heads;
+  const std::int64_t q_size = shape.num_heads * head_dim;
+  const std::int64_t rows = n * group;
+  const std::int64_t kv_offset = kv_head * head_dim;
+  thread_local QueryBlockScratch scratch;
+  const auto size = [](std::int64_t count) { return static_cast<std::size_t>(count); };
+  scratch.queries.resize(size(rows * head_dim));
+  scratch.acc.assign(size(rows * head_dim), 0.0f);
+  scratch.kv.resize(size(kKeyBlock * head_dim));
+  scratch.scores.resize(size(rows * kKeyBlock));
+  float* queries = scratch.queries.data();
+  float* acc = scratch.acc.data();
+  float* kv = scratch.kv.data();
+  float* scores = scratch.scores.data();
+  for (std::int64_t i = 0; i < n; ++i) {
+    std::copy_n(q + i * q_size, group * head_dim, queries + i * group * head_dim);
+  }
+  float max[kQueryBlock * kMaxAttentionGroup];
+  float sum[kQueryBlock * kMaxAttentionGroup];
+  std::fill_n(max, rows, -kInf);
+  std::fill_n(sum, rows, 0.0f);
+
+  const auto widen = [&](std::int64_t begin, std::int64_t len, int which) {
+    for (std::int64_t t = 0; t < len; ++t) {
+      float* to = kv + t * head_dim;
+      const float* row = HeadRow<T>(cache, layer, begin + t, which, kv_offset, head_dim, to);
+      if (row != to) std::copy_n(row, head_dim, to);
+    }
+  };
+  const std::int64_t last = pos + n - 1;
+  for (std::int64_t begin = WindowStart(shape, pos); begin <= last; begin += kKeyBlock) {
+    const std::int64_t len = std::min(kKeyBlock, last + 1 - begin);
+    const linalg::MatrixView block = linalg::RowMajor(kv, len, head_dim, head_dim);
+    widen(begin, len, 0);
+    linalg::Gemm(linalg::RowMajor(queries, rows, head_dim, head_dim), block.Transposed(), scores,
+                 kKeyBlock, shape.scale, 0.0f, serial);
+    for (std::int64_t r = 0; r < rows; ++r) {
+      float* p = scores + r * kKeyBlock;
+      const std::int64_t query = pos + r / group;
+      const std::int64_t first =
+          std::clamp<std::int64_t>(WindowStart(shape, query) - begin, 0, len);
+      const std::int64_t end = std::clamp<std::int64_t>(query + 1 - begin, first, len);
+      std::fill(p, p + first, 0.0f);
+      std::fill(p + end, p + len, 0.0f);
+      if (first == end) continue;
+      const float new_max = std::max(max[r], *std::max_element(p + first, p + end));
+      const float correction = std::exp(max[r] - new_max);
+      max[r] = new_max;
+      for (std::int64_t t = first; t < end; ++t) p[t] -= new_max;
+      ExpInPlace({p + first, size(end - first)});
+      float tile_sum = 0.0f;
+      for (std::int64_t t = first; t < end; ++t) tile_sum += p[t];
+      sum[r] = sum[r] * correction + tile_sum;
+      if (correction != 1.0f) {
+        float* a = acc + r * head_dim;
+        for (std::int64_t d = 0; d < head_dim; ++d) a[d] *= correction;
+      }
+    }
+    widen(begin, len, 1);
+    linalg::Gemm(linalg::RowMajor(scores, rows, len, kKeyBlock), block, acc, head_dim, 1.0f, 1.0f,
+                 serial);
+  }
+  for (std::int64_t r = 0; r < rows; ++r) {
+    const float inv = 1.0f / sum[r];
+    float* o = out + (r / group) * q_size + (r % group) * head_dim;
+    for (std::int64_t d = 0; d < head_dim; ++d) o[d] = acc[r * head_dim + d] * inv;
   }
 }
 
@@ -205,6 +301,27 @@ void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t laye
   const auto group_fn = cache.dtype() == DType::kF16  ? &AttendGroup<Float16>
                         : cache.dtype() == DType::kI8 ? &AttendGroup<std::int8_t>
                                                       : &AttendGroup<float>;
+  if (n >= kMinBlockQueries) {
+    const auto block_fn = cache.dtype() == DType::kF16  ? &AttendQueries<Float16>
+                          : cache.dtype() == DType::kI8 ? &AttendQueries<std::int8_t>
+                                                        : &AttendQueries<float>;
+    static ThreadPool* serial = new ThreadPool(1);
+    const std::int64_t blocks = (n + kQueryBlock - 1) / kQueryBlock;
+    const auto run = [&](std::int64_t begin, std::int64_t end) {
+      for (std::int64_t task = begin; task < end; ++task) {
+        const std::int64_t i = task / shape.num_kv_heads * kQueryBlock;
+        const std::int64_t h = task % shape.num_kv_heads;
+        block_fn(shape, cache, layer, q + i * q_size + h * group_size, h, start + i,
+                 std::min(kQueryBlock, n - i), out + i * q_size + h * group_size, *serial);
+      }
+    };
+    if (pool != nullptr) {
+      pool->ParallelFor(0, blocks * shape.num_kv_heads, 1, run);
+    } else {
+      run(0, blocks * shape.num_kv_heads);
+    }
+    return;
+  }
   auto tasks = [&](std::int64_t begin, std::int64_t end) {
     for (std::int64_t task = begin; task < end; ++task) {
       const std::int64_t i = task / shape.num_kv_heads;

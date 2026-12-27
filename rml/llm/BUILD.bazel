@@ -240,6 +240,8 @@ rml_cc_library(
     hdrs = ["attention.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//rml/core:fast_exp",
+        "//rml/linalg:gemm",
         ":kernels",
         ":kv_cache",
         "//rml/core:check",

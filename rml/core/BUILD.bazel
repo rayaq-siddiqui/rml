@@ -9,6 +9,18 @@ package(
 )
 
 rml_cc_library(
+    name = "fast_exp",
+    srcs = ["fast_exp.cc"],
+    hdrs = ["fast_exp.h"],
+    visibility = ["//visibility:public"],
+)
+
+rml_cc_test(
+    name = "fast_exp_test",
+    deps = [":fast_exp"],
+)
+
+rml_cc_library(
     name = "check",
     srcs = ["check.cc"],
     hdrs = ["check.h"],

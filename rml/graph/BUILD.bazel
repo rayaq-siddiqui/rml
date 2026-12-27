@@ -46,7 +46,10 @@ rml_cc_library(
     srcs = ["kernels.cc"],
     hdrs = ["kernels.h"],
     visibility = ["//visibility:public"],
-    deps = ["//rml/core:thread_pool"],
+    deps = [
+        "//rml/core:fast_exp",
+        "//rml/core:thread_pool",
+    ],
 )
 
 rml_cc_test(

@@ -12,6 +12,7 @@
 #include <immintrin.h>
 #endif
 
+#include "rml/core/fast_exp.h"
 #include "rml/core/thread_pool.h"
 
 // Vectorization. Each loop below is compiled for AVX-512, AVX2 and the
@@ -46,34 +47,6 @@ namespace {
 // for waking the pool's workers.
 constexpr std::int64_t kChunk = std::int64_t{1} << 16;
 constexpr int kLanes = 16;
-
-// exp by range reduction: x = n ln2 + r with |r| <= ln2 / 2, then a degree-6
-// polynomial for e^r (Cephes expf, about 1 ulp) scaled by 2^n built from the
-// exponent bits. n is rounded with the 1.5 * 2^23 trick, which vectorizes on
-// every x86 level. 2^n is built as 2^(n - 1) * 2 so n = 128 stays in range.
-// Inputs below -87.3 give 0 (so exp(-inf) is 0) and inputs past the float
-// overflow point give +inf.
-RML_INLINE float ExpApprox(float x) {
-  const float clamped = std::min(std::max(x, -87.3f), 88.7228391f);
-  const float shifted = clamped * 1.44269504088896341f + 12582912.0f;
-  const float n = shifted - 12582912.0f;
-  const float r = (clamped - n * 0.693359375f) - n * -2.12194440e-4f;
-  float p = 1.9875691500e-4f;
-  p = p * r + 1.3981999507e-3f;
-  p = p * r + 8.3334519073e-3f;
-  p = p * r + 4.1665795894e-2f;
-  p = p * r + 1.6666665459e-1f;
-  p = p * r + 5.0000001201e-1f;
-  p = p * r * r + r + 1.0f;
-  // n from the low bits of its shifted form, because converting a NaN to an
-  // integer is undefined. p carries the NaN to the result.
-  const std::uint32_t k =
-      std::bit_cast<std::uint32_t>(shifted) - std::bit_cast<std::uint32_t>(12582912.0f);
-  const std::uint32_t bits = (k + 126u) << 23;
-  const float scaled = p * std::bit_cast<float>(bits) * 2.0f;
-  const float high = x > 88.7228391f ? std::numeric_limits<float>::infinity() : scaled;
-  return x < -87.3f ? 0.0f : high;
-}
 
 // tanh: a Cephes odd polynomial for |x| < 0.625, where 1 - 2 / (e^2x + 1)
 // would cancel, and that formula elsewhere. Both are computed and one

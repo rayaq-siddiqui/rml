@@ -102,7 +102,8 @@ TEST_P(AttendTest, StaysFiniteForLargeScores) {
   Attend(shape, cache, 0, q.data(), c.n, c.start, actual.data(), nullptr);
   for (std::size_t i = 0; i < q.size(); ++i) {
     ASSERT_TRUE(std::isfinite(actual[i])) << i;
-    EXPECT_NEAR(actual[i], expected[i], 1e-4f) << i;
+    // Scores reach the thousands, where f32 rounds a dot product by about 2e-4.
+    EXPECT_NEAR(actual[i], expected[i], 4e-4f) << i;
   }
 }
 
@@ -112,7 +113,8 @@ INSTANTIATE_TEST_SUITE_P(
                     Case{4, 2, 16, std::nullopt, 40, 1}, Case{8, 2, 64, std::nullopt, 70, 5},
                     Case{16, 1, 32, std::nullopt, 33, 3}, Case{4, 2, 8, 5, 20, 6},
                     Case{6, 3, 12, 40, 90, 2}, Case{4, 4, 128, 1, 3, 3},
-                    Case{2, 1, 6, std::nullopt, 0, 37}),
+                    Case{2, 1, 6, std::nullopt, 0, 37}, Case{4, 2, 16, std::nullopt, 50, 100},
+                    Case{4, 2, 16, 20, 30, 150}, Case{16, 1, 32, 70, 0, 80}),
     [](const testing::TestParamInfo<Case>& p) {
       const Case& c = p.param;
       return "h" + std::to_string(c.num_heads) + "kv" + std::to_string(c.num_kv_heads) + "d" +
