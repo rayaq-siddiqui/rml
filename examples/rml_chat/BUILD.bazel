@@ -22,8 +22,8 @@ rml_cc_library(
         "//rml/llm:generation",
         "//rml/llm:gguf_tokenizer",
         "//rml/llm:hf_tokenizer",
+        "//rml/llm:prompt_cache",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
         "//rml/llm:tokenizer",
         "@nlohmann_json//:json",
     ],
@@ -40,7 +40,6 @@ rml_cc_binary(
         "//rml/llm:chat_template",
         "//rml/llm:generation",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
     ],
 )
 
@@ -58,7 +57,6 @@ rml_cc_test(
         "//rml/llm:config",
         "//rml/llm:decoder",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
         "//rml/llm:tokenizer",
     ],
 )

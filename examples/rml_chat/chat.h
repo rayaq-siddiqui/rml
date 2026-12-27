@@ -7,10 +7,10 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 #include "rml/core/dtype.h"
@@ -20,7 +20,6 @@
 #include "rml/llm/decoder.h"
 #include "rml/llm/generation.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 #include "rml/llm/tokenizer.h"
 
 namespace rml::chat {
@@ -51,16 +50,19 @@ struct ChatOptions {
   DType kv_dtype = DType::kF16;
   std::int64_t max_new_tokens = 512;
   std::string system_prompt;
-  // Tokens the draft model guesses per round, when there is one.
-  std::int64_t num_draft = 4;
+  // Most tokens guessed ahead of each pass, by copying from the conversation
+  // and by the draft model if there is one. 0 turns guessing off.
+  std::int64_t num_draft = 31;
+  // Where to keep long prompts' KV caches for later runs; empty keeps none.
+  std::string prompt_cache_directory;
 };
 
 class Chat {
  public:
-  // `model` and `draft` must outlive the chat. With a draft model, replies
-  // come from speculative decoding: the same distribution (with greedy
-  // sampling, the same text) at a different speed. InvalidArgument if the
-  // draft's tokenizer differs from the model's.
+  // `model` must outlive the chat. `draft`, a smaller model or `model` itself,
+  // is copied at lower precision to guess tokens that `model` then checks: the
+  // same replies at a different speed. InvalidArgument if the draft's
+  // tokenizer differs from the model's.
   static Expected<Chat> Create(ChatModel& model, const ChatOptions& options,
                                ChatModel* draft = nullptr);
 
@@ -71,23 +73,19 @@ class Chat {
                              const std::function<void(std::string_view)>& on_text);
 
   const std::vector<llm::ChatMessage>& messages() const { return messages_; }
-  // Of the last reply. With a draft model, prefill_seconds runs to the first
-  // token and reused_tokens is not reported.
-  const llm::GenerationStats& stats() const { return stats_; }
-  // Of the last reply, with a draft model.
-  std::optional<llm::SpeculativeStats> speculative_stats() const;
+  // Of the last reply.
+  const llm::GenerationStats& stats() const { return session_.stats(); }
   // Back to just the system prompt.
   void Reset();
 
  private:
-  using AnySession = std::variant<llm::Session, llm::SpeculativeSession>;
-
-  Chat(ChatModel& model, const ChatOptions& options, AnySession session);
+  Chat(ChatModel& model, const ChatOptions& options, std::unique_ptr<llm::DecoderLM> draft,
+       llm::Session session);
 
   ChatModel* model_;
   ChatOptions options_;
-  AnySession session_;
-  llm::GenerationStats stats_;
+  std::unique_ptr<llm::DecoderLM> draft_;
+  llm::Session session_;
   std::vector<llm::ChatMessage> messages_;
 };
 

@@ -1,5 +1,6 @@
 #include "examples/rml_chat/chat.h"
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -13,7 +14,6 @@
 #include "rml/llm/config.h"
 #include "rml/llm/decoder.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 #include "rml/llm/tokenizer.h"
 
 namespace rml::chat {
@@ -157,7 +157,9 @@ TEST(SpeculativeChatTest, GreedyRepliesMatchTheModelAlone) {
   ChatOptions options = GreedyOptions();
   options.max_new_tokens = 24;
   options.num_draft = 3;
-  Expected<Chat> plain = Chat::Create(model, options);
+  ChatOptions no_guesses = options;
+  no_guesses.num_draft = 0;
+  Expected<Chat> plain = Chat::Create(model, no_guesses);
   Expected<Chat> speculative = Chat::Create(model, options, &draft);
   ASSERT_TRUE(plain.has_value() && speculative.has_value()) << speculative.status().ToString();
   for (std::string_view message : {"abc", "and again"}) {
@@ -169,26 +171,44 @@ TEST(SpeculativeChatTest, GreedyRepliesMatchTheModelAlone) {
     EXPECT_EQ(*a, *b);
     EXPECT_EQ(*b, streamed);
   }
-  EXPECT_FALSE(plain->speculative_stats().has_value());
-  const std::optional<llm::SpeculativeStats> stats = speculative->speculative_stats();
-  ASSERT_TRUE(stats.has_value());
-  EXPECT_GT(stats->rounds, 0);
-  EXPECT_EQ(stats->generated_tokens, speculative->stats().generated_tokens);
+  EXPECT_EQ(plain->stats().drafted_tokens, 0);
+  EXPECT_GT(speculative->stats().rounds, 0);
   EXPECT_EQ(speculative->stats().generated_tokens, plain->stats().generated_tokens);
 }
 
-TEST(SpeculativeChatTest, ADraftOfTheSameModelIsAlwaysAccepted) {
+TEST(SpeculativeChatTest, AModelCanDraftForItself) {
   ChatModel model = ToyModel();
-  ChatModel draft = ToyModel();
   ChatOptions options = GreedyOptions();
-  options.max_new_tokens = 16;
-  Expected<Chat> chat = Chat::Create(model, options, &draft);
-  ASSERT_TRUE(chat.has_value());
-  ASSERT_TRUE(chat->Send("hi", [](std::string_view) {}).has_value());
-  const std::optional<llm::SpeculativeStats> stats = chat->speculative_stats();
-  ASSERT_TRUE(stats.has_value());
-  EXPECT_GT(stats->drafted_tokens, 0);
-  EXPECT_EQ(stats->accepted_tokens, stats->drafted_tokens);
+  options.max_new_tokens = 24;
+  Expected<Chat> chat = Chat::Create(model, options, &model);
+  options.num_draft = 0;
+  Expected<Chat> plain = Chat::Create(model, options);
+  ASSERT_TRUE(chat.has_value() && plain.has_value());
+  const auto ignore = [](std::string_view) {};
+  EXPECT_EQ(chat->Send("hi", ignore).value(), plain->Send("hi", ignore).value());
+}
+
+TEST(ChatTest, ALaterChatFindsTheStoredPrompt) {
+  ChatModel model = ToyModel();
+  ChatOptions options = GreedyOptions();
+  options.max_new_tokens = 4;
+  options.context_size = 512;
+  options.prompt_cache_directory = ::testing::TempDir() + "/chat_prompt_cache";
+  std::filesystem::remove_all(options.prompt_cache_directory);
+  const auto ignore = [](std::string_view) {};
+  std::string document;
+  for (int i = 0; i < 30; ++i) document += "line " + std::to_string(i) + "\n";
+  Expected<Chat> first = Chat::Create(model, options);
+  ASSERT_TRUE(first.has_value() && first->Send(document + "one?", ignore).has_value());
+  EXPECT_EQ(first->stats().reused_tokens, 0);
+  Expected<Chat> second = Chat::Create(model, options);
+  ASSERT_TRUE(second.has_value());
+  const Expected<std::string> reply = second->Send(document + "two?", ignore);
+  EXPECT_GT(second->stats().reused_tokens, 64);
+  options.prompt_cache_directory.clear();
+  Expected<Chat> plain = Chat::Create(model, options);
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_EQ(reply.value(), plain->Send(document + "two?", ignore).value());
 }
 
 TEST(SpeculativeChatTest, RejectsADraftWithAnotherTokenizer) {
