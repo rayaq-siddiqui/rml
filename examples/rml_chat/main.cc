@@ -188,7 +188,7 @@ void PrintStats(const rml::llm::GenerationStats& stats,
 bool Answer(rml::chat::Chat& chat, const std::string& message) {
   rml::Expected<std::string> reply =
       chat.Send(message, [](std::string_view text) { std::cout << text << std::flush; });
-  std::cout << "\n";
+  std::cout << std::endl;
   if (!reply.has_value()) {
     std::cerr << "rml-chat: " << reply.status().ToString() << "\n";
     return false;
