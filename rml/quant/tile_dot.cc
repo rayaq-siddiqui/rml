@@ -45,7 +45,8 @@ namespace {
 // low and high weights.
 //
 // Q8_0 has a scale per 32 elements and nothing to fold: its tiles are read
-// straight from the file, half full, and four blocks' sums are in flight.
+// straight from the file, half full, and four blocks' sums are in flight. Q4_0
+// is the same once its nibbles are bytes.
 
 #define RML_TILE                                                                     \
   __attribute__((                                                                    \
@@ -351,32 +352,50 @@ RML_TILE void TileDotsK(const std::byte* rows, std::size_t row_bytes, std::int64
   }
 }
 
+// q - 8 for the 32 elements of a block.
+RML_TILE inline void Unpack(const BlockQ4_0& w, std::int8_t* q) {
+  const __m128i packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(w.qs));
+  const __m256i both = _mm256_set_m128i(_mm_srli_epi16(packed, 4), packed);
+  _mm256_store_si256(
+      reinterpret_cast<__m256i*>(q),
+      _mm256_sub_epi8(_mm256_and_si256(both, _mm256_set1_epi8(0xF)), _mm256_set1_epi8(8)));
+}
+
+template <class Block>
 RML_TILE void TileDots8(const std::byte* rows, std::size_t row_bytes, std::int64_t blocks,
                         const TileInput8* x, std::int64_t groups, float* acc) {
   constexpr std::int64_t kInFlight = 4;
+  constexpr bool kUnpacked = std::is_same_v<Block, BlockQ4_0>;
   TileSums sums[kInFlight];
-  const auto stride = static_cast<std::ptrdiff_t>(row_bytes);
-  const auto* w = Blocks<BlockQ8_0>(rows);
+  alignas(64) std::int8_t unpacked[kInFlight][kRows][32];
+  const auto stride = kUnpacked ? std::ptrdiff_t{32} : static_cast<std::ptrdiff_t>(row_bytes);
   for (std::int64_t first = 0; first < blocks; first += kInFlight) {
     const std::int64_t n = std::min(kInFlight, blocks - first);
     alignas(64) float d[kInFlight][kRows];
     for (std::size_t r = 0; r < kRows; ++r) {
-      const BlockQ8_0* row = Blocks<BlockQ8_0>(rows + r * row_bytes) + first;
+      const Block* row = Blocks<Block>(rows + r * row_bytes) + first;
       const char* next = reinterpret_cast<const char*>(row) + kRows * row_bytes;
-      for (std::size_t line = 0; line < static_cast<std::size_t>(n) * sizeof(BlockQ8_0);
-           line += 64) {
+      for (std::size_t line = 0; line < static_cast<std::size_t>(n) * sizeof(Block); line += 64) {
         _mm_prefetch(next + line, _MM_HINT_T1);
       }
-      for (std::int64_t b = 0; b < n; ++b) d[b][r] = ToF32(row[b].d);
+      for (std::int64_t b = 0; b < n; ++b) {
+        d[b][r] = ToF32(row[b].d);
+        if constexpr (kUnpacked) Unpack(row[b], unpacked[b][r]);
+      }
     }
+    if constexpr (kUnpacked) MemoryBarrier();
+    const auto weights = [&](std::int64_t b) -> const void* {
+      if constexpr (kUnpacked) return unpacked[b];
+      return Blocks<Block>(rows)[first + b].qs;
+    };
     for (std::int64_t g = 0; g < groups; ++g) {
       const auto input = [&](std::int64_t b) -> const TileInput8& {
         return x[(first + b) * groups + g];
       };
-#define RML_BLOCK_PRODUCT(b)                 \
-  _tile_zero(b);                             \
-  _tile_loadd(4, w[first + (b)].qs, stride); \
-  _tile_loadd(5, input(b).q, 64);            \
+#define RML_BLOCK_PRODUCT(b)          \
+  _tile_zero(b);                      \
+  _tile_loadd(4, weights(b), stride); \
+  _tile_loadd(5, input(b).q, 64);     \
   _tile_dpbssd(b, 4, 5);
       RML_BLOCK_PRODUCT(0)
       if (n > 1) {
@@ -459,6 +478,8 @@ RML_TILE void Pack8(const std::byte* x, std::size_t x_bytes, std::int64_t blocks
   }
 }
 
+bool LegacyBlocks(GgmlType type) { return type == GgmlType::kQ8_0 || type == GgmlType::kQ4_0; }
+
 std::int64_t Groups(std::int64_t n) { return (n + kTileInputs - 1) / kTileInputs; }
 
 }  // namespace
@@ -469,6 +490,7 @@ bool HasTileDots(GgmlType weight) {
     case GgmlType::kQ5_K:
     case GgmlType::kQ6_K:
     case GgmlType::kQ8_0:
+    case GgmlType::kQ4_0:
       return internal::BestX86Isa() == internal::X86Isa::kAmxInt8;
     default:
       return false;
@@ -478,14 +500,14 @@ bool HasTileDots(GgmlType weight) {
 std::size_t TileInputBytes(GgmlType weight, std::int64_t cols, std::int64_t n) {
   const std::int64_t blocks = cols / static_cast<std::int64_t>(GgmlBlockElems(weight));
   return static_cast<std::size_t>(blocks * Groups(n)) *
-         (weight == GgmlType::kQ8_0 ? sizeof(TileInput8) : sizeof(TileInputK));
+         (LegacyBlocks(weight) ? sizeof(TileInput8) : sizeof(TileInputK));
 }
 
 void PackTileInputs(GgmlType weight, const std::byte* x, std::size_t x_bytes, std::int64_t cols,
                     std::int64_t first, std::int64_t last, std::int64_t n, std::byte* packed) {
   RML_DCHECK(first % kTileInputs == 0, "tiles are packed whole");
   const std::int64_t blocks = cols / static_cast<std::int64_t>(GgmlBlockElems(weight));
-  if (weight == GgmlType::kQ8_0) {
+  if (LegacyBlocks(weight)) {
     Pack8(x, x_bytes, blocks, first, last, Groups(n), reinterpret_cast<TileInput8*>(packed));
   } else {
     PackK(x, x_bytes, blocks, first, last, Groups(n), reinterpret_cast<TileInputK*>(packed));
@@ -499,10 +521,15 @@ void TileDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std
   const std::int64_t groups = Groups(n);
   alignas(64) float acc[kMaxTileInputs * static_cast<std::int64_t>(kRows)];
   std::memset(acc, 0, static_cast<std::size_t>(groups) * 256 * sizeof(float));
-  Configure(weight == GgmlType::kQ8_0);
+  Configure(LegacyBlocks(weight));
   switch (weight) {
     case GgmlType::kQ8_0:
-      TileDots8(rows, row_bytes, blocks, reinterpret_cast<const TileInput8*>(packed), groups, acc);
+      TileDots8<BlockQ8_0>(rows, row_bytes, blocks, reinterpret_cast<const TileInput8*>(packed),
+                           groups, acc);
+      break;
+    case GgmlType::kQ4_0:
+      TileDots8<BlockQ4_0>(rows, row_bytes, blocks, reinterpret_cast<const TileInput8*>(packed),
+                           groups, acc);
       break;
     case GgmlType::kQ4_K:
       TileDotsK<BlockQ4_K>(rows, row_bytes, blocks, reinterpret_cast<const TileInputK*>(packed),

@@ -94,6 +94,19 @@ TEST(CopyDrafterTest, LearnsAReplacement) {
   }
 }
 
+TEST(CopyDrafterTest, FollowsACopyThatDepartsWithinOnePass) {
+  Tokens context = Range(100, 140);
+  CopyDrafter drafter;
+  Tokens out;
+  context.push_back(1);
+  drafter.Draft(context, 4, out);
+  EXPECT_TRUE(out.empty());
+  // Copies five tokens, then has 900 for 115.
+  context.insert(context.end(), {110, 111, 112, 113, 114, 900});
+  drafter.Draft(context, 4, out);
+  EXPECT_EQ(out, (Tokens{116, 117, 118, 119}));
+}
+
 TEST(CopyDrafterTest, SkipsDeletedText) {
   const Tokens source = Range(100, 160);
   Tokens reply = Range(100, 120);

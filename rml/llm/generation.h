@@ -102,8 +102,11 @@ class Session {
   std::optional<ModelDrafter> model_drafter_;
   std::vector<TokenId> hint_;
   std::vector<TokenId> draft_;
-  std::vector<TokenId> pass_;    // The sampled token and the draft.
-  double token_seconds_ = 0.05;  // Recent time per reply token.
+  std::size_t draft_accepted_ = 0;  // Of the last draft.
+  bool copied_ = false;             // The last draft came from copy_drafter_.
+  std::int64_t misses_ = 0;         // Copied drafts in a row with nothing right.
+  std::vector<TokenId> pass_;       // The sampled token and the draft.
+  double token_seconds_ = 0.05;     // Recent time per reply token.
   std::optional<PromptCache> prompt_cache_;
   GenerationStats stats_;
 };

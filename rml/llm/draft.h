@@ -40,8 +40,11 @@ class CopyDrafter {
   // other; Reset starts over.
   void Draft(std::span<const TokenId> context, std::int64_t max, std::vector<TokenId>& out);
   void Reset();
-  // Tokens copied in a row up to the last call: how far to trust the draft.
-  std::int64_t run() const { return run_; }
+  // How many tokens in a row up to the last call were as copied: how far to
+  // trust the draft.
+  std::int64_t streak() const { return streak_; }
+  // Whether the source is more than a few tokens that happened to repeat.
+  bool sure_of_source() const { return source_ >= 0 && run_ >= kTrustedRun; }
 
  private:
   // `from`, followed by `next` in the source, became `to`.
@@ -51,6 +54,10 @@ class CopyDrafter {
     TokenId next;
   };
 
+  // A departure after this many copied tokens is an edit; before, the match was
+  // chance.
+  static constexpr std::int64_t kTrustedRun = 5;
+
   void Observe(std::span<const TokenId> context, std::int64_t position);
   void Realign(std::span<const TokenId> context, std::int64_t position);
   void Remember(std::span<const TokenId> context);
@@ -58,7 +65,8 @@ class CopyDrafter {
 
   std::int64_t seen_ = 0;     // Context tokens already observed.
   std::int64_t source_ = -1;  // The token expected next, or -1.
-  std::int64_t run_ = 0;
+  std::int64_t run_ = 0;      // Tokens copied since the source was found.
+  std::int64_t streak_ = 0;   // The same, since the last one that differed.
   // An open departure from the source: where it began and where, in source and
   // reply, the two are taken to meet again.
   bool departed_ = false;

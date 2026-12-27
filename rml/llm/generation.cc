@@ -73,29 +73,37 @@ Status Session::EnableDrafts(std::int64_t max_draft, DecoderLM* model) {
 }
 
 Status Session::Guess(TokenId token, std::int64_t room) {
-  // A pass takes 16 tokens for nearly the price of two, so short drafts fill
-  // one such group; a copy that has been right for a while is worth more.
-  constexpr std::int64_t kGroup = 15;
-  constexpr std::int64_t kSureRun = 8;
+  // A pass takes 16 tokens for nearly the price of two, and another 16 for a
+  // third more. So drafts fill one such group, and more only when the copy
+  // has been right for as long.
+  constexpr std::int64_t kGroup = 16;
+  constexpr std::int64_t kSureStreak = 8;
+  // A copy that departs from its source is taken to go on after one changed
+  // token. If that was all wrong, it has to show itself right again first.
+  if (copied_) misses_ = draft_accepted_ == 0 ? misses_ + 1 : 0;
+  copied_ = false;
   draft_.clear();
   room = std::min(room, max_draft_);
   if (room <= 0) return OkStatus();
   tokens_.push_back(token);
   copy_drafter_.Draft(tokens_, room, draft_);
-  if (copy_drafter_.run() < 4 * kSureRun && draft_.size() > 2 * kGroup)
-    draft_.resize(2 * kGroup + 1);
-  if (copy_drafter_.run() < kSureRun) {
-    if (static_cast<std::int64_t>(draft_.size()) > kGroup) draft_.resize(kGroup);
-    if (model_drafter_ && copy_drafter_.run() < kSureRun / 2) {
-      std::swap(hint_, draft_);
-      const Status drafted =
-          model_drafter_->Draft(tokens_, hint_, std::min(room, kGroup), token_seconds_, draft_);
-      tokens_.pop_back();
-      return drafted;
+  const std::int64_t streak = copy_drafter_.streak();
+  Status status = OkStatus();
+  const bool likely = streak >= std::min(4 * misses_, kSureStreak);
+  if (model_drafter_ && !(likely && copy_drafter_.sure_of_source())) {
+    std::swap(hint_, draft_);
+    status =
+        model_drafter_->Draft(tokens_, hint_, std::min(room, kGroup - 1), token_seconds_, draft_);
+  } else {
+    if (!likely) draft_.clear();
+    const std::int64_t groups = streak < kGroup ? 1 : streak < 3 * kGroup ? 2 : 4;
+    if (static_cast<std::int64_t>(draft_.size()) >= groups * kGroup) {
+      draft_.resize(static_cast<std::size_t>(groups * kGroup - 1));
     }
+    copied_ = !draft_.empty();
   }
   tokens_.pop_back();
-  return OkStatus();
+  return status;
 }
 
 Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int64_t max_new_tokens,
@@ -146,6 +154,8 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     return reason;
   };
   draft_.clear();
+  copied_ = false;
+  misses_ = 0;
   std::size_t row = 0;  // Of the logits that follow tokens_.
   auto pass_start = decode_start;
   for (;;) {
@@ -175,6 +185,7 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
       token_seconds_ = 0.7 * token_seconds_ + 0.3 * seconds;
     }
     pass_start = std::chrono::steady_clock::now();
+    draft_accepted_ = row;
     RML_RETURN_IF_ERROR(Guess(token, std::min(max_new_tokens - stats_.generated_tokens - 1,
                                               cache_.capacity() - cache_.size() - 1)));
     stats_.draft_seconds += SecondsSince(pass_start);

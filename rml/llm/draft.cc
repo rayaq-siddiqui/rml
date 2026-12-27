@@ -21,8 +21,6 @@ namespace {
 // Shortest repeat worth following; two tokens match by chance too often.
 constexpr std::int64_t kMinMatch = 3;
 constexpr std::int64_t kLongestMatch = 32;
-// A run this long is a copy whose departures are edits, not a coincidence.
-constexpr std::int64_t kTrustedRun = 5;
 // How far apart in the source two sides of an edit may be, and how many reply
 // tokens may pass before giving up on finding the other side.
 constexpr std::int64_t kRealignWindow = 24;
@@ -48,9 +46,11 @@ void CopyDrafter::Observe(std::span<const TokenId> context, std::int64_t positio
   if (context[Size(source_)] == context[Size(position)]) {
     ++source_;
     ++run_;
+    ++streak_;
     if (departed_ && ++matched_since_ >= kConfirm) Remember(context);
     return;
   }
+  streak_ = 0;
   Realign(context, position);
 }
 
@@ -117,6 +117,7 @@ void CopyDrafter::FindSource(std::span<const TokenId> context) {
       best = match;
       source_ = end;
       run_ = match;
+      streak_ = match;
       if (match == kLongestMatch) return;
     }
   }
@@ -127,7 +128,12 @@ void CopyDrafter::Draft(std::span<const TokenId> context, std::int64_t max,
   out.clear();
   const auto size = static_cast<std::int64_t>(context.size());
   if (size < seen_) Reset();
-  for (; seen_ < size; ++seen_) Observe(context, seen_);
+  const bool followed = seen_ > 0;
+  for (; seen_ < size; ++seen_) {
+    // A pass may have started to copy and departed again in one go.
+    if (followed && source_ < 0) FindSource(context.first(Size(seen_)));
+    Observe(context, seen_);
+  }
   if (source_ < 0) FindSource(context);
   if (source_ < 0) return;
   // Copying may run on into the draft itself, as in a repeating line.
