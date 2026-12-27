@@ -26,10 +26,9 @@
 #include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
-#include "rml/llm/chat_template.h"
+#include "rml/llm/decoder.h"
 #include "rml/llm/generation.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 
 namespace {
 
@@ -52,9 +51,18 @@ MODEL is a .gguf file or a Hugging Face directory (config.json,
   --kv TYPE              KV cache entries: f32, f16 or i8 (default f16)
   --max-tokens N         reply length limit (default 512)
   --threads N            (default: all cores)
-  --draft MODEL          a smaller model with the same tokenizer, for
-                         speculative decoding
-  --draft-tokens N       tokens drafted per round (default 4)
+  --draft MODEL          a smaller model with the same tokenizer that guesses
+                         ahead; the reply stays the same. Ignored if it is not
+                         at most a third of the model's size
+  --draft-tokens N       the most tokens it guesses per pass (default 15)
+  --lookup on|off        guess repeated text ahead from the conversation
+                         (default on; the reply is the same either way)
+  --prompt-cache DIR     keep what the model has read in DIR, so that asking
+                         again about the same text, also in a new process,
+                         skips it. The files contain your conversations; only
+                         you can read them. (default: nothing is kept)
+  --prompt-cache-mb N    delete the oldest files beyond this size
+                         (default 2048)
 )";
 
 struct Flags {
@@ -145,6 +153,17 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
       flags.draft = std::string(value);
     } else if (arg == "--draft-tokens") {
       ok = ParseNumber(value, flags.options.num_draft);
+    } else if (arg == "--lookup") {
+      flags.options.lookup = value == "on";
+      ok = value == "on" || value == "off";
+    } else if (arg == "--prompt-cache") {
+      flags.options.prompt_cache_directory = value;
+      ok = !value.empty();
+    } else if (arg == "--prompt-cache-mb") {
+      ok = ParseNumber(value, flags.options.prompt_cache_bytes) &&
+           flags.options.prompt_cache_bytes > 0 &&
+           flags.options.prompt_cache_bytes < (std::int64_t{1} << 40);
+      flags.options.prompt_cache_bytes <<= 20;
     } else if (arg == "--threads") {
       ok = ParseNumber(value, flags.threads) && flags.threads > 0;
     } else {
@@ -162,8 +181,7 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
   return flags;
 }
 
-void PrintStats(const rml::llm::GenerationStats& stats,
-                const std::optional<rml::llm::SpeculativeStats>& speculative) {
+void PrintStats(const rml::llm::GenerationStats& stats) {
   const double prefill_rate = stats.prefill_seconds > 0
                                   ? static_cast<double>(stats.prompt_tokens) / stats.prefill_seconds
                                   : 0.0;
@@ -174,14 +192,11 @@ void PrintStats(const rml::llm::GenerationStats& stats,
       stderr, "[prompt %lld tokens (%lld cached), %.1f tok/s | reply %lld tokens, %.1f tok/s]\n",
       static_cast<long long>(stats.prompt_tokens), static_cast<long long>(stats.reused_tokens),
       prefill_rate, static_cast<long long>(stats.generated_tokens), decode_rate);
-  if (speculative && speculative->drafted_tokens > 0) {
-    std::fprintf(stderr, "[draft: %lld of %lld tokens accepted (%.0f%%), %.2f tokens per round]\n",
-                 static_cast<long long>(speculative->accepted_tokens),
-                 static_cast<long long>(speculative->drafted_tokens),
-                 100.0 * static_cast<double>(speculative->accepted_tokens) /
-                     static_cast<double>(speculative->drafted_tokens),
-                 static_cast<double>(speculative->generated_tokens) /
-                     static_cast<double>(speculative->rounds));
+  if (stats.accepted_tokens > 0) {
+    std::fprintf(stderr, "[guessed ahead: %lld of %lld right, %.2f tokens per pass]\n",
+                 static_cast<long long>(stats.accepted_tokens),
+                 static_cast<long long>(stats.drafted_tokens),
+                 static_cast<double>(stats.generated_tokens) / static_cast<double>(stats.passes));
   }
 }
 
@@ -193,7 +208,10 @@ bool Answer(rml::chat::Chat& chat, const std::string& message) {
     std::cerr << "rml-chat: " << reply.status().ToString() << "\n";
     return false;
   }
-  PrintStats(chat.stats(), chat.speculative_stats());
+  PrintStats(chat.stats());
+  if (!chat.prompt_cache_status().ok()) {
+    std::cerr << "rml-chat: " << chat.prompt_cache_status().ToString() << "\n";
+  }
   return true;
 }
 
@@ -210,15 +228,14 @@ int main(int argc, char** argv) {
     std::cerr << "rml-chat: " << model.status().ToString() << "\n";
     return 1;
   }
-  std::optional<rml::chat::ChatModel> draft;
+  std::optional<rml::llm::DecoderLM> draft;
   if (flags->draft) {
-    rml::Expected<rml::chat::ChatModel> loaded = rml::chat::LoadChatModel(
-        *flags->draft, std::string(rml::llm::ChatFormatName(model->format)));
+    rml::Expected<rml::llm::DecoderLM> loaded = rml::chat::LoadDraftModel(*flags->draft, *model);
     if (!loaded.has_value()) {
       std::cerr << "rml-chat: draft: " << loaded.status().ToString() << "\n";
       return 1;
     }
-    draft = *std::move(loaded);
+    if (rml::chat::DraftIsWorthwhile(model->model, *loaded)) draft = *std::move(loaded);
   }
   std::unique_ptr<rml::ThreadPool> pool;
   if (flags->threads > 0) {
@@ -227,7 +244,7 @@ int main(int argc, char** argv) {
     pool = std::make_unique<rml::ThreadPool>(flags->threads, std::chrono::milliseconds(2));
     model->model.set_thread_pool(pool.get());
     if (draft) {
-      draft->model.set_thread_pool(pool.get());
+      draft->set_thread_pool(pool.get());
     }
   }
   rml::Expected<rml::chat::Chat> chat =

@@ -14,6 +14,7 @@ rml_cc_library(
     hdrs = ["chat.h"],
     deps = [
         "//rml/core:dtype",
+        "//rml/core:hash",
         "//rml/core:status",
         "//rml/io:gguf",
         "//rml/llm:chat_template",
@@ -22,8 +23,8 @@ rml_cc_library(
         "//rml/llm:generation",
         "//rml/llm:gguf_tokenizer",
         "//rml/llm:hf_tokenizer",
+        "//rml/llm:prompt_cache",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
         "//rml/llm:tokenizer",
         "@nlohmann_json//:json",
     ],
@@ -37,10 +38,9 @@ rml_cc_binary(
         "//rml/core:dtype",
         "//rml/core:status",
         "//rml/core:thread_pool",
-        "//rml/llm:chat_template",
+        "//rml/llm:decoder",
         "//rml/llm:generation",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
     ],
 )
 
@@ -58,7 +58,7 @@ rml_cc_test(
         "//rml/llm:config",
         "//rml/llm:decoder",
         "//rml/llm:sampler",
-        "//rml/llm:speculative",
+        "//rml/llm:generation",
         "//rml/llm:tokenizer",
     ],
 )

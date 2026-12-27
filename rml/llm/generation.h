@@ -8,17 +8,30 @@
 // A Session keeps one conversation's KV cache between calls. Each call passes
 // the whole context so far; the session finds how much of it the cache
 // already holds and runs only the rest, so a chat turn costs its new tokens,
-// not the whole history.
+// not the whole history. With a PromptCache that holds between processes too.
+//
+// Each forward pass after the first runs the token just sampled together with
+// guesses for the ones after it (rml/llm/drafter.h). Every token is still
+// sampled from the model's logits given the tokens before it, with the same
+// random numbers, and a guess counts only if it equals the sampled token. So
+// guessing changes how many passes a reply takes, not the reply. Where the
+// kernels round alike for any number of inputs (quant::HasPackedDots), logits
+// match to the last bit; elsewhere f32 rounding can tip a near-tie.
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "rml/core/dtype.h"
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
+#include "rml/llm/drafter.h"
 #include "rml/llm/kv_cache.h"
+#include "rml/llm/prompt_cache.h"
 #include "rml/llm/sampler.h"
 #include "rml/llm/tokenizer.h"
 
@@ -37,6 +50,9 @@ struct GenerationStats {
   std::int64_t generated_tokens = 0;
   double prefill_seconds = 0.0;
   double decode_seconds = 0.0;
+  std::int64_t passes = 0;           // Forward passes after the prompt's.
+  std::int64_t drafted_tokens = 0;   // Guesses checked in them.
+  std::int64_t accepted_tokens = 0;  // Guesses that were right.
 };
 
 class Session {
@@ -46,6 +62,19 @@ class Session {
   static Expected<Session> Create(DecoderLM& model, const SamplerConfig& sampler,
                                   std::int64_t context_size, std::vector<TokenId> stop_ids,
                                   DType kv_dtype = DType::kF16);
+
+  // Guess repeated text from the context; on by default.
+  void set_lookup(bool on) { lookup_on_ = on; }
+  // Also guess with `draft`, a smaller model with the same vocabulary, which
+  // must outlive the session, at most `max_guesses` tokens a pass.
+  // InvalidArgument if the vocabulary sizes differ.
+  Status SetDraftModel(DecoderLM& draft, std::int64_t max_guesses = 15,
+                       DType kv_dtype = DType::kF16);
+  // Look prompts up in `cache` and add every context to it. It must have been
+  // opened for this session's model.
+  void set_prompt_cache(PromptCache cache) { prompt_cache_ = std::move(cache); }
+  // Of the last write to the prompt cache, whose failure stops nothing.
+  const Status& prompt_cache_status() const { return prompt_cache_status_; }
 
   // Makes `prompt` the context, then samples up to `max_new_tokens` tokens,
   // passing each to `on_token` (return false to stop). InvalidArgument for an
@@ -64,13 +93,23 @@ class Session {
   Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<TokenId> stop_ids);
 
   bool IsStop(TokenId token) const;
+  // Guesses for what follows tokens_ and `next`, at most `max`, in drafts_.
+  Status Draft(TokenId next, std::size_t max);
 
   DecoderLM* model_;
   Sampler sampler_;
   KvCache cache_;
   std::vector<TokenId> stop_ids_;
   std::vector<TokenId> tokens_;
-  std::vector<float> logits_;
+  std::vector<float> logits_;  // Of the last pass, a row per token it checked.
+  std::vector<TokenId> drafts_;
+  bool lookup_on_ = true;
+  bool lookup_used_ = false;  // Whether drafts_ came from lookup_.
+  LookupDrafter lookup_;
+  std::optional<ModelDrafter> draft_model_;
+  std::size_t max_model_drafts_ = 0;
+  std::optional<PromptCache> prompt_cache_;
+  Status prompt_cache_status_;
   GenerationStats stats_;
 };
 

@@ -354,6 +354,22 @@ rml_cc_library(
     ],
 )
 
+rml_cc_library(
+    name = "prompt_cache",
+    srcs = ["prompt_cache.cc"],
+    hdrs = ["prompt_cache.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:check",
+        "//rml/core:hash",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+        "//rml/quant:dot",
+    ],
+)
+
 rml_cc_test(
     name = "decoder_test",
     data = glob(["testdata/models/**"]),
@@ -421,13 +437,56 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "drafter",
+    srcs = ["drafter.cc"],
+    hdrs = ["drafter.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":decoder",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:fast_exp",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "drafter_test",
+    data = ["testdata/models/qwen2.gguf"],
+    deps = [
+        ":decoder",
+        ":drafter",
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:status",
+    ],
+)
+
+rml_cc_test(
+    name = "prompt_cache_test",
+    deps = [
+        ":config",
+        ":kv_cache",
+        ":prompt_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
     name = "generation",
     srcs = ["generation.cc"],
     hdrs = ["generation.h"],
     visibility = ["//visibility:public"],
     deps = [
         ":decoder",
+        ":drafter",
         ":kv_cache",
+        ":prompt_cache",
         ":sampler",
         ":tokenizer",
         "//rml/core:dtype",

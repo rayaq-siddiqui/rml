@@ -1,18 +1,20 @@
 #include "examples/rml_chat/chat.h"
 
 #include <algorithm>
-#include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "nlohmann/json.hpp"
+#include "rml/core/hash.h"
 #include "rml/core/status.h"
 #include "rml/io/gguf.h"
 #include "rml/llm/chat_template.h"
@@ -21,7 +23,7 @@
 #include "rml/llm/generation.h"
 #include "rml/llm/gguf_tokenizer.h"
 #include "rml/llm/hf_tokenizer.h"
-#include "rml/llm/speculative.h"
+#include "rml/llm/prompt_cache.h"
 #include "rml/llm/tokenizer.h"
 
 namespace rml::chat {
@@ -64,21 +66,25 @@ Expected<llm::ChatFormat> ResolveFormat(const std::optional<std::string>& reques
   return llm::DetectChatFormat(*chat_template);
 }
 
-bool SameVocabulary(const llm::Tokenizer& a, const llm::Tokenizer& b) {
-  if (a.vocab_size() != b.vocab_size()) {
-    return false;
+// The model file's version, so that a changed file never meets old cache
+// entries even if the weights the fingerprint samples are the same.
+std::uint64_t FileVersion(const std::string& path) {
+  std::uint64_t version = 0;
+  const auto add = [&version](const std::filesystem::path& file) {
+    std::error_code error;
+    const auto size = std::filesystem::file_size(file, error);
+    const auto time = std::filesystem::last_write_time(file, error).time_since_epoch().count();
+    version = HashCombine(HashCombine(version, size), static_cast<std::uint64_t>(time));
+  };
+  if (!std::filesystem::is_directory(path)) {
+    add(path);
+    return version;
   }
-  for (llm::TokenId id = 0; id < a.vocab_size(); ++id) {
-    if (a.TokenBytes(id) != b.TokenBytes(id)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-double SecondsBetween(std::chrono::steady_clock::time_point start,
-                      std::chrono::steady_clock::time_point end) {
-  return std::chrono::duration<double>(end - start).count();
+  std::vector<std::filesystem::path> files;
+  for (const auto& entry : std::filesystem::directory_iterator(path)) files.push_back(entry.path());
+  std::sort(files.begin(), files.end());
+  for (const auto& file : files) add(file);
+  return version;
 }
 
 }  // namespace
@@ -124,7 +130,8 @@ Expected<ChatModel> LoadChatModel(const std::string& path,
     RML_ASSIGN_OR_RETURN(llm::Tokenizer tokenizer, llm::LoadHfTokenizer(path + "/tokenizer.json"));
     RML_ASSIGN_OR_RETURN(llm::ChatFormat chat_format, ResolveFormat(format, HfChatTemplate(path)));
     std::vector<llm::TokenId> stop_ids = StopIds(model.config(), tokenizer, chat_format);
-    return ChatModel{std::move(model), std::move(tokenizer), chat_format, std::move(stop_ids)};
+    return ChatModel{path, std::move(model), std::move(tokenizer), chat_format,
+                     std::move(stop_ids)};
   }
   RML_ASSIGN_OR_RETURN(io::GgufReader gguf, io::GgufReader::Open(path));
   RML_ASSIGN_OR_RETURN(llm::Tokenizer tokenizer, llm::LoadGgufTokenizer(gguf));
@@ -135,47 +142,72 @@ Expected<ChatModel> LoadChatModel(const std::string& path,
   RML_ASSIGN_OR_RETURN(llm::ChatFormat chat_format, ResolveFormat(format, chat_template));
   RML_ASSIGN_OR_RETURN(llm::DecoderLM model, llm::DecoderLM::FromGguf(std::move(gguf)));
   std::vector<llm::TokenId> stop_ids = StopIds(model.config(), tokenizer, chat_format);
-  return ChatModel{std::move(model), std::move(tokenizer), chat_format, std::move(stop_ids)};
+  return ChatModel{path, std::move(model), std::move(tokenizer), chat_format, std::move(stop_ids)};
 }
 
-Expected<Chat> Chat::Create(ChatModel& model, const ChatOptions& options, ChatModel* draft) {
+bool SameTokens(const std::vector<std::string_view>& tokens, const llm::Tokenizer& tokenizer) {
+  if (tokens.size() != static_cast<std::size_t>(tokenizer.vocab_size())) return false;
+  for (std::size_t id = 0; id < tokens.size(); ++id) {
+    if (tokens[id] != tokenizer.TokenText(static_cast<llm::TokenId>(id))) return false;
+  }
+  return true;
+}
+
+Expected<llm::DecoderLM> LoadDraftModel(const std::string& path, const ChatModel& target) {
+  const Status differs =
+      InvalidArgumentError("chat: the draft model's tokenizer differs from the model's");
+  const llm::Tokenizer& tokenizer = target.tokenizer;
+  if (std::filesystem::is_directory(path)) {
+    RML_ASSIGN_OR_RETURN(const llm::Tokenizer other,
+                         llm::LoadHfTokenizer(path + "/tokenizer.json"));
+    if (other.vocab_size() != tokenizer.vocab_size()) return differs;
+    for (llm::TokenId id = 0; id < other.vocab_size(); ++id) {
+      if (other.TokenBytes(id) != tokenizer.TokenBytes(id)) return differs;
+    }
+    return llm::DecoderLM::FromHf(path);
+  }
+  RML_ASSIGN_OR_RETURN(io::GgufReader gguf, io::GgufReader::Open(path));
+  RML_ASSIGN_OR_RETURN(const std::vector<std::string_view> tokens,
+                       gguf.GetStringViews("tokenizer.ggml.tokens"));
+  if (!SameTokens(tokens, tokenizer)) return differs;
+  return llm::DecoderLM::FromGguf(std::move(gguf));
+}
+
+bool DraftIsWorthwhile(const llm::DecoderLM& model, const llm::DecoderLM& draft) {
+  return 3 * llm::ParameterCount(draft.config()) <= llm::ParameterCount(model.config());
+}
+
+Expected<Chat> Chat::Create(ChatModel& model, const ChatOptions& options, llm::DecoderLM* draft) {
   if (model.tokenizer.vocab_size() > model.model.config().vocab_size) {
     return InvalidArgumentError("chat: the tokenizer has more tokens than the model");
   }
   if (options.max_new_tokens <= 0) {
     return InvalidArgumentError("chat: max_new_tokens must be positive");
   }
-  if (draft == nullptr) {
-    RML_ASSIGN_OR_RETURN(llm::Session session,
-                         llm::Session::Create(model.model, options.sampler, options.context_size,
-                                              model.stop_ids, options.kv_dtype));
-    return Chat(model, options, std::move(session));
+  RML_ASSIGN_OR_RETURN(llm::Session session,
+                       llm::Session::Create(model.model, options.sampler, options.context_size,
+                                            model.stop_ids, options.kv_dtype));
+  session.set_lookup(options.lookup);
+  if (draft != nullptr) {
+    RML_RETURN_IF_ERROR(session.SetDraftModel(*draft, options.num_draft, options.kv_dtype));
   }
-  if (!SameVocabulary(model.tokenizer, draft->tokenizer)) {
-    return InvalidArgumentError("chat: the draft model's tokenizer differs from the model's");
+  if (!options.prompt_cache_directory.empty()) {
+    const std::uint64_t id = HashCombine(model.model.Fingerprint(), FileVersion(model.path));
+    RML_ASSIGN_OR_RETURN(
+        llm::PromptCache cache,
+        llm::PromptCache::Open({options.prompt_cache_directory, options.prompt_cache_bytes}, id));
+    session.set_prompt_cache(std::move(cache));
   }
-  RML_ASSIGN_OR_RETURN(llm::SpeculativeSession session,
-                       llm::SpeculativeSession::Create(model.model, draft->model, options.sampler,
-                                                       options.context_size, options.num_draft,
-                                                       model.stop_ids, options.kv_dtype));
   return Chat(model, options, std::move(session));
 }
 
-Chat::Chat(ChatModel& model, const ChatOptions& options, AnySession session)
+Chat::Chat(ChatModel& model, const ChatOptions& options, llm::Session session)
     : model_(&model), options_(options), session_(std::move(session)) {
   Reset();
 }
 
-std::optional<llm::SpeculativeStats> Chat::speculative_stats() const {
-  if (const auto* speculative = std::get_if<llm::SpeculativeSession>(&session_)) {
-    return speculative->stats();
-  }
-  return std::nullopt;
-}
-
 void Chat::Reset() {
-  std::visit([](auto& session) { session.Reset(); }, session_);
-  stats_ = {};
+  session_.Reset();
   messages_.clear();
   if (!options_.system_prompt.empty()) {
     messages_.push_back({"system", options_.system_prompt});
@@ -191,13 +223,7 @@ Expected<std::string> Chat::Send(std::string_view message,
 
   const llm::Tokenizer& tokenizer = model_->tokenizer;
   std::string text;
-  const auto start = std::chrono::steady_clock::now();
-  std::chrono::steady_clock::time_point first_token;
-  std::int64_t generated = 0;
   const auto on_token = [&](llm::TokenId token) {
-    if (generated++ == 0) {
-      first_token = std::chrono::steady_clock::now();
-    }
     if (token < tokenizer.vocab_size() && tokenizer.TypeOf(token) != llm::TokenType::kControl) {
       const std::string& bytes = tokenizer.TokenBytes(token);
       text += bytes;
@@ -205,23 +231,7 @@ Expected<std::string> Chat::Send(std::string_view message,
     }
     return true;
   };
-  RML_RETURN_IF_ERROR(std::visit(
-      [&](auto& session) {
-        return session.Generate(ids, options_.max_new_tokens, on_token).status();
-      },
-      session_));
-  if (const auto* plain = std::get_if<llm::Session>(&session_)) {
-    stats_ = plain->stats();
-  } else {
-    const auto end = std::chrono::steady_clock::now();
-    stats_ = {};
-    stats_.prompt_tokens = static_cast<std::int64_t>(ids.size());
-    stats_.generated_tokens = generated;
-    if (generated > 0) {
-      stats_.prefill_seconds = SecondsBetween(start, first_token);
-      stats_.decode_seconds = SecondsBetween(first_token, end);
-    }
-  }
+  RML_RETURN_IF_ERROR(session_.Generate(ids, options_.max_new_tokens, on_token).status());
   next.push_back({"assistant", text});
   messages_ = std::move(next);
   return text;
