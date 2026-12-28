@@ -26,7 +26,10 @@ double SecondsSince(std::chrono::steady_clock::time_point start) {
 constexpr std::size_t kMaxDrafts = 63;
 constexpr double kNewWeight = 0.3;
 // How accurate copying must have been to take over from a draft model.
-constexpr double kSureCopy = 0.75;
+constexpr double kSureCopy = 0.6;
+// Copying must promise this share of the time of going on without, as the
+// promise is an estimate.
+constexpr double kWorthwhile = 0.9;
 
 void Average(double& average, double value) {
   average = average == 0.0 ? value : average + kNewWeight * (value - average);
@@ -124,11 +127,15 @@ double Session::AddLookup(std::size_t max, double expected, double chance, doubl
 Status Session::Draft(TokenId next, std::size_t max) {
   drafts_.clear();
   first_copy_ = 0;
+  copies_unused_ = false;
   max = std::min(max, kMaxDrafts);
   if (max == 0) return OkStatus();
   tokens_.push_back(next);
   double best = pass_times_.Predict(1);  // Seconds per reply token.
-  if (lookup_on_) best = AddLookup(max, 0.0, 1.0, best);
+  if (lookup_on_) {
+    best = AddLookup(max, 0.0, 1.0, kWorthwhile * best);
+    copies_unused_ = drafts_.empty() && !copies_.empty();
+  }
   Status status;
   if (draft_model_ && (drafts_.empty() || best > drafted_reply_seconds_)) {
     const std::size_t size = tokens_.size();
@@ -160,6 +167,7 @@ Status Session::DraftWithModel(std::size_t max) {
     // Guesses that have run into a repetition need no model to go on.
     if (lookup_on_ && drafts_.size() < max) {
       const std::size_t guessed = drafts_.size();
+      copies_unused_ = false;
       AddLookup(max - guessed, expected, chance,
                 pass_times_.Predict(1 + guessed) / (1.0 + expected));
       if (drafts_.size() > guessed && lookup_.accuracy() >= kSureCopy) return OkStatus();
@@ -218,6 +226,7 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
   };
   drafts_.clear();
   first_copy_ = 0;
+  copies_unused_ = false;
   bool model_guessed = false;
   double pass_seconds = 0.0;
   std::size_t row = 0;  // Of logits_: the one that follows tokens_.
@@ -247,6 +256,8 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
     cache_.Truncate(static_cast<std::int64_t>(tokens_.size()));
     if (row >= first_copy_ && first_copy_ < drafts_.size()) {
       lookup_.Observe(drafts_.size() - first_copy_, row - first_copy_, token);
+    } else if (copies_unused_) {
+      lookup_.Observe(1, copies_[0] == token ? 1 : 0, token);
     }
     if (model_guessed) {
       Average(drafted_reply_seconds_, pass_seconds / static_cast<double>(row + 1));

@@ -61,8 +61,8 @@ class LookupDrafter {
     double right;
     double wrong;
   };
-  Outcomes outcomes_[kMaxMatch + 1] = {{3.6, 0.4}, {0.3, 1.7}, {0.7, 1.3}, {1.2, 0.8}, {1.6, 0.4},
-                                       {1.7, 0.3}, {1.8, 0.2}, {1.8, 0.2}, {1.9, 0.1}};
+  Outcomes outcomes_[kMaxMatch + 1] = {{3.2, 0.8}, {0.2, 1.8}, {0.4, 1.6}, {0.7, 1.3}, {1.0, 1.0},
+                                       {1.3, 0.7}, {1.5, 0.5}, {1.7, 0.3}, {1.8, 0.2}};
   std::size_t match_ = 0;
   std::size_t source_ = 0;       // Where the last draft was copied from.
   std::size_t drafted_ = 0;      // Its length.

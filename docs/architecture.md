@@ -23,7 +23,7 @@ may depend only on modules above it in this list:
 | `quant` | Q8_0 / Q4 quantize and dequantize, quantized dot products | core |
 | `backend` | Kernel dispatch: scalar reference, NEON, Accelerate, Metal | core, linalg, quant |
 | `io` | Checkpoints, safetensors and GGUF over `mmap` | core |
-| `llm` | Tokenizers, config-driven `DecoderLM`, KV cache, sampling, chat templates | backend, io, quant |
+| `llm` | Tokenizers, config-driven `DecoderLM`, KV cache (in memory and on disk), sampling, guessing ahead, chat templates | backend, io, quant |
 | `graph` | Loads and runs rml-graph models exported from PyTorch, JAX and TensorFlow ([`graph_ir.md`](graph_ir.md)) | core, linalg, io |
 | `profile` | Timers, counters, RSS | core |
 

@@ -127,7 +127,10 @@ class Session {
   std::vector<TokenId> drafts_;
   bool lookup_on_ = true;
   std::vector<TokenId> copies_;  // What lookup_ proposed.
-  std::size_t first_copy_ = 0;   // Drafts from here on are lookup_'s.
+  // Whether copies_ was proposed for the next token but not used: comparing it
+  // with that token still tells how good such proposals are, for nothing.
+  bool copies_unused_ = false;
+  std::size_t first_copy_ = 0;  // Drafts from here on are lookup_'s.
   LookupDrafter lookup_;
   std::optional<ModelDrafter> draft_model_;
   std::size_t max_model_drafts_ = 0;

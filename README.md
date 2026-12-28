@@ -235,13 +235,34 @@ bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
 Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
-interactive session; `--help` lists the sampling options, and `--draft MODEL` adds a smaller
-model with the same tokenizer for speculative decoding):
+interactive session; `--help` lists the options):
 
 ```sh
 bazel run --config=opt //examples/rml_chat:rml-chat -- \
     $PWD/models/llama-3.1-8b-q4_k_m.gguf --prompt "Explain attention in one paragraph."
 ```
+
+Ask several questions about one long document. `--prompt-cache DIR` keeps what the model has
+read, so each question after the first, also from a new process, starts in about half a second
+instead of rereading the document; `--draft MODEL` lets a smaller model with the same tokenizer
+guess ahead, which does not change how the reply is chosen:
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+ask() {
+  .bazel/bin/examples/rml_chat/rml-chat models/gguf/Qwen3-8B-Q4_K_M.gguf --temp 0 \
+      --draft models/gguf/Qwen3-0.6B-Q8_0.gguf --prompt-cache ~/.cache/rml-prompts \
+      --prompt "$(cat docs/models.md)
+
+$1 /no_think"
+}
+ask "Which model needs the most memory?"
+ask "How large is the KV cache at 4096 tokens?"
+```
+
+The cache is off unless you ask for it, because its files hold the text of your conversations.
+Only your user can read them, the oldest go once they pass `--prompt-cache-mb` (2048), and
+deleting the directory clears it.
 
 ## Models
 
