@@ -254,6 +254,10 @@ Cross-framework testing: every zoo model is checked at two levels.
 CI on GitHub has failed before any job starts since Oct 17 (job logs return 404), so
 these changes are verified only in the Linux container until the Actions account is
 fixed.
+- [x] Full re-sweep on 2026-12-28, after the JAX scan fusion and the week's kernel work: 104 of 114
+  cells ahead of the best framework, geometric mean 1.69. The 13 cells behind PyTorch in the sweep
+  were noise: alternating runs put rml ahead in 12 and level in one. Still behind compiled JAX on
+  single-example rnn, ssm and lstm, by 0.02 to 0.08 ms
 
 ## Concept coverage
 
