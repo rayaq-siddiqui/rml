@@ -371,8 +371,29 @@ bool HasPanelDots(GgmlType weight) {
 }
 
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-               const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out) {
-  internal::PanelDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, x, x_bytes, n, out);
+               const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out, bool in_place) {
+  internal::PanelDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, x, x_bytes, n, out,
+                         in_place);
+}
+
+static_assert(kDotBatchInputs == internal::kBatchInputs);
+
+bool HasBatchDots(GgmlType weight) {
+  return internal::HasBatchDotsX86(internal::BestX86Isa(), weight);
+}
+
+std::size_t BatchBytes(std::int64_t cols, std::int64_t n) {
+  return internal::BatchBytesX86(cols, n);
+}
+
+void QuantizeBatch(const float* x, std::int64_t cols, std::int64_t n, std::int64_t i,
+                   std::byte* batch) {
+  internal::QuantizeBatchX86(x, cols, n, i, batch);
+}
+
+void BatchDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+               const std::byte* batch, std::int64_t n, float* out) {
+  internal::BatchDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, batch, n, out);
 }
 
 float VecDotRef(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n) {

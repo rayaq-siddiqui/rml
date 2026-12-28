@@ -35,10 +35,19 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
 
 // HasPanelDots and PanelDots (rml/quant/dot.h) with `isa`'s kernels.
 inline constexpr std::size_t kPanelRows = 16;
+inline constexpr std::int64_t kBatchInputs = 128;
 bool HasPanelDotsX86(X86Isa isa, GgmlType weight);
 void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
                   std::int64_t cols, const std::byte* x, std::size_t x_bytes, std::int64_t n,
-                  float* out);
+                  float* out, bool in_place = false);
+
+// HasBatchDots, BatchBytes, QuantizeBatch and BatchDots (rml/quant/dot.h).
+bool HasBatchDotsX86(X86Isa isa, GgmlType weight);
+std::size_t BatchBytesX86(std::int64_t cols, std::int64_t n);
+void QuantizeBatchX86(const float* x, std::int64_t cols, std::int64_t n, std::int64_t i,
+                      std::byte* batch);
+void BatchDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
+                  std::int64_t cols, const std::byte* batch, std::int64_t n, float* out);
 
 // QuantizeRowQ8_0 (rml/quant/dequantize.h) and QuantizeRowQ8_K for CPUs with
 // at least AVX2.

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -256,6 +257,70 @@ TEST_P(VecDotTest, PanelExtremesDoNotOverflow) {
             Quantized(*DotActivationType(type), std::vector<float>(6 * n, sign));
         ExpectPanelMatches(isa, type, w, x, 6, n);
         ExpectPanelMatches(isa, type, w, std::span(x).first(x.size() / 6), 1, n);
+      }
+    }
+  }
+}
+
+// The same for `inputs` rows of floats laid out as a batch.
+void ExpectBatchMatches(internal::X86Isa isa, GgmlType type, std::span<const std::byte> w,
+                        std::span<const float> x, std::size_t inputs) {
+  const GgmlType act = *DotActivationType(type);
+  const auto rows = static_cast<std::size_t>(kDotPanelRows);
+  const std::size_t row_bytes = w.size() / rows;
+  const std::size_t n = x.size() / inputs;
+  const auto cols = static_cast<std::int64_t>(n);
+  const auto count = static_cast<std::int64_t>(inputs);
+  constexpr std::size_t kAlignment = 64;
+  std::vector<std::byte> storage(internal::BatchBytesX86(cols, count) + kAlignment);
+  void* batch = storage.data();
+  std::size_t space = storage.size();
+  ASSERT_NE(std::align(kAlignment, storage.size() - kAlignment, batch, space), nullptr);
+  for (std::int64_t i = 0; i < count; ++i) {
+    internal::QuantizeBatchX86(x.data() + i * cols, cols, count, i, static_cast<std::byte*>(batch));
+  }
+  std::vector<float> out(inputs * rows);
+  internal::BatchDotsX86(isa, type, w.data(), row_bytes, cols, static_cast<std::byte*>(batch),
+                         count, out.data());
+  for (std::size_t i = 0; i < inputs; ++i) {
+    const std::vector<std::byte> xi =
+        Quantized(act, std::vector<float>(x.begin() + static_cast<std::ptrdiff_t>(i * n),
+                                          x.begin() + static_cast<std::ptrdiff_t>((i + 1) * n)));
+    for (std::size_t r = 0; r < rows; ++r) {
+      const std::span<const std::byte> wr = w.subspan(r * row_bytes, row_bytes);
+      EXPECT_NEAR(out[i * rows + r], VecDotRef(type, wr.data(), xi.data(), cols),
+                  1e-6 * Magnitude(type, wr, act, xi, n) + 1e-6)
+          << GgmlTypeName(type) << " input " << i << " of " << inputs << " row " << r
+          << " on instruction set " << static_cast<int>(isa);
+    }
+  }
+}
+
+TEST_P(VecDotTest, BatchMatchesReference) {
+  const GgmlType type = GetParam();
+  random::Generator gen(29);
+  constexpr std::size_t kBlocks = 3;
+  const std::size_t n = kBlocks * GgmlBlockElems(type);
+  for (const auto isa : kX86Isas) {
+    if (!internal::HasBatchDotsX86(isa, type)) continue;
+    for (const std::size_t inputs : {1, 2, 3, 5, 7, 8, 9, 12, 13, 16, 17, 32, 33, 47, 100, 128}) {
+      const std::vector<std::byte> w = RandomWeights(type, 16 * kBlocks, gen);
+      ExpectBatchMatches(isa, type, w, RandomFloats(inputs * n, gen), inputs);
+    }
+  }
+}
+
+TEST_P(VecDotTest, BatchExtremesDoNotOverflow) {
+  const GgmlType type = GetParam();
+  const std::size_t n = GgmlBlockElems(type);
+  for (const auto isa : kX86Isas) {
+    if (!internal::HasBatchDotsX86(isa, type)) continue;
+    for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
+      const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
+      for (const float sign : {-1.0f, 1.0f}) {
+        for (const std::size_t inputs : {4, 40}) {
+          ExpectBatchMatches(isa, type, w, std::vector<float>(inputs * n, sign), inputs);
+        }
       }
     }
   }

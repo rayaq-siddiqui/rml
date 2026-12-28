@@ -52,9 +52,30 @@ bool HasPanelDots(GgmlType weight);
 // out[i * kDotPanelRows + r] = VecDot of weight row r and input i, up to f32
 // rounding, for kDotPanelRows rows `row_bytes` apart and `n` inputs `x_bytes`
 // apart, `cols` elements each. A handful of inputs or more get the rows
-// rearranged for them; fewer read the rows in place.
+// rearranged for them; fewer read the rows in place. `in_place` reads them in
+// place for any n, which makes each output the same to the bit as with n = 1.
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-               const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
+               const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out,
+               bool in_place = false);
+
+// Up to kDotBatchInputs inputs quantized as DotActivationType(weight) and laid
+// out for BatchDots, the fastest way to multiply several inputs by one matrix
+// where HasBatchDots(weight).
+inline constexpr std::int64_t kDotBatchInputs = 128;
+bool HasBatchDots(GgmlType weight);
+
+// Bytes of a batch of `n` inputs of `cols` elements.
+std::size_t BatchBytes(std::int64_t cols, std::int64_t n);
+
+// Quantizes input `i` of `n` into `batch`, which must be aligned to 64 bytes.
+// Different inputs may be written from different threads.
+void QuantizeBatch(const float* x, std::int64_t cols, std::int64_t n, std::int64_t i,
+                   std::byte* batch);
+
+// PanelDots for the inputs of a batch. Each output is the same to the bit
+// whatever the batch's size.
+void BatchDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
+               const std::byte* batch, std::int64_t n, float* out);
 
 // The definition: each element decoded on its own, exactly as the block
 // format describes it, with the same int32 block sums and float combination.
