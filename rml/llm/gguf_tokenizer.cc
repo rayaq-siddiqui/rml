@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
 #include "rml/io/gguf.h"
 #include "rml/llm/pretokenizer.h"
 #include "rml/llm/tokenizer.h"
@@ -83,14 +84,21 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
       return InvalidArgumentError("tokenizer.ggml.merges is not an array of strings");
     }
     const std::vector<std::string>& merges = value.strings;  // Too many to copy.
-    spec.merges.reserve(merges.size());
     for (const std::string& merge : merges) {
-      const std::size_t space = merge.find(' ', 1);
-      if (space == std::string::npos) {
+      if (merge.find(' ', 1) == std::string::npos) {
         return InvalidArgumentError("GGUF merge \"" + merge + "\" has no space");
       }
-      spec.merges.emplace_back(merge.substr(0, space), merge.substr(space + 1));
     }
+    spec.merges.resize(merges.size());
+    ParallelFor(0, static_cast<std::int64_t>(merges.size()), /*grain=*/4096,
+                [&](std::int64_t begin, std::int64_t end) {
+                  for (auto i = static_cast<std::size_t>(begin); i < static_cast<std::size_t>(end);
+                       ++i) {
+                    const std::size_t space = merges[i].find(' ', 1);
+                    spec.merges[i].first.assign(merges[i], 0, space);
+                    spec.merges[i].second.assign(merges[i], space + 1);
+                  }
+                });
   }
 
   auto token_id = [&](const char* key) -> Expected<std::optional<TokenId>> {

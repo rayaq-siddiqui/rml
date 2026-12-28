@@ -17,6 +17,7 @@
 
 #include "rml/core/check.h"
 #include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
 #include "rml/llm/pretokenizer.h"
 #include "rml/llm/unicode.h"
 
@@ -169,18 +170,32 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
   for (std::size_t i = 0; i < n; ++i) t.InsertToken(static_cast<TokenId>(i));
 
   if (!s.merges.empty()) t.merge_slots_.resize(TableSize(s.merges.size()));
-  std::string joined;
-  for (std::size_t i = 0; i < s.merges.size(); ++i) {
-    const auto& [left, right] = s.merges[i];
-    joined.assign(left).append(right);
-    const std::optional<TokenId> a = t.FindToken(left);
-    const std::optional<TokenId> b = t.FindToken(right);
-    const std::optional<TokenId> merged = t.FindToken(joined);
-    if (!a || !b || !merged) {
-      return InvalidArgumentError("tokenizer merge \"" + left + " " + right +
-                                  "\" uses a token outside the vocabulary");
+  // Most of the time goes to looking up both parts and the whole of each rule.
+  struct Rule {
+    TokenId left = -1;
+    TokenId right = -1;
+    TokenId merged = -1;
+  };
+  constexpr std::int64_t kGrain = 4096;
+  std::vector<Rule> rules(s.merges.size());
+  ParallelFor(0, static_cast<std::int64_t>(rules.size()), kGrain,
+              [&](std::int64_t begin, std::int64_t end) {
+                std::string joined;
+                for (auto i = static_cast<std::size_t>(begin); i < static_cast<std::size_t>(end);
+                     ++i) {
+                  const auto& [left, right] = s.merges[i];
+                  joined.assign(left).append(right);
+                  rules[i] = {t.FindToken(left).value_or(-1), t.FindToken(right).value_or(-1),
+                              t.FindToken(joined).value_or(-1)};
+                }
+              });
+  for (std::size_t i = 0; i < rules.size(); ++i) {
+    const Rule& rule = rules[i];
+    if (rule.left < 0 || rule.right < 0 || rule.merged < 0) {
+      return InvalidArgumentError("tokenizer merge \"" + s.merges[i].first + " " +
+                                  s.merges[i].second + "\" uses a token outside the vocabulary");
     }
-    t.InsertMerge(*a, *b, Merge{static_cast<float>(i), *merged});
+    t.InsertMerge(rule.left, rule.right, Merge{static_cast<float>(i), rule.merged});
   }
 
   // A byte-level vocabulary may leave out byte symbols its training data never
@@ -189,6 +204,15 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
   t.byte_tokens_.assign(256, -1);
 
   t.token_bytes_.resize(n);
+  if (s.kind == TokenizerKind::kByteLevelBpe) {
+    ParallelFor(0, static_cast<std::int64_t>(n), kGrain, [&](std::int64_t begin, std::int64_t end) {
+      for (auto i = static_cast<std::size_t>(begin); i < static_cast<std::size_t>(end); ++i) {
+        if (s.types[i] != TokenType::kControl && s.types[i] != TokenType::kUserDefined) {
+          AppendSpelledBytes(s.tokens[i], t.token_bytes_[i]);
+        }
+      }
+    });
+  }
   for (std::size_t i = 0; i < n; ++i) {
     const std::string& text = s.tokens[i];
     const TokenType type = s.types[i];
@@ -208,8 +232,6 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
       } else {
         bytes = ReplaceAll(text, kSpaceMarker, " ");
       }
-    } else {
-      AppendSpelledBytes(text, bytes);
     }
   }
   std::stable_sort(t.specials_.begin(), t.specials_.end(), [&s](TokenId a, TokenId b) {

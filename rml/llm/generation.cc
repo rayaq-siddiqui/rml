@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -39,7 +40,8 @@ Session::Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<T
       sampler_(std::move(sampler)),
       cache_(std::move(cache)),
       stop_ids_(std::move(stop_ids)),
-      logits_(static_cast<std::size_t>(model.config().vocab_size)) {
+      logits_size_(static_cast<std::size_t>(model.config().vocab_size)) {
+  logits_ = std::make_unique_for_overwrite<float[]>(logits_size_);
   tokens_.reserve(static_cast<std::size_t>(cache_.capacity()));
 }
 
@@ -65,7 +67,8 @@ Status Session::EnableDrafts(std::int64_t max_draft, DecoderLM* model) {
                          ModelDrafter::Create(*model, cache_.capacity(), cache_.dtype()));
   }
   max_draft_ = max_draft;
-  logits_.resize(static_cast<std::size_t>((max_draft + 1) * model_->config().vocab_size));
+  logits_size_ = static_cast<std::size_t>((max_draft + 1) * model_->config().vocab_size);
+  logits_ = std::make_unique_for_overwrite<float[]>(logits_size_);
   draft_.reserve(static_cast<std::size_t>(max_draft));
   hint_.reserve(static_cast<std::size_t>(max_draft));
   pass_.reserve(static_cast<std::size_t>(max_draft + 1));
@@ -135,7 +138,7 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
   stats_.reused_tokens = static_cast<std::int64_t>(reused);
   stats_.prompt_tokens = static_cast<std::int64_t>(prompt.size() - reused);
   const auto vocab = static_cast<std::size_t>(model_->config().vocab_size);
-  const std::span<float> logits = logits_;
+  const std::span<float> logits(logits_.get(), logits_size_);
   RML_RETURN_IF_ERROR(model_->Forward(prompt.subspan(reused), cache_, logits.first(vocab)));
   tokens_.insert(tokens_.end(), prompt.begin() + static_cast<std::ptrdiff_t>(reused), prompt.end());
   stats_.prefill_seconds = SecondsSince(prefill_start);

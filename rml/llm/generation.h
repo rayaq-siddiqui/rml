@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -96,7 +97,10 @@ class Session {
   KvCache cache_;
   std::vector<TokenId> stop_ids_;
   std::vector<TokenId> tokens_;
-  std::vector<float> logits_;  // One row per token of the largest pass.
+  // One row per token of the largest pass. Not cleared, as clearing 40 MB that
+  // a short reply never writes takes longer than starting up.
+  std::unique_ptr<float[]> logits_;
+  std::size_t logits_size_;
   std::int64_t max_draft_ = 0;
   CopyDrafter copy_drafter_;
   std::optional<ModelDrafter> model_drafter_;
