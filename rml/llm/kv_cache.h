@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 #include "rml/core/check.h"
@@ -85,6 +86,15 @@ class KvCache {
   }
   const Float16* ValueF16(std::int64_t layer, std::int64_t position) const {
     return const_cast<KvCache*>(this)->Slot<Float16>(layer, position, 1);
+  }
+  // The stored bytes of the page of keys (which = 0) or values (1) that starts
+  // at `position`, a multiple of page_size(): one row_bytes() row a position.
+  std::span<std::byte> PageRows(std::int64_t layer, std::int64_t position, int which) {
+    RML_DCHECK(position % page_size_ == 0, "not the start of a page");
+    return {Row(layer, position, which), static_cast<std::size_t>(page_size_ * row_bytes_)};
+  }
+  std::span<const std::byte> PageRows(std::int64_t layer, std::int64_t position, int which) const {
+    return const_cast<KvCache*>(this)->PageRows(layer, position, which);
   }
   QuantizedRow KeyI8(std::int64_t layer, std::int64_t position) const {
     return const_cast<KvCache*>(this)->Quantized(layer, position, 0);

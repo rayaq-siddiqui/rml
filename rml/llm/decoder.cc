@@ -158,6 +158,49 @@ Status DecoderLM::LoadLayers() {
   return OkStatus();
 }
 
+std::size_t DecoderLM::WeightBytes() const {
+  std::size_t bytes = output_.data.size();
+  for (const Layer& layer : layers_) {
+    for (const WeightMatrix* w : {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up,
+                                  &layer.down, &layer.router}) {
+      bytes += w->data.size();
+    }
+    if (!layer.expert_gate.empty()) {
+      bytes += Size(config_.num_experts_per_token) *
+               (layer.expert_gate[0].data.size() + layer.expert_up[0].data.size() +
+                layer.expert_down[0].data.size());
+    }
+  }
+  return bytes;
+}
+
+std::uint64_t DecoderLM::Fingerprint() const {
+  std::uint64_t hash = 0xcbf29ce484222325ULL;  // FNV-1a.
+  const auto add = [&hash](const void* data, std::size_t bytes) {
+    const auto* p = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < bytes; ++i) hash = (hash ^ p[i]) * 0x100000001b3ULL;
+  };
+  const auto add_matrix = [&](const WeightMatrix& w) {
+    const std::int64_t shape[] = {static_cast<std::int64_t>(w.type), w.rows, w.cols};
+    add(shape, sizeof(shape));
+    constexpr std::size_t kSample = 256;
+    add(w.data.data(), std::min(kSample, w.data.size()));
+  };
+  const std::int64_t shape[] = {config_.num_layers, config_.num_heads, config_.num_kv_heads,
+                                config_.head_dim, config_.hidden_size};
+  add(shape, sizeof(shape));
+  add(&config_.rope_theta, sizeof(config_.rope_theta));
+  add_matrix(embedding_);
+  for (const Layer& layer : layers_) {
+    add(layer.attn_norm.data(), layer.attn_norm.size() * sizeof(float));
+    for (const WeightMatrix* w :
+         {&layer.q, &layer.k, &layer.v, &layer.o, &layer.gate, &layer.up, &layer.down}) {
+      add_matrix(*w);
+    }
+  }
+  return hash;
+}
+
 Expected<KvCache> DecoderLM::NewCache(std::int64_t max_tokens, DType dtype) const {
   return KvCache::Create(config_, max_tokens, /*page_size=*/16, dtype);
 }
@@ -198,7 +241,7 @@ void DecoderLM::Reserve(std::int64_t n) {
 
 void DecoderLM::Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
                     bool accumulate) {
-  MatMul(w, x, n, y, pool_, ws_.quantized_input, accumulate);
+  MatMul(w, x, n, y, pool_, ws_.quantized_input, accumulate, products_);
 }
 
 Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
@@ -222,6 +265,7 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
   const std::int64_t start = cache.size();
   RML_RETURN_IF_ERROR(cache.Extend(n));
   Reserve(n);
+  products_ = all_logits || n == 1 ? Products::kAsSingles : Products::kFastest;
 
   const std::int64_t hidden = c.hidden_size;
   float* x = ws_.x.data();
@@ -296,7 +340,7 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   float* v = ws_.v.data();
   const WeightMatrix* qkv[] = {&layer.q, &layer.k, &layer.v};
   float* qkv_out[] = {q, k, v};
-  MatMulMany(qkv, ws_.normed.data(), n, qkv_out, pool_, ws_.quantized_input);
+  MatMulMany(qkv, ws_.normed.data(), n, qkv_out, pool_, ws_.quantized_input, products_);
   AddBias(q, n, layer.q_bias);
   AddBias(k, n, layer.k_bias);
   AddBias(v, n, layer.v_bias);
@@ -320,13 +364,13 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   const AttentionShape shape{
       c.num_heads, c.num_kv_heads, head_dim, sliding ? c.sliding_window : std::nullopt,
       c.attention_scale.value_or(1.0f / std::sqrt(static_cast<float>(head_dim)))};
-  Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_);
+  Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_, products_);
   Mul(layer.o, ws_.attn.data(), n, out, /*accumulate=*/true);
 }
 
 void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n, float* out) {
   MatMulGlu(layer.gate, layer.up, config_.activation, ws_.normed.data(), n, ws_.gate.data(), pool_,
-            ws_.quantized_input);
+            ws_.quantized_input, products_);
   Mul(layer.down, ws_.gate.data(), n, out, /*accumulate=*/true);
 }
 

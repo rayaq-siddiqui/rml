@@ -1,10 +1,13 @@
 #include "rml/llm/kv_cache.h"
 
+#include <sys/mman.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -46,9 +49,20 @@ Expected<KvCache> KvCache::Create(const ModelConfig& config, std::int64_t max_to
   }
   const auto rows = static_cast<std::size_t>(cache.num_pages_ * cache.num_layers_ * 2 * page_size);
   const auto row_bytes = static_cast<std::size_t>(cache.row_bytes_);
-  // calloc rather than new[]: large zeroed allocations come straight from
-  // mmap, so pages the cache never reaches cost no memory.
-  cache.arena_.reset(static_cast<std::byte*>(std::calloc(rows, row_bytes)));
+  // Large allocations come straight from mmap, so pages the cache never
+  // reaches cost no memory. Attention hops between rows, a new 4 KiB page
+  // almost every time; with 2 MiB pages, where Linux grants them, it misses
+  // the TLB far less.
+  void* arena = nullptr;
+  constexpr std::size_t kHugePage = std::size_t{2} << 20;
+  if (rows > std::numeric_limits<std::size_t>::max() / row_bytes ||
+      ::posix_memalign(&arena, kHugePage, rows * row_bytes) != 0) {
+    arena = nullptr;
+  }
+#if defined(__linux__)
+  if (arena != nullptr) ::madvise(arena, rows * row_bytes, MADV_HUGEPAGE);
+#endif
+  cache.arena_.reset(static_cast<std::byte*>(arena));
   if (cache.arena_ == nullptr) {
     return OutOfRangeError("cannot reserve a kv cache of " + std::to_string(rows * row_bytes) +
                            " bytes");

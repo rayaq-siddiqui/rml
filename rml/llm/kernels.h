@@ -43,6 +43,11 @@ void DequantizeRow(const WeightMatrix& w, std::int64_t r, std::span<float> out);
 // product (rml/quant/dot.h), or 0 if `w`'s type has none.
 std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n);
 
+// How products over several inputs round. kFastest may order the f32 additions
+// of a block of inputs its own way; kAsSingles gives every output the bits a
+// call with just that input would.
+enum class Products { kFastest, kAsSingles };
+
 // y[n, w.rows] = x[n, w.cols] · wᵀ, parallel over the rows of `w`; the call
 // never allocates. When `scratch` holds QuantizedInputBytes(w, n) > 0 bytes,
 // `x` is quantized into it to int8 and each output is an integer dot product
@@ -51,13 +56,15 @@ std::size_t QuantizedInputBytes(const WeightMatrix& w, std::int64_t n);
 // input, so prefill does not re-read the weights per token. With
 // `accumulate`, y += x · wᵀ: a residual add folded into the product.
 void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
-            std::span<std::byte> scratch = {}, bool accumulate = false);
+            std::span<std::byte> scratch = {}, bool accumulate = false,
+            Products products = Products::kFastest);
 
 // ys[i] = x · ws[i]ᵀ for weights sharing an input width (a layer's q, k and v):
 // the input is quantized once and every row of every matrix goes to the pool
 // in one dispatch. Equal to one MatMul per matrix.
 void MatMulMany(std::span<const WeightMatrix* const> ws, const float* x, std::int64_t n,
-                std::span<float* const> ys, ThreadPool* pool, std::span<std::byte> scratch = {});
+                std::span<float* const> ys, ThreadPool* pool, std::span<std::byte> scratch = {},
+                Products products = Products::kFastest);
 
 // The nonlinearity of a gated feed-forward network: SiLU makes SwiGLU (Llama,
 // Qwen), GELU's tanh approximation makes GeGLU (Gemma).
@@ -68,7 +75,7 @@ enum class GluActivation { kSilu, kGeluTanh };
 // to two MatMuls and Glu.
 void MatMulGlu(const WeightMatrix& gate, const WeightMatrix& up, GluActivation activation,
                const float* x, std::int64_t n, float* y, ThreadPool* pool,
-               std::span<std::byte> scratch = {});
+               std::span<std::byte> scratch = {}, Products products = Products::kFastest);
 // The definition: expand a whole row, then take the dot products.
 void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y);
 

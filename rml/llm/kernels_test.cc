@@ -188,6 +188,30 @@ TEST(QuantizedMatMulTest, KQuantBatchesEqualOneInputAtATime) {
   }
 }
 
+TEST(QuantizedMatMulTest, AsSinglesGivesEveryInputItsOwnBits) {
+  constexpr std::int64_t kRows = 37;
+  constexpr std::int64_t kCols = 544;
+  constexpr std::int64_t kInputs = 33;
+  const std::vector<float> x = RandomValues(kInputs * kCols, 4);
+  ThreadPool pool(4);
+  for (const GgmlType type : {GgmlType::kF16, GgmlType::kQ8_0, GgmlType::kQ4_0}) {
+    const std::vector<std::byte> bytes = Encode(type, RandomValues(kRows * kCols, 3));
+    Expected<WeightMatrix> w = MakeWeightMatrix(type, kRows, kCols, bytes);
+    ASSERT_TRUE(w.has_value()) << w.status().message();
+    std::vector<std::byte> scratch(QuantizedInputBytes(*w, kInputs));
+    std::vector<float> singles(static_cast<std::size_t>(kInputs * kRows), NAN);
+    for (std::int64_t t = 0; t < kInputs; ++t) {
+      MatMul(*w, x.data() + t * kCols, 1, singles.data() + t * kRows, &pool, scratch);
+    }
+    for (const std::int64_t n : {2, 3, 4, 7, 33}) {
+      std::vector<float> y(static_cast<std::size_t>(n * kRows), NAN);
+      MatMul(*w, x.data(), n, y.data(), &pool, scratch, /*accumulate=*/false, Products::kAsSingles);
+      EXPECT_EQ(y, std::vector<float>(singles.begin(), singles.begin() + n * kRows))
+          << quant::GgmlTypeName(type) << " " << n;
+    }
+  }
+}
+
 TEST(QuantizedMatMulTest, FallsBackWithoutEnoughScratch) {
   const std::vector<std::byte> bytes = Encode(GgmlType::kQ8_0, RandomValues(4 * 64, 5));
   Expected<WeightMatrix> w = MakeWeightMatrix(GgmlType::kQ8_0, 4, 64, bytes);

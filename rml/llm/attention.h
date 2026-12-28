@@ -19,6 +19,7 @@
 #include <optional>
 
 #include "rml/core/thread_pool.h"
+#include "rml/llm/kernels.h"
 #include "rml/llm/kv_cache.h"
 
 namespace rml::llm {
@@ -38,9 +39,11 @@ inline constexpr std::int64_t kMaxAttentionHeadDim = 512;
 
 // `q` and `out` are [n, num_heads * head_dim]; positions start .. start + n - 1
 // of `layer` must already be in `cache`. Parallel over (kv head, query) pairs;
-// never allocates.
+// never allocates. `products` says whether a block of queries may round its own
+// way or each must come out as it would alone.
 void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t layer, const float* q,
-            std::int64_t n, std::int64_t start, float* out, ThreadPool* pool);
+            std::int64_t n, std::int64_t start, float* out, ThreadPool* pool,
+            Products products = Products::kFastest);
 
 // The definition: every score, then a softmax, then the weighted sum of values.
 void AttendRef(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,

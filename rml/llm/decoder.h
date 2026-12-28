@@ -59,6 +59,15 @@ class DecoderLM {
   const WeightSource& weights() const { return weights_; }
   // Defaults to ThreadPool::Default(); nullptr runs on the calling thread.
   void set_thread_pool(ThreadPool* pool) { pool_ = pool; }
+  ThreadPool* thread_pool() const { return pool_; }
+
+  // Bytes of weights a one-token pass reads, not counting the experts a
+  // mixture leaves out.
+  std::size_t WeightBytes() const;
+
+  // A hash of the architecture and of a sample of every matrix, to tell
+  // whether cached keys and values came from the same weights.
+  std::uint64_t Fingerprint() const;
 
   // f16 entries by default: half the memory, and logits within about 1e-2
   // of an f32 cache's. kI8 takes about half again, at a few percent.
@@ -66,7 +75,9 @@ class DecoderLM {
 
   // Runs `tokens` at positions cache.size() onward, appending their keys and
   // values to `cache`. Writes the last token's vocab_size logits, or every
-  // token's (row-major, tokens.size() * vocab_size) when `all_logits`.
+  // token's (row-major, tokens.size() * vocab_size) when `all_logits`; those
+  // are the same to the bit as from passes over one token at a time, so
+  // checking guesses together never changes what the model says.
   // InvalidArgument for an empty input, an out-of-range id or a wrongly sized
   // `logits`; OutOfRange, changing nothing, when the cache is full.
   Status Forward(std::span<const TokenId> tokens, KvCache& cache, std::span<float> logits,
@@ -127,6 +138,7 @@ class DecoderLM {
   std::vector<Layer> layers_;
   ThreadPool* pool_ = &ThreadPool::Default();
   Workspace ws_;
+  Products products_ = Products::kFastest;  // Of the pass being run.
 };
 
 }  // namespace rml::llm

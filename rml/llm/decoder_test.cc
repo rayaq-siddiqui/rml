@@ -97,6 +97,39 @@ TEST_P(DecoderGoldenTest, DecodingTokenByTokenMatchesReference) {
   }
 }
 
+// What checking guesses together relies on.
+TEST_P(DecoderGoldenTest, LogitsHaveTheSameBitsHoweverTokensAreGrouped) {
+  Expected<DecoderLM> model = DecoderLM::Load(std::string(kDir) + GetParam().file);
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const std::vector<TokenId> tokens = ReadExpected(GetParam().variant, GetParam().weights).tokens;
+  const auto vocab = static_cast<std::size_t>(model->config().vocab_size);
+  for (DType dtype : {DType::kF32, DType::kF16, DType::kI8}) {
+    Expected<KvCache> singles = model->NewCache(64, dtype);
+    ASSERT_TRUE(singles.has_value());
+    std::vector<float> expected(tokens.size() * vocab);
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+      ASSERT_TRUE(model
+                      ->Forward(std::span<const TokenId>(tokens).subspan(i, 1), *singles,
+                                std::span<float>(expected).subspan(i * vocab, vocab))
+                      .ok());
+    }
+    for (std::size_t group : {2u, 3u, 5u, 7u, 64u}) {
+      Expected<KvCache> cache = model->NewCache(64, dtype);
+      ASSERT_TRUE(cache.has_value());
+      std::vector<float> logits(expected.size());
+      for (std::size_t i = 0; i < tokens.size(); i += group) {
+        const std::size_t n = std::min(group, tokens.size() - i);
+        ASSERT_TRUE(model
+                        ->Forward(std::span<const TokenId>(tokens).subspan(i, n), *cache,
+                                  std::span<float>(logits).subspan(i * vocab, n * vocab),
+                                  /*all_logits=*/true)
+                        .ok());
+      }
+      EXPECT_EQ(logits, expected) << "groups of " << group << ", " << DTypeName(dtype);
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Models, DecoderGoldenTest,
     testing::Values(Case{"llama", "llama", "f16"}, Case{"llama", "llama.gguf", "f16"},

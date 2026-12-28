@@ -125,6 +125,32 @@ const float* HeadRow(const KvCache& cache, std::int64_t layer, std::int64_t posi
   }
 }
 
+// Fetches what HeadRow will read a few keys on. A head's rows lie a whole
+// kv_size apart, too far for the hardware to guess, and the cache of a few
+// hundred tokens no longer fits in L2: without this, attention takes twice as
+// long as its arithmetic.
+template <class T>
+void PrefetchHeadRow(const KvCache& cache, std::int64_t layer, std::int64_t position, int which,
+                     std::int64_t offset, std::int64_t n) {
+  constexpr std::int64_t kAhead = 8;
+  if (position + kAhead >= cache.size()) return;
+  const T* row = nullptr;
+  if constexpr (std::is_same_v<T, float>) {
+    row = which == 0 ? cache.Key(layer, position + kAhead) : cache.Value(layer, position + kAhead);
+  } else if constexpr (std::is_same_v<T, Float16>) {
+    row = which == 0 ? cache.KeyF16(layer, position + kAhead)
+                     : cache.ValueF16(layer, position + kAhead);
+  } else {
+    row = (which == 0 ? cache.KeyI8(layer, position + kAhead)
+                      : cache.ValueI8(layer, position + kAhead))
+              .values;
+  }
+  const char* bytes = reinterpret_cast<const char*>(row + offset);
+  for (std::size_t line = 0; line < static_cast<std::size_t>(n) * sizeof(T); line += 64) {
+    __builtin_prefetch(bytes + line);
+  }
+}
+
 // One kv head against one query's group of heads, keys taken kTile at a time.
 //
 // The tile's scores sit in a [group, kTile] stack array; the running output
@@ -153,6 +179,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
   for (std::int64_t begin = WindowStart(shape, pos); begin <= pos; begin += kTile) {
     const std::int64_t len = std::min(kTile, pos + 1 - begin);
     for (std::int64_t t = 0; t < len; ++t) {
+      PrefetchHeadRow<T>(cache, layer, begin + t, 0, kv_offset, head_dim);
       const float* k = HeadRow<T>(cache, layer, begin + t, 0, kv_offset, head_dim, row);
       for (std::int64_t g = 0; g < group; ++g) {
         scores[g][t] = Dot(q + g * head_dim, k, head_dim) * shape.scale;
@@ -174,6 +201,7 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
       }
     }
     for (std::int64_t t = 0; t < len; ++t) {
+      PrefetchHeadRow<T>(cache, layer, begin + t, 1, kv_offset, head_dim);
       const float* v = HeadRow<T>(cache, layer, begin + t, 1, kv_offset, head_dim, row);
       for (std::int64_t g = 0; g < group; ++g) {
         Axpy(scores[g][t], v, acc + g * head_dim, head_dim);
@@ -291,7 +319,7 @@ void CheckShape(const AttentionShape& shape, const KvCache& cache, std::int64_t 
 }  // namespace
 
 void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t layer, const float* q,
-            std::int64_t n, std::int64_t start, float* out, ThreadPool* pool) {
+            std::int64_t n, std::int64_t start, float* out, ThreadPool* pool, Products products) {
   CheckShape(shape, cache, n, start);
   const std::int64_t group = shape.num_heads / shape.num_kv_heads;
   RML_CHECK(group <= kMaxAttentionGroup, "query group too large");
@@ -301,7 +329,7 @@ void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t laye
   const auto group_fn = cache.dtype() == DType::kF16  ? &AttendGroup<Float16>
                         : cache.dtype() == DType::kI8 ? &AttendGroup<std::int8_t>
                                                       : &AttendGroup<float>;
-  if (n >= kMinBlockQueries) {
+  if (n >= kMinBlockQueries && products == Products::kFastest) {
     const auto block_fn = cache.dtype() == DType::kF16  ? &AttendQueries<Float16>
                           : cache.dtype() == DType::kI8 ? &AttendQueries<std::int8_t>
                                                         : &AttendQueries<float>;
