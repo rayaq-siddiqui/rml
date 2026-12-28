@@ -4,6 +4,7 @@
 //   rml-chat models/qwen2.5-0.5b-instruct-q8_0.gguf --temp 0.7
 //   rml-chat models/SmolLM2-135M-Instruct -p "Name three colours."
 //   rml-chat models/SmolLM2-360M-Instruct --draft models/SmolLM2-135M-Instruct
+//   rml-chat models/Qwen3-8B-Q4_K_M.gguf --cache-dir ~/.cache/rml-chat
 //
 // Lines typed at the prompt are user turns; "/reset" starts over and an empty
 // line or end of input quits.
@@ -27,9 +28,9 @@
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/llm/chat_template.h"
+#include "rml/llm/decoder.h"
 #include "rml/llm/generation.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 
 namespace {
 
@@ -52,16 +53,23 @@ MODEL is a .gguf file or a Hugging Face directory (config.json,
   --kv TYPE              KV cache entries: f32, f16 or i8 (default f16)
   --max-tokens N         reply length limit (default 512)
   --threads N            (default: all cores)
-  --draft MODEL          a smaller model with the same tokenizer, for
-                         speculative decoding
-  --draft-tokens N       tokens drafted per round (default 4)
+  --draft MODEL          a smaller model with the same tokenizer that guesses
+                         the next tokens for MODEL to check, which changes the
+                         speed and not the reply; "none", or "auto" (default)
+                         for a .gguf next to MODEL with its token table and at
+                         most a quarter of its size
+  --draft-tokens N       most tokens checked in one pass (default 32); 0 turns
+                         guessing off
+  --cache-dir DIR        keep what the model has read in DIR, so that a later
+                         run whose prompt begins the same way starts from
+                         there. Holds the conversations' text and up to 4 GiB
 )";
 
 struct Flags {
   std::string model;
   std::optional<std::string> prompt;
   std::optional<std::string> format;
-  std::optional<std::string> draft;
+  std::string draft = "auto";
   int threads = 0;
   rml::chat::ChatOptions options;
 };
@@ -142,7 +150,9 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
     } else if (arg == "--max-tokens") {
       ok = ParseNumber(value, flags.options.max_new_tokens);
     } else if (arg == "--draft") {
-      flags.draft = std::string(value);
+      flags.draft = value;
+    } else if (arg == "--cache-dir") {
+      flags.options.cache_directory = value;
     } else if (arg == "--draft-tokens") {
       ok = ParseNumber(value, flags.options.num_draft);
     } else if (arg == "--threads") {
@@ -162,8 +172,7 @@ std::optional<Flags> ParseFlags(int argc, char** argv) {
   return flags;
 }
 
-void PrintStats(const rml::llm::GenerationStats& stats,
-                const std::optional<rml::llm::SpeculativeStats>& speculative) {
+void PrintStats(const rml::llm::GenerationStats& stats) {
   const double prefill_rate = stats.prefill_seconds > 0
                                   ? static_cast<double>(stats.prompt_tokens) / stats.prefill_seconds
                                   : 0.0;
@@ -174,14 +183,12 @@ void PrintStats(const rml::llm::GenerationStats& stats,
       stderr, "[prompt %lld tokens (%lld cached), %.1f tok/s | reply %lld tokens, %.1f tok/s]\n",
       static_cast<long long>(stats.prompt_tokens), static_cast<long long>(stats.reused_tokens),
       prefill_rate, static_cast<long long>(stats.generated_tokens), decode_rate);
-  if (speculative && speculative->drafted_tokens > 0) {
-    std::fprintf(stderr, "[draft: %lld of %lld tokens accepted (%.0f%%), %.2f tokens per round]\n",
-                 static_cast<long long>(speculative->accepted_tokens),
-                 static_cast<long long>(speculative->drafted_tokens),
-                 100.0 * static_cast<double>(speculative->accepted_tokens) /
-                     static_cast<double>(speculative->drafted_tokens),
-                 static_cast<double>(speculative->generated_tokens) /
-                     static_cast<double>(speculative->rounds));
+  if (stats.drafted_tokens > 0) {
+    std::fprintf(stderr, "[%lld of %lld guesses held, %.2f tokens per pass]\n",
+                 static_cast<long long>(stats.accepted_tokens),
+                 static_cast<long long>(stats.drafted_tokens),
+                 static_cast<double>(stats.passes + stats.accepted_tokens) /
+                     static_cast<double>(stats.passes));
   }
 }
 
@@ -193,7 +200,10 @@ bool Answer(rml::chat::Chat& chat, const std::string& message) {
     std::cerr << "rml-chat: " << reply.status().ToString() << "\n";
     return false;
   }
-  PrintStats(chat.stats(), chat.speculative_stats());
+  PrintStats(chat.stats());
+  if (!chat.cache_status().ok()) {
+    std::cerr << "rml-chat: " << chat.cache_status().ToString() << "\n";
+  }
   return true;
 }
 
@@ -211,9 +221,9 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::optional<rml::chat::ChatModel> draft;
-  if (flags->draft) {
+  if (flags->draft != "auto" && flags->draft != "none") {
     rml::Expected<rml::chat::ChatModel> loaded = rml::chat::LoadChatModel(
-        *flags->draft, std::string(rml::llm::ChatFormatName(model->format)));
+        flags->draft, std::string(rml::llm::ChatFormatName(model->format)));
     if (!loaded.has_value()) {
       std::cerr << "rml-chat: draft: " << loaded.status().ToString() << "\n";
       return 1;
@@ -230,8 +240,18 @@ int main(int argc, char** argv) {
       draft->model.set_thread_pool(pool.get());
     }
   }
+  std::optional<rml::llm::DecoderLM> found;
+  rml::chat::ChatOptions options = flags->options;
+  if (flags->draft == "auto") {
+    options.find_draft = [&]() -> rml::llm::DecoderLM* {
+      found = rml::chat::FindDraftModel(flags->model, model->vocabulary);
+      if (!found) return nullptr;
+      if (pool) found->set_thread_pool(pool.get());
+      return &*found;
+    };
+  }
   rml::Expected<rml::chat::Chat> chat =
-      rml::chat::Chat::Create(*model, flags->options, draft ? &*draft : nullptr);
+      rml::chat::Chat::Create(*model, options, draft ? &*draft : nullptr);
   if (!chat.has_value()) {
     std::cerr << "rml-chat: " << chat.status().ToString() << "\n";
     return 1;

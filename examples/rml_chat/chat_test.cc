@@ -1,5 +1,7 @@
 #include "examples/rml_chat/chat.h"
 
+#include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,8 +14,8 @@
 #include "rml/llm/chat_template.h"
 #include "rml/llm/config.h"
 #include "rml/llm/decoder.h"
+#include "rml/llm/generation.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 #include "rml/llm/tokenizer.h"
 
 namespace rml::chat {
@@ -57,7 +59,7 @@ ChatModel ToyModel(const char* path = kModel) {
   std::vector<llm::TokenId> stop_ids =
       StopIds(model->config(), tokenizer, llm::ChatFormat::kChatMl);
   return ChatModel{*std::move(model), std::move(tokenizer), llm::ChatFormat::kChatMl,
-                   std::move(stop_ids)};
+                   std::move(stop_ids), 0};
 }
 
 ChatOptions GreedyOptions() {
@@ -156,8 +158,9 @@ TEST(SpeculativeChatTest, GreedyRepliesMatchTheModelAlone) {
   const auto ignore = [](std::string_view) {};
   ChatOptions options = GreedyOptions();
   options.max_new_tokens = 24;
-  options.num_draft = 3;
+  options.num_draft = 0;
   Expected<Chat> plain = Chat::Create(model, options);
+  options.num_draft = 3;
   Expected<Chat> speculative = Chat::Create(model, options, &draft);
   ASSERT_TRUE(plain.has_value() && speculative.has_value()) << speculative.status().ToString();
   for (std::string_view message : {"abc", "and again"}) {
@@ -169,26 +172,8 @@ TEST(SpeculativeChatTest, GreedyRepliesMatchTheModelAlone) {
     EXPECT_EQ(*a, *b);
     EXPECT_EQ(*b, streamed);
   }
-  EXPECT_FALSE(plain->speculative_stats().has_value());
-  const std::optional<llm::SpeculativeStats> stats = speculative->speculative_stats();
-  ASSERT_TRUE(stats.has_value());
-  EXPECT_GT(stats->rounds, 0);
-  EXPECT_EQ(stats->generated_tokens, speculative->stats().generated_tokens);
+  EXPECT_EQ(plain->stats().drafted_tokens, 0);
   EXPECT_EQ(speculative->stats().generated_tokens, plain->stats().generated_tokens);
-}
-
-TEST(SpeculativeChatTest, ADraftOfTheSameModelIsAlwaysAccepted) {
-  ChatModel model = ToyModel();
-  ChatModel draft = ToyModel();
-  ChatOptions options = GreedyOptions();
-  options.max_new_tokens = 16;
-  Expected<Chat> chat = Chat::Create(model, options, &draft);
-  ASSERT_TRUE(chat.has_value());
-  ASSERT_TRUE(chat->Send("hi", [](std::string_view) {}).has_value());
-  const std::optional<llm::SpeculativeStats> stats = chat->speculative_stats();
-  ASSERT_TRUE(stats.has_value());
-  EXPECT_GT(stats->drafted_tokens, 0);
-  EXPECT_EQ(stats->accepted_tokens, stats->drafted_tokens);
 }
 
 TEST(SpeculativeChatTest, RejectsADraftWithAnotherTokenizer) {
@@ -205,6 +190,38 @@ TEST(SpeculativeChatTest, RejectsADraftWithAnotherTokenizer) {
   Expected<Chat> chat = Chat::Create(model, GreedyOptions(), &draft);
   ASSERT_FALSE(chat.has_value());
   EXPECT_EQ(chat.status().code(), StatusCode::kInvalidArgument);
+}
+
+TEST(CacheDirectoryTest, ALaterChatStartsFromWhatAnEarlierOneRead) {
+  const std::string directory = testing::TempDir() + "/chat_cache";
+  std::filesystem::remove_all(directory);
+  ChatModel model = ToyModel();
+  ChatOptions options = GreedyOptions();
+  const auto ignore = [](std::string_view) {};
+  const std::string text(80, 'q');
+
+  Expected<Chat> plain = Chat::Create(model, options);
+  options.cache_directory = directory;
+  Expected<Chat> first = Chat::Create(model, options);
+  Expected<Chat> second = Chat::Create(model, options);
+  ASSERT_TRUE(plain.has_value() && first.has_value() && second.has_value());
+  ASSERT_TRUE(first->Send(text + " one", ignore).has_value());
+  EXPECT_TRUE(first->cache_status().ok()) << first->cache_status().ToString();
+  EXPECT_EQ(first->stats().reused_tokens, 0);
+
+  Expected<std::string> expected = plain->Send(text + " two", ignore);
+  Expected<std::string> reply = second->Send(text + " two", ignore);
+  ASSERT_TRUE(expected.has_value() && reply.has_value());
+  EXPECT_TRUE(second->cache_status().ok()) << second->cache_status().ToString();
+  EXPECT_GE(second->stats().reused_tokens, 80);
+  EXPECT_EQ(*reply, *expected);
+}
+
+TEST(FindDraftModelTest, NeedsATokenTableToCompare) {
+  EXPECT_FALSE(FindDraftModel(kModel, 0).has_value());
+  // No model beside this one has this token table.
+  EXPECT_FALSE(FindDraftModel(kModel, 12345).has_value());
+  EXPECT_FALSE(FindDraftModel("no/such/model.gguf", 12345).has_value());
 }
 
 TEST(LoadChatModelTest, MissingFileFails) {

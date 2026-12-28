@@ -2,15 +2,15 @@
 #define EXAMPLES_RML_CHAT_CHAT_H_
 
 // The logic behind rml-chat: load a model with its tokenizer and prompt
-// format, then hold a conversation one user message at a time, optionally
-// with a small draft model for speculative decoding.
+// format, then hold a conversation one user message at a time, with a small
+// draft model to speed replies up and a directory of KV caches to not read
+// the same text twice.
 
 #include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 #include "rml/core/dtype.h"
@@ -19,8 +19,8 @@
 #include "rml/llm/config.h"
 #include "rml/llm/decoder.h"
 #include "rml/llm/generation.h"
+#include "rml/llm/prefix_store.h"
 #include "rml/llm/sampler.h"
-#include "rml/llm/speculative.h"
 #include "rml/llm/tokenizer.h"
 
 namespace rml::chat {
@@ -32,6 +32,8 @@ struct ChatModel {
   // End of sequence or end of turn: the tokenizer's and config's EOS ids and
   // the format's turn terminator.
   std::vector<llm::TokenId> stop_ids;
+  // A hash of a GGUF file's token table, 0 for other formats.
+  std::uint64_t vocabulary = 0;
 };
 
 // A .gguf file or a Hugging Face directory (config.json, safetensors,
@@ -45,22 +47,31 @@ Expected<ChatModel> LoadChatModel(const std::string& path,
 std::vector<llm::TokenId> StopIds(const llm::ModelConfig& config, const llm::Tokenizer& tokenizer,
                                   llm::ChatFormat format);
 
+// The smallest .gguf file next to `path` that can draft for the model in it:
+// at most a quarter of its size, with the same token table. Nullopt if there is
+// none, or the model is not a GGUF file.
+std::optional<llm::DecoderLM> FindDraftModel(const std::string& path, std::uint64_t vocabulary);
+
 struct ChatOptions {
   llm::SamplerConfig sampler;
   std::int64_t context_size = 4096;
   DType kv_dtype = DType::kF16;
   std::int64_t max_new_tokens = 512;
   std::string system_prompt;
-  // Tokens the draft model guesses per round, when there is one.
-  std::int64_t num_draft = 4;
+  // The most tokens guessed and checked in one pass; 0 turns guessing off.
+  std::int64_t num_draft = 32;
+  // Finds a draft model when a reply first wants one, if Create gets none.
+  std::function<llm::DecoderLM*()> find_draft = nullptr;
+  // Where to keep what was read, for later conversations that begin the same
+  // way; empty for nowhere.
+  std::string cache_directory;
 };
 
 class Chat {
  public:
-  // `model` and `draft` must outlive the chat. With a draft model, replies
-  // come from speculative decoding: the same distribution (with greedy
-  // sampling, the same text) at a different speed. InvalidArgument if the
-  // draft's tokenizer differs from the model's.
+  // `model` and `draft` must outlive the chat. The draft model changes the
+  // speed of replies, not what they say. InvalidArgument if its tokenizer
+  // differs from the model's.
   static Expected<Chat> Create(ChatModel& model, const ChatOptions& options,
                                ChatModel* draft = nullptr);
 
@@ -71,23 +82,23 @@ class Chat {
                              const std::function<void(std::string_view)>& on_text);
 
   const std::vector<llm::ChatMessage>& messages() const { return messages_; }
-  // Of the last reply. With a draft model, prefill_seconds runs to the first
-  // token and reused_tokens is not reported.
-  const llm::GenerationStats& stats() const { return stats_; }
-  // Of the last reply, with a draft model.
-  std::optional<llm::SpeculativeStats> speculative_stats() const;
+  // Of the last reply.
+  const llm::GenerationStats& stats() const { return session_.stats(); }
+  // Whether the last reply's context was read from and saved to the cache
+  // directory without trouble. Trouble costs time, not the reply.
+  const Status& cache_status() const { return cache_status_; }
   // Back to just the system prompt.
   void Reset();
 
  private:
-  using AnySession = std::variant<llm::Session, llm::SpeculativeSession>;
-
-  Chat(ChatModel& model, const ChatOptions& options, AnySession session);
+  Chat(ChatModel& model, const ChatOptions& options, llm::Session session,
+       std::optional<llm::PrefixStore> store);
 
   ChatModel* model_;
   ChatOptions options_;
-  AnySession session_;
-  llm::GenerationStats stats_;
+  llm::Session session_;
+  std::optional<llm::PrefixStore> store_;
+  Status cache_status_;
   std::vector<llm::ChatMessage> messages_;
 };
 
