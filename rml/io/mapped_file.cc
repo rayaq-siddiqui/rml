@@ -5,6 +5,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -41,6 +43,23 @@ Expected<std::shared_ptr<const MappedFile>> MappedFile::Open(const std::string& 
   // The mapping stays valid after the descriptor is closed.
   ::close(fd);
   return std::shared_ptr<const MappedFile>(new MappedFile(path, data, size));
+}
+
+void MappedFile::Populate(std::atomic<std::size_t>& next) const {
+#if defined(__linux__)
+  constexpr int kPopulateRead = 22;  // MADV_POPULATE_READ, missing from older headers.
+  constexpr std::size_t kStep = std::size_t{16} << 20;
+  for (;;) {
+    const std::size_t offset = next.fetch_add(kStep);
+    if (offset >= size_) return;
+    if (::madvise(const_cast<std::byte*>(data_) + offset, std::min(kStep, size_ - offset),
+                  kPopulateRead) != 0) {
+      return;
+    }
+  }
+#else
+  (void)next;
+#endif
 }
 
 MappedFile::~MappedFile() {

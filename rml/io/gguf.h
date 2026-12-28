@@ -125,6 +125,7 @@ class GgufReader {
   // Tensor table in file order.
   const std::vector<GgufTensorInfo>& tensors() const { return tensors_; }
   Expected<GgufTensorInfo> Info(const std::string& name) const;
+  const std::shared_ptr<const MappedFile>& file() const { return file_; }
   // The raw mapped bytes of a tensor, for any known type.
   Expected<std::span<const std::byte>> Bytes(const std::string& name) const;
   // A read-only view for types rml has a DType for (f32, f16, bf16, i8, i32,

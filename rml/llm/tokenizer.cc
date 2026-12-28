@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +17,7 @@
 
 #include "rml/core/check.h"
 #include "rml/core/status.h"
+#include "rml/core/thread_pool.h"
 #include "rml/llm/pretokenizer.h"
 #include "rml/llm/unicode.h"
 
@@ -89,6 +91,46 @@ std::uint64_t PairKey(TokenId a, TokenId b) {
          static_cast<std::uint32_t>(b);
 }
 
+constexpr std::uint64_t kNoPair = ~std::uint64_t{0};
+
+std::size_t TableSize(std::size_t entries) { return std::bit_ceil(2 * entries + 1); }
+
+// The bytes a byte-level token stands for.
+std::string ByteLevelBytes(const std::string& text) {
+  std::string bytes;
+  bytes.reserve(text.size());
+  for (std::size_t i = 0; i < text.size();) {
+    // The alphabet's symbols take one or two bytes; anything else goes the
+    // general way.
+    const auto lead = static_cast<std::uint8_t>(text[i]);
+    if (lead < 0x80) {
+      bytes += text[i++];
+      continue;
+    }
+    if (lead >= 0xC2 && lead < 0xE0 && i + 1 < text.size() &&
+        (static_cast<std::uint8_t>(text[i + 1]) & 0xC0) == 0x80) {
+      const char32_t cp = ((lead & 0x1Fu) << 6) | (static_cast<std::uint8_t>(text[i + 1]) & 0x3Fu);
+      if (const std::optional<std::uint8_t> byte = UnicodeToByte(cp)) {
+        bytes += static_cast<char>(*byte);
+      } else {
+        bytes.append(text, i, 2);
+      }
+      i += 2;
+      continue;
+    }
+    bytes.clear();
+    for (const CodePoint& cp : DecodeUtf8(text)) {
+      if (const std::optional<std::uint8_t> byte = UnicodeToByte(cp.value)) {
+        bytes += static_cast<char>(*byte);
+      } else {
+        bytes.append(text, cp.offset, cp.length);
+      }
+    }
+    return bytes;
+  }
+  return bytes;
+}
+
 }  // namespace
 
 char32_t ByteToUnicode(std::uint8_t byte) { return Alphabet().to_unicode[byte]; }
@@ -133,21 +175,36 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
 
   Tokenizer t(std::move(spec));
   const TokenizerSpec& s = t.spec_;
-  t.token_to_id_.reserve(n);
+  t.token_slots_.assign(TableSize(n), -1);
   for (std::size_t i = 0; i < n; ++i) {
-    t.token_to_id_.emplace(s.tokens[i], static_cast<TokenId>(i));
+    TokenId& slot = t.token_slots_[t.TokenSlot(s.tokens[i])];
+    if (slot < 0) slot = static_cast<TokenId>(i);
   }
 
-  for (std::size_t i = 0; i < s.merges.size(); ++i) {
-    const auto& [left, right] = s.merges[i];
-    const std::optional<TokenId> a = t.FindToken(left);
-    const std::optional<TokenId> b = t.FindToken(right);
-    const std::optional<TokenId> merged = t.FindToken(left + right);
-    if (!a || !b || !merged) {
-      return InvalidArgumentError("tokenizer merge \"" + left + " " + right +
-                                  "\" uses a token outside the vocabulary");
+  // Looking the tokens up is most of the work, all of it cache misses.
+  struct MergeIds {
+    std::optional<TokenId> left, right, merged;
+  };
+  std::vector<MergeIds> ids(s.merges.size());
+  ParallelFor(0, static_cast<std::int64_t>(ids.size()), 4096,
+              [&](std::int64_t lo, std::int64_t hi) {
+                std::string joined;
+                for (auto i = static_cast<std::size_t>(lo); i < static_cast<std::size_t>(hi); ++i) {
+                  const auto& [left, right] = s.merges[i];
+                  joined.assign(left).append(right);
+                  ids[i] = {t.FindToken(left), t.FindToken(right), t.FindToken(joined)};
+                }
+              });
+  if (!ids.empty()) t.pair_slots_.assign(TableSize(ids.size()), {kNoPair, {}});
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    const auto& [left, right, merged] = ids[i];
+    if (!left || !right || !merged) {
+      return InvalidArgumentError("tokenizer merge \"" + s.merges[i].first + " " +
+                                  s.merges[i].second + "\" uses a token outside the vocabulary");
     }
-    t.merges_.emplace(PairKey(*a, *b), Merge{static_cast<float>(i), *merged});
+    const std::uint64_t pair = PairKey(*left, *right);
+    MergeSlot& slot = t.pair_slots_[t.PairSlot(pair)];
+    if (slot.pair == kNoPair) slot = {pair, {static_cast<float>(i), *merged}};
   }
 
   // A byte-level vocabulary may leave out byte symbols its training data never
@@ -176,14 +233,7 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
         bytes = ReplaceAll(text, kSpaceMarker, " ");
       }
     } else {
-      for (const CodePoint& cp : DecodeUtf8(text)) {
-        const std::optional<std::uint8_t> byte = UnicodeToByte(cp.value);
-        if (byte) {
-          bytes += static_cast<char>(*byte);
-        } else {
-          bytes += text.substr(cp.offset, cp.length);
-        }
-      }
+      bytes = ByteLevelBytes(text);
     }
   }
   std::stable_sort(t.specials_.begin(), t.specials_.end(), [&s](TokenId a, TokenId b) {
@@ -193,12 +243,30 @@ Expected<Tokenizer> Tokenizer::Create(TokenizerSpec spec) {
   return t;
 }
 
-std::optional<TokenId> Tokenizer::FindToken(std::string_view text) const {
-  const auto it = token_to_id_.find(text);
-  if (it == token_to_id_.end()) {
-    return std::nullopt;
+std::size_t Tokenizer::TokenSlot(std::string_view text) const {
+  const std::size_t mask = token_slots_.size() - 1;
+  std::size_t slot = std::hash<std::string_view>{}(text)&mask;
+  while (token_slots_[slot] >= 0 &&
+         spec_.tokens[static_cast<std::size_t>(token_slots_[slot])] != text) {
+    slot = (slot + 1) & mask;
   }
-  return it->second;
+  return slot;
+}
+
+std::size_t Tokenizer::PairSlot(std::uint64_t pair) const {
+  const std::size_t mask = pair_slots_.size() - 1;
+  // Fibonacci hashing: the high bits of the product depend on all of `pair`.
+  std::size_t slot = static_cast<std::size_t>((pair * 0x9E3779B97F4A7C15ULL) >> 32) & mask;
+  while (pair_slots_[slot].pair != kNoPair && pair_slots_[slot].pair != pair) {
+    slot = (slot + 1) & mask;
+  }
+  return slot;
+}
+
+std::optional<TokenId> Tokenizer::FindToken(std::string_view text) const {
+  const TokenId id = token_slots_[TokenSlot(text)];
+  if (id < 0) return std::nullopt;
+  return id;
 }
 
 const std::string& Tokenizer::TokenBytes(TokenId id) const {
@@ -298,15 +366,15 @@ void Tokenizer::EncodeSegment(std::string_view text, std::vector<TokenId>& out) 
 
 std::optional<Tokenizer::Merge> Tokenizer::FindMerge(TokenId left_id, TokenId right_id,
                                                      std::string_view merged) const {
-  if (!merges_.empty()) {
+  if (!pair_slots_.empty()) {
     if (left_id < 0 || right_id < 0) {
       return std::nullopt;
     }
-    const auto it = merges_.find(PairKey(left_id, right_id));
-    if (it == merges_.end()) {
+    const MergeSlot& slot = pair_slots_[PairSlot(PairKey(left_id, right_id))];
+    if (slot.pair == kNoPair) {
       return std::nullopt;
     }
-    return it->second;
+    return slot.merge;
   }
   if (spec_.kind != TokenizerKind::kSentencePieceBpe) {
     return std::nullopt;

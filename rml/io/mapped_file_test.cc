@@ -1,5 +1,6 @@
 #include "rml/io/mapped_file.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <fstream>
@@ -30,6 +31,18 @@ TEST(MappedFileTest, MapsContents) {
   ASSERT_EQ((*file)->size(), 5u);
   EXPECT_EQ(std::string(reinterpret_cast<const char*>((*file)->data()), 5), "hello");
   EXPECT_EQ((*file)->path(), path);
+}
+
+TEST(MappedFileTest, PopulateChangesNoBytes) {
+  const std::string path = TempPath("populated.bin");
+  const std::string contents(100000, 'x');
+  WriteFile(path, contents);
+  Expected<std::shared_ptr<const MappedFile>> file = MappedFile::Open(path);
+  ASSERT_TRUE(file.has_value());
+  std::atomic<std::size_t> next{0};
+  (*file)->Populate(next);
+  (*file)->Populate(next);
+  EXPECT_EQ(std::string(reinterpret_cast<const char*>((*file)->data()), (*file)->size()), contents);
 }
 
 TEST(MappedFileTest, EmptyFileHasNoBytes) {

@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -66,7 +67,9 @@ Session::Session(DecoderLM& model, Sampler sampler, KvCache cache, std::vector<T
       sampler_(std::move(sampler)),
       cache_(std::move(cache)),
       stop_ids_(std::move(stop_ids)),
-      logits_(static_cast<std::size_t>((speculation.max_draft + 1) * model.config().vocab_size)),
+      logits_size_(
+          static_cast<std::size_t>((speculation.max_draft + 1) * model.config().vocab_size)),
+      logits_(std::make_unique_for_overwrite<float[]>(logits_size_)),
       speculation_(std::move(speculation)) {
   const auto max_draft = static_cast<std::size_t>(speculation_.max_draft);
   tokens_.reserve(static_cast<std::size_t>(cache_.capacity()) + max_draft + 1);
@@ -219,7 +222,7 @@ Expected<StopReason> Session::Generate(std::span<const TokenId> prompt, std::int
   stats_.prompt_tokens = static_cast<std::int64_t>(prompt.size() - reused);
   const auto prefill_start = std::chrono::steady_clock::now();
   const auto vocab = static_cast<std::size_t>(model_->config().vocab_size);
-  const std::span<float> logits(logits_);
+  const std::span<float> logits(logits_.get(), logits_size_);
   if (draft_) {
     draft_->cache.Truncate(std::min(draft_->cache.size(), static_cast<std::int64_t>(reused)));
   }

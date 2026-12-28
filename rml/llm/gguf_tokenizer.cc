@@ -80,12 +80,14 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
   if (gguf.Contains("tokenizer.ggml.merges")) {
     RML_ASSIGN_OR_RETURN(std::vector<std::string> merges, gguf.GetStrings("tokenizer.ggml.merges"));
     spec.merges.reserve(merges.size());
-    for (const std::string& merge : merges) {
+    for (std::string& merge : merges) {
       const std::size_t space = merge.find(' ', 1);
       if (space == std::string::npos) {
         return InvalidArgumentError("GGUF merge \"" + merge + "\" has no space");
       }
-      spec.merges.emplace_back(merge.substr(0, space), merge.substr(space + 1));
+      std::string right = merge.substr(space + 1);
+      merge.resize(space);
+      spec.merges.emplace_back(std::move(merge), std::move(right));
     }
   }
 

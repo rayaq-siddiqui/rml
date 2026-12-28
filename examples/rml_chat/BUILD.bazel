@@ -16,6 +16,7 @@ rml_cc_library(
         "//rml/core:dtype",
         "//rml/core:status",
         "//rml/io:gguf",
+        "//rml/io:mapped_file",
         "//rml/llm:chat_template",
         "//rml/llm:config",
         "//rml/llm:decoder",

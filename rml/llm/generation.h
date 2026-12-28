@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -113,7 +114,10 @@ class Session {
   KvCache cache_;
   std::vector<TokenId> stop_ids_;
   std::vector<TokenId> tokens_;
-  std::vector<float> logits_;  // One row per token of the largest pass.
+  // One row per token of the largest pass, left uninitialized so that rows no
+  // pass has needed cost no memory.
+  std::size_t logits_size_;
+  std::unique_ptr<float[]> logits_;
   GenerationStats stats_;
 
   // A guess and what it rests on: the length of the match a lookup guess

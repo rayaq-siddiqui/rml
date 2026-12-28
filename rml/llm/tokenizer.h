@@ -29,7 +29,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "rml/core/status.h"
@@ -117,17 +116,21 @@ class Tokenizer {
   void set_eos_ids(std::vector<TokenId> ids) { spec_.eos_ids = std::move(ids); }
 
  private:
-  struct StringHash {
-    using is_transparent = void;
-    std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
-  };
-  using TokenMap = std::unordered_map<std::string, TokenId, StringHash, std::equal_to<>>;
   struct Merge {
     float priority;  // Lower merges first: a merge rank, or minus a score.
     TokenId merged;
   };
 
+  struct MergeSlot {
+    std::uint64_t pair;
+    Merge merge;
+  };
+
   explicit Tokenizer(TokenizerSpec spec) : spec_(std::move(spec)) {}
+
+  // The slot of `text` or of `pair`, or the empty one where it would go.
+  std::size_t TokenSlot(std::string_view text) const;
+  std::size_t PairSlot(std::uint64_t pair) const;
 
   // Appends the ids of text with no special tokens in it.
   void EncodeSegment(std::string_view text, std::vector<TokenId>& out) const;
@@ -139,8 +142,12 @@ class Tokenizer {
   void AppendPiece(std::string_view piece, std::vector<TokenId>& out) const;
 
   TokenizerSpec spec_;
-  TokenMap token_to_id_;
-  std::unordered_map<std::uint64_t, Merge> merges_;
+  // Hash tables with linear probing, a power of two in size and at most half
+  // full. Vocabularies have some 150k tokens and as many merges; a node
+  // allocated for each would make up most of the time a small model takes to
+  // load.
+  std::vector<TokenId> token_slots_;   // -1 where empty.
+  std::vector<MergeSlot> pair_slots_;  // kNoPair where empty.
   std::vector<std::string> token_bytes_;
   // Control and user-defined tokens, longest first, for matching in text.
   std::vector<TokenId> specials_;

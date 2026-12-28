@@ -1,20 +1,26 @@
 #include "examples/rml_chat/chat.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "nlohmann/json.hpp"
 #include "rml/core/status.h"
 #include "rml/io/gguf.h"
+#include "rml/io/mapped_file.h"
 #include "rml/llm/chat_template.h"
 #include "rml/llm/config.h"
 #include "rml/llm/decoder.h"
@@ -76,6 +82,27 @@ bool SameVocabulary(const llm::Tokenizer& a, const llm::Tokenizer& b) {
   return true;
 }
 
+// Maps a file's pages while its tokenizer is being built.
+class BackgroundPopulate {
+ public:
+  explicit BackgroundPopulate(std::shared_ptr<const io::MappedFile> file) : file_(std::move(file)) {
+    for (std::thread& thread : threads_) {
+      thread = std::thread([this] { file_->Populate(next_); });
+    }
+  }
+  ~BackgroundPopulate() {
+    next_ = file_->size();
+    for (std::thread& thread : threads_) thread.join();
+  }
+  BackgroundPopulate(const BackgroundPopulate&) = delete;
+  BackgroundPopulate& operator=(const BackgroundPopulate&) = delete;
+
+ private:
+  std::shared_ptr<const io::MappedFile> file_;
+  std::atomic<std::size_t> next_{0};
+  std::array<std::thread, 3> threads_;
+};
+
 // FNV-1a over the token table, each token ended by a byte no UTF-8 text has.
 std::uint64_t VocabularyHash(const io::GgufReader& gguf) {
   const auto found = gguf.metadata().find("tokenizer.ggml.tokens");
@@ -135,6 +162,7 @@ Expected<ChatModel> LoadChatModel(const std::string& path,
     return ChatModel{std::move(model), std::move(tokenizer), chat_format, std::move(stop_ids)};
   }
   RML_ASSIGN_OR_RETURN(io::GgufReader gguf, io::GgufReader::Open(path));
+  const BackgroundPopulate populate(gguf.file());
   RML_ASSIGN_OR_RETURN(llm::Tokenizer tokenizer, llm::LoadGgufTokenizer(gguf));
   const std::uint64_t vocabulary = VocabularyHash(gguf);
   std::optional<std::string> chat_template;

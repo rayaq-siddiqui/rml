@@ -7,6 +7,7 @@
 // touch and can drop clean pages under memory pressure, so a model larger than
 // the free RAM still loads, and loading costs nothing until a tensor is used.
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <span>
@@ -29,6 +30,12 @@ class MappedFile {
   const std::byte* data() const { return data_; }
   std::size_t size() const { return size_; }
   std::span<const std::byte> bytes() const { return {data_, size_}; }
+  // Maps every page that is in memory or can be read into it, up front: as
+  // many page faults one at a time cost a large model's first pass a third of
+  // its time. Starts at `next`, which threads may share to split the work and
+  // which ends it for all of them when set to size(). Does nothing where the
+  // kernel cannot (before Linux 5.14).
+  void Populate(std::atomic<std::size_t>& next) const;
   const std::string& path() const { return path_; }
 
  private:
