@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -9,6 +12,7 @@
 #include "rml/core/status.h"
 #include "rml/llm/decoder.h"
 #include "rml/llm/kv_cache.h"
+#include "rml/llm/prefix_store.h"
 #include "rml/llm/sampler.h"
 #include "rml/llm/tokenizer.h"
 
@@ -161,6 +165,107 @@ TEST(SessionTest, ResetForgetsTheContext) {
   EXPECT_TRUE(session.cached_tokens().empty());
   EXPECT_EQ(Generate(session, kPrompt, 3), ReferenceGreedy(model, kPrompt, 3));
   EXPECT_EQ(session.stats().reused_tokens, 0);
+}
+
+constexpr char kOtherModel[] = "rml/llm/testdata/models/llama.gguf";
+
+struct Reply {
+  std::vector<TokenId> tokens;
+  std::vector<TokenId> cached;
+  GenerationStats stats;
+};
+
+// Two turns, so the second starts from caches the first one cut back.
+Reply TwoTurns(DecoderLM& model, const SamplerConfig& sampler, SpeculationConfig speculation) {
+  Expected<Session> session =
+      Session::Create(model, sampler, 128, {}, DType::kF16, std::move(speculation));
+  EXPECT_TRUE(session.has_value()) << session.status().message();
+  std::vector<TokenId> context = {1, 17, 33, 9, 48, 17, 33};
+  Reply reply;
+  for (const std::int64_t length : {23, 40}) {
+    const std::vector<TokenId> out = Generate(*session, context, static_cast<int>(length));
+    context.insert(context.end(), out.begin(), out.end());
+    context.insert(context.end(), {5, 6, 17});
+    reply.tokens.insert(reply.tokens.end(), out.begin(), out.end());
+    reply.stats.passes += session->stats().passes;
+    reply.stats.drafted_tokens += session->stats().drafted_tokens;
+    reply.stats.accepted_tokens += session->stats().accepted_tokens;
+    EXPECT_EQ(session->stats().generated_tokens, length);
+    EXPECT_EQ(session->stats().passes + session->stats().accepted_tokens, length - 1);
+  }
+  reply.cached.assign(session->cached_tokens().begin(), session->cached_tokens().end());
+  return reply;
+}
+
+TEST(SpeculationTest, NeverChangesTheReply) {
+  DecoderLM model = LoadModel();
+  DecoderLM same = LoadModel();
+  Expected<DecoderLM> other = DecoderLM::Load(kOtherModel);
+  ASSERT_TRUE(other.has_value());
+  for (const SamplerConfig& sampler :
+       {SamplerConfig{.temperature = 0.0f}, SamplerConfig{.temperature = 0.9f, .seed = 7},
+        SamplerConfig{.temperature = 0.3f, .top_k = 5, .repetition_penalty = 1.2f, .seed = 3}}) {
+    const Reply plain = TwoTurns(model, sampler, {});
+    EXPECT_EQ(plain.stats.drafted_tokens, 0);
+    for (DecoderLM* draft : {static_cast<DecoderLM*>(nullptr), &same, &*other}) {
+      for (std::int64_t max_draft : {1, 4, 32}) {
+        const Reply reply = TwoTurns(model, sampler, {max_draft, [draft] { return draft; }});
+        EXPECT_EQ(reply.tokens, plain.tokens) << max_draft;
+        EXPECT_EQ(reply.cached, plain.cached) << max_draft;
+      }
+    }
+  }
+}
+
+TEST(SpeculationTest, ARepetitiveReplyTakesFewerPasses) {
+  DecoderLM model = LoadModel();
+  // A run of one token is what a lookup guesses best; the penalty-free toy
+  // model falls into such loops when it decodes greedily for long enough.
+  Expected<Session> session =
+      Session::Create(model, {.temperature = 0.0f}, 512, {}, DType::kF16, {8, nullptr});
+  ASSERT_TRUE(session.has_value());
+  EXPECT_EQ(Generate(*session, kPrompt, 400).size(), 400u);
+  EXPECT_GT(session->stats().accepted_tokens, 0);
+  EXPECT_LT(session->stats().passes, 399);
+}
+
+TEST(SpeculationTest, StopsWhereThePlainLoopWould) {
+  DecoderLM model = LoadModel();
+  Expected<Session> plain = Session::Create(model, {.temperature = 0.0f}, 32, {});
+  Expected<Session> guessing =
+      Session::Create(model, {.temperature = 0.0f}, 32, {}, DType::kF16, {8, nullptr});
+  ASSERT_TRUE(plain.has_value() && guessing.has_value());
+  EXPECT_EQ(Generate(*guessing, kPrompt, 100, StopReason::kContextFull),
+            Generate(*plain, kPrompt, 100, StopReason::kContextFull));
+  EXPECT_EQ(guessing->cached_tokens().size(), 32u);
+}
+
+TEST(SpeculationTest, RejectsBadConfigs) {
+  DecoderLM model = LoadModel();
+  EXPECT_EQ(Session::Create(model, {}, 32, {}, DType::kF16, {-1, nullptr}).status().code(),
+            StatusCode::kInvalidArgument);
+}
+
+TEST(SessionTest, RestoresWhatAnotherSessionSaved) {
+  const std::string directory = testing::TempDir() + "/generation_store";
+  std::filesystem::remove_all(directory);
+  DecoderLM model = LoadModel();
+  Expected<PrefixStore> store = PrefixStore::Open(directory, model.Fingerprint());
+  ASSERT_TRUE(store.has_value());
+  std::vector<TokenId> prompt;
+  for (TokenId t = 0; t < 90; ++t) prompt.push_back(1 + (t * 7) % 60);
+
+  Session first = MakeSession(model, 128);
+  Generate(first, prompt, 3);
+  ASSERT_TRUE(first.Save(*store).ok());
+
+  prompt[80] = 3;
+  Session plain = MakeSession(model, 128);
+  Session second = MakeSession(model, 128);
+  ASSERT_TRUE(second.Restore(prompt, *store).ok());
+  EXPECT_EQ(second.cached_tokens().size(), 80u);
+  EXPECT_EQ(Generate(second, prompt, 8), Generate(plain, prompt, 8));
+  EXPECT_EQ(second.stats().reused_tokens, 80);
 }
 
 }  // namespace

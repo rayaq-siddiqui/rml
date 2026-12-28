@@ -418,27 +418,78 @@ rml_cc_test(
 )
 
 rml_cc_library(
+    name = "drafter",
+    srcs = ["drafter.cc"],
+    hdrs = ["drafter.h"],
+    visibility = ["//visibility:public"],
+    deps = [":tokenizer"],
+)
+
+rml_cc_test(
+    name = "drafter_test",
+    deps = [
+        ":drafter",
+        ":tokenizer",
+    ],
+)
+
+rml_cc_library(
+    name = "prefix_store",
+    srcs = ["prefix_store.cc"],
+    hdrs = ["prefix_store.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":kv_cache",
+        ":tokenizer",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_test(
+    name = "prefix_store_test",
+    deps = [
+        ":config",
+        ":kv_cache",
+        ":prefix_store",
+        ":tokenizer",
+        "//rml/core:check",
+        "//rml/core:dtype",
+        "//rml/core:status",
+        "//rml/core:thread_pool",
+    ],
+)
+
+rml_cc_library(
     name = "generation",
     srcs = ["generation.cc"],
     hdrs = ["generation.h"],
     visibility = ["//visibility:public"],
     deps = [
         ":decoder",
+        ":drafter",
         ":kv_cache",
+        ":prefix_store",
         ":sampler",
         ":tokenizer",
         "//rml/core:dtype",
+        "//rml/core:fast_exp",
         "//rml/core:status",
     ],
 )
 
 rml_cc_test(
     name = "generation_test",
-    data = ["testdata/models/qwen2.gguf"],
+    data = [
+        "testdata/models/llama.gguf",
+        "testdata/models/qwen2.gguf",
+    ],
     deps = [
         ":decoder",
         ":generation",
         ":kv_cache",
+        ":prefix_store",
         ":sampler",
         ":tokenizer",
         "//rml/core:dtype",
