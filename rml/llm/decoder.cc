@@ -48,6 +48,21 @@ void NormEach(float* x, std::int64_t count, const std::vector<float>& weight, fl
     RmsNorm(x + i * size, weight.data(), size, eps, x + i * size);
 }
 
+// Runs fn(i) for each token of a pass, on the pool when there are enough to
+// outweigh waking it.
+template <class Fn>
+void ForTokens(std::int64_t n, ThreadPool* pool, const Fn& fn) {
+  constexpr std::int64_t kGrain = 4;
+  const auto run = [&fn](std::int64_t lo, std::int64_t hi) {
+    for (std::int64_t i = lo; i < hi; ++i) fn(i);
+  };
+  if (pool != nullptr && n >= 2 * kGrain) {
+    pool->ParallelFor(0, n, kGrain, run);
+  } else {
+    run(0, n);
+  }
+}
+
 // GGUF's Llama converter permutes q and k rows into interleaved pairs.
 RopeStyle GgufRopeStyle(const ModelConfig& config) {
   const std::string& arch = config.architecture;
@@ -287,17 +302,17 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
 
   for (std::int64_t l = 0; l < c.num_layers; ++l) {
     const Layer& layer = layers_[Size(l)];
-    for (std::int64_t i = 0; i < n; ++i) {
+    ForTokens(n, pool_, [&](std::int64_t i) {
       RmsNorm(x + i * hidden, layer.attn_norm.data(), hidden, c.rms_norm_eps,
               ws_.normed.data() + i * hidden);
-    }
+    });
     Residual(n, layer.post_attn_norm,
              [&](float* out) { Attention(layer, l, n, start, cache, out); });
 
-    for (std::int64_t i = 0; i < n; ++i) {
+    ForTokens(n, pool_, [&](std::int64_t i) {
       RmsNorm(x + i * hidden, layer.ffn_norm.data(), hidden, c.rms_norm_eps,
               ws_.normed.data() + i * hidden);
-    }
+    });
     Residual(n, layer.post_ffn_norm, [&](float* out) {
       if (c.is_moe()) {
         MoeFfn(layer, n, out);
@@ -344,22 +359,24 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   AddBias(q, n, layer.q_bias);
   AddBias(k, n, layer.k_bias);
   AddBias(v, n, layer.v_bias);
-  if (c.qk_norm) {
-    NormEach(q, c.qk_norm_whole ? n : n * c.num_heads, layer.q_norm, c.rms_norm_eps);
-    NormEach(k, c.qk_norm_whole ? n : n * c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
-  }
   const bool sliding = c.IsSlidingLayer(l);
   const bool local = sliding && local_rope_.has_value();
   const Rope& rope = local ? *local_rope_ : rope_;
   const float* all_cos = local ? ws_.local_cos.data() : ws_.cos.data();
   const float* all_sin = local ? ws_.local_sin.data() : ws_.sin.data();
-  for (std::int64_t i = 0; i < n; ++i) {
+  ForTokens(n, pool_, [&](std::int64_t i) {
+    float* qi = q + i * c.q_size();
+    float* ki = k + i * c.kv_size();
+    if (c.qk_norm) {
+      NormEach(qi, c.qk_norm_whole ? 1 : c.num_heads, layer.q_norm, c.rms_norm_eps);
+      NormEach(ki, c.qk_norm_whole ? 1 : c.num_kv_heads, layer.k_norm, c.rms_norm_eps);
+    }
     const std::span<const float> cos(all_cos + i * half, Size(half));
     const std::span<const float> sin(all_sin + i * half, Size(half));
-    rope.Apply(q + i * c.q_size(), c.num_heads, cos, sin);
-    rope.Apply(k + i * c.kv_size(), c.num_kv_heads, cos, sin);
-    cache.Store(l, start + i, k + i * c.kv_size(), v + i * c.kv_size());
-  }
+    rope.Apply(qi, c.num_heads, cos, sin);
+    rope.Apply(ki, c.num_kv_heads, cos, sin);
+    cache.Store(l, start + i, ki, v + i * c.kv_size());
+  });
 
   const AttentionShape shape{
       c.num_heads, c.num_kv_heads, head_dim, sliding ? c.sliding_window : std::nullopt,

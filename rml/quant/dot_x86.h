@@ -35,7 +35,7 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
 
 // HasPanelDots and PanelDots (rml/quant/dot.h) with `isa`'s kernels.
 inline constexpr std::size_t kPanelRows = 16;
-inline constexpr std::int64_t kBatchInputs = 128;
+inline constexpr std::int64_t kBatchInputs = 256;
 bool HasPanelDotsX86(X86Isa isa, GgmlType weight);
 void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
                   std::int64_t cols, const std::byte* x, std::size_t x_bytes, std::int64_t n,

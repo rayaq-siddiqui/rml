@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "rml/core/check.h"
+#include "rml/core/fast_exp.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/quant/dequantize.h"
@@ -246,17 +247,11 @@ void ForBlocks(std::int64_t blocks, ThreadPool* pool, const Fn& fn) {
   }
 }
 
-float Silu(float x) { return x / (1.0f + std::exp(-x)); }
-
 // 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), PyTorch's
 // gelu(approximate="tanh").
 float GeluTanh(float x) {
   constexpr float kSqrt2OverPi = 0.7978845608028654f;
   return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
-}
-
-float Activate(GluActivation activation, float x) {
-  return activation == GluActivation::kSilu ? Silu(x) : GeluTanh(x);
 }
 
 }  // namespace
@@ -351,10 +346,16 @@ void MatMulRef(const WeightMatrix& w, const float* x, std::int64_t n, float* y) 
 }
 
 void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, float* out) {
-  float sum_squares = 0.0f;
-  for (std::int64_t i = 0; i < size; ++i) {
-    sum_squares += x[i] * x[i];
+  // Partial sums, because one running sum cannot be vectorized.
+  constexpr std::int64_t kLanes = 16;
+  float lanes[kLanes] = {};
+  std::int64_t whole = 0;
+  for (; whole + kLanes <= size; whole += kLanes) {
+    for (std::int64_t j = 0; j < kLanes; ++j) lanes[j] += x[whole + j] * x[whole + j];
   }
+  float sum_squares = 0.0f;
+  for (const float lane : lanes) sum_squares += lane;
+  for (; whole < size; ++whole) sum_squares += x[whole] * x[whole];
   const float scale = 1.0f / std::sqrt(sum_squares / static_cast<float>(size) + eps);
   for (std::int64_t i = 0; i < size; ++i) {
     out[i] = x[i] * scale * weight[i];
@@ -363,8 +364,19 @@ void RmsNorm(const float* x, const float* weight, std::int64_t size, float eps, 
 
 void Glu(GluActivation activation, const float* gate, const float* up, std::int64_t size,
          float* out) {
-  for (std::int64_t i = 0; i < size; ++i) {
-    out[i] = Activate(activation, gate[i]) * up[i];
+  if (activation == GluActivation::kGeluTanh) {
+    for (std::int64_t i = 0; i < size; ++i) out[i] = GeluTanh(gate[i]) * up[i];
+    return;
+  }
+  constexpr std::int64_t kChunk = 64;
+  float exps[kChunk];
+  for (std::int64_t from = 0; from < size; from += kChunk) {
+    const std::int64_t count = std::min(kChunk, size - from);
+    for (std::int64_t i = 0; i < count; ++i) exps[i] = -gate[from + i];
+    ExpInPlace({exps, static_cast<std::size_t>(count)});
+    for (std::int64_t i = 0; i < count; ++i) {
+      out[from + i] = gate[from + i] / (1.0f + exps[i]) * up[from + i];
+    }
   }
 }
 

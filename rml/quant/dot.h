@@ -61,7 +61,7 @@ void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, st
 // Up to kDotBatchInputs inputs quantized as DotActivationType(weight) and laid
 // out for BatchDots, the fastest way to multiply several inputs by one matrix
 // where HasBatchDots(weight).
-inline constexpr std::int64_t kDotBatchInputs = 128;
+inline constexpr std::int64_t kDotBatchInputs = 256;
 bool HasBatchDots(GgmlType weight);
 
 // Bytes of a batch of `n` inputs of `cols` elements.

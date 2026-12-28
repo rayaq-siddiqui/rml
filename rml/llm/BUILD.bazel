@@ -62,6 +62,7 @@ rml_cc_library(
         ":unicode",
         "//rml/core:check",
         "//rml/core:status",
+        "//rml/core:thread_pool",
     ],
 )
 
@@ -168,6 +169,7 @@ rml_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//rml/core:check",
+        "//rml/core:fast_exp",
         "//rml/core:status",
         "//rml/core:thread_pool",
         "//rml/quant:dequantize",
