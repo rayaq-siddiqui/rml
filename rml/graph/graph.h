@@ -9,6 +9,7 @@
 // constants matching their recorded type). Op semantics and shapes are checked
 // when an Executor is built from the graph.
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,6 +25,10 @@
 namespace rml::graph {
 
 using Json = nlohmann::json;
+
+// The most elements a value may have: far above what fits in memory, and low
+// enough that sizes and strides of a hostile graph cannot overflow.
+inline constexpr std::int64_t kMaxElements = std::int64_t{1} << 40;
 
 struct ValueInfo {
   std::string name;

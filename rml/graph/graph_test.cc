@@ -52,6 +52,19 @@ TEST(ParseGraphTest, NamesUnnamedValuesById) {
   EXPECT_EQ(g->values[0].dtype, DType::kI32);
 }
 
+// nlohmann::json copies nested values by recursion, so this used to overflow
+// the stack.
+TEST(ParseGraphTest, RejectsDeepNesting) {
+  const std::string deep = std::string(1 << 20, '[') + std::string(1 << 20, ']');
+  const Expected<Graph> g = ParseGraph(
+      WithHeader(R"("values": [{"dtype": "f32", "shape": [1]}, {"dtype": "f32", "shape": [1]}],
+                    "inputs": [0], "outputs": [1],
+                    "nodes": [{"op": "neg", "inputs": [0], "outputs": [1], "attrs": {"a": )" +
+                 deep + "}}]"),
+      nullptr);
+  EXPECT_EQ(g.status().code(), StatusCode::kInvalidArgument);
+}
+
 struct BadCase {
   const char* name;
   const char* json;
@@ -85,6 +98,14 @@ INSTANTIATE_TEST_SUITE_P(
                 R"({"format": "rml-graph", "version": 1,
                     "values": [{"dtype": "f32", "shape": [-1]}], "inputs": [0], "outputs": [0],
                     "nodes": []})"},
+        BadCase{"RankNine",
+                R"({"format": "rml-graph", "version": 1,
+                    "values": [{"dtype": "f32", "shape": [1,1,1,1,1,1,1,1,1]}],
+                    "inputs": [0], "outputs": [0], "nodes": []})"},
+        BadCase{"HugeEmptyShape",
+                R"({"format": "rml-graph", "version": 1,
+                    "values": [{"dtype": "f32", "shape": [0, 1099511627776, 1099511627776]}],
+                    "inputs": [0], "outputs": [0], "nodes": []})"},
         BadCase{"IdOutOfRange",
                 R"({"format": "rml-graph", "version": 1,
                     "values": [{"dtype": "f32", "shape": [2]}], "inputs": [1], "outputs": [0],

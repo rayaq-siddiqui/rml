@@ -1,5 +1,7 @@
 #include "rml/graph/graph.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -15,12 +17,11 @@
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
 #include "rml/core/tensor.h"
+#include "rml/io/json_depth.h"
 #include "rml/io/safetensors.h"
 
 namespace rml::graph {
 namespace {
-
-constexpr std::int64_t kMaxDim = std::int64_t{1} << 40;
 
 std::optional<DType> ParseGraphDType(const Json& j) {
   if (!j.is_string()) return std::nullopt;
@@ -31,14 +32,15 @@ std::optional<DType> ParseGraphDType(const Json& j) {
 }
 
 std::optional<Shape> ParseShape(const Json& j) {
-  if (!j.is_array()) return std::nullopt;
+  if (!j.is_array() || j.size() > static_cast<std::size_t>(Shape::kMaxRank)) return std::nullopt;
   std::vector<std::int64_t> dims;
-  std::int64_t numel = 1;
+  std::int64_t extent = 1;  // The element count, but counting a zero dimension as one.
   for (const Json& d : j) {
     if (!d.is_number_integer()) return std::nullopt;
     const std::int64_t dim = d.get<std::int64_t>();
-    if (dim < 0 || dim > kMaxDim || (dim != 0 && numel > kMaxDim / dim)) return std::nullopt;
-    numel *= dim;
+    const std::int64_t step = std::max<std::int64_t>(dim, 1);
+    if (dim < 0 || extent > kMaxElements / step) return std::nullopt;
+    extent *= step;
     dims.push_back(dim);
   }
   return Shape(std::span<const std::int64_t>(dims));
@@ -87,6 +89,7 @@ std::string TypeString(DType dtype, const Shape& shape) {
 }
 
 Expected<Graph> ParseGraph(std::string_view json_text, const io::SafetensorsReader* weights) {
+  if (!io::JsonDepthWithin(json_text)) return InvalidArgumentError("graph is nested too deeply");
   const Json root = Json::parse(json_text, /*cb=*/nullptr, /*allow_exceptions=*/false);
   if (root.is_discarded() || !root.is_object()) {
     return InvalidArgumentError("graph is not a JSON object");

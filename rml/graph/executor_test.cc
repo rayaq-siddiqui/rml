@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <string>
 #include <tuple>
@@ -789,6 +790,56 @@ TEST(ExecutorTest, RejectsANodeListingTheWrongNumberOfOutputs) {
   ASSERT_FALSE(e.has_value());
   EXPECT_NE(e.status().message().find("produces 1 outputs, the node lists 2"), std::string::npos)
       << e.status().message();
+}
+
+// Each of these once aborted, read out of bounds or threw instead of returning
+// an error.
+TEST(ExecutorTest, RejectsHostileNodes) {
+  const Tensor scalar = Tensor::Scalar(1);
+  const Tensor one = Tensor::Zeros(Shape{1});
+  const Tensor wide = Tensor::Zeros(Shape{1, 1, 1, 1, 1, 1, 1, 1});
+  const Tensor image = Tensor::Zeros(Shape{1, 1, 4, 4});
+  const Tensor filter = Tensor::Zeros(Shape{1, 1, 3, 3});
+  const Json nine = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+  const std::int64_t huge = std::int64_t{1} << 62;
+  const std::int64_t large = std::int64_t{1} << 40;
+  struct Case {
+    std::string op;
+    std::vector<Tensor> inputs;
+    Json attrs;
+  };
+  const std::vector<Case> cases = {
+      {"reshape", {one}, {{"shape", nine}}},
+      {"broadcast_to", {one}, {{"shape", nine}}},
+      {"broadcast_to", {one}, {{"shape", {-1}}}},
+      {"iota", {}, {{"shape", nine}, {"dtype", "f32"}}},
+      {"iota", {}, {{"shape", {large, large}}, {"dtype", "f32"}}},
+      {"unsqueeze", {wide}, {{"axis", 0}}},
+      {"slice", {scalar}, {{"axes", {0}}, {"starts", {0}}, {"ends", {1}}, {"steps", {1}}}},
+      {"reduce_sum", {scalar}, {{"axes", {0}}}},
+      {"conv2d", {image, filter}, {{"stride", huge}}},
+      {"conv2d", {image, filter}, {{"padding", huge}}},
+      {"conv2d", {Tensor::Zeros(Shape{1, 0, 4, 4}), Tensor::Zeros(Shape{1, 0, 3, 3})}, {}},
+  };
+  for (const Case& c : cases) {
+    const Json attrs = c.attrs.is_null() ? Json::object() : c.attrs;
+    const Expected<Executor> e = Build(OneOpJson(c.op, c.inputs, DType::kF32, Shape{1}, attrs));
+    EXPECT_EQ(e.status().code(), StatusCode::kInvalidArgument) << c.op << " " << attrs.dump();
+  }
+  Json no_outputs = OneOpJson("neg", {one}, DType::kF32, Shape{1});
+  no_outputs["nodes"][0]["outputs"] = Json::array();
+  no_outputs["outputs"] = {0};
+  EXPECT_FALSE(Build(no_outputs).has_value());
+  Json no_axes = OneOpJson("reduce_sum", {Tensor::Zeros(Shape{64, 4})}, DType::kF32, Shape{64});
+  EXPECT_FALSE(Build(no_axes).has_value());
+}
+
+TEST(ExecutorTest, SliceStepMayExceedTheAxis) {
+  const Tensor x = Tensor::FromValues(Shape{3}, {1, 2, 3});
+  const std::int64_t step = std::numeric_limits<std::int64_t>::max();
+  ExpectTensorNear(RunOne("slice", {x}, DType::kF32, Shape{1},
+                          {{"axes", {0}}, {"starts", {1}}, {"ends", {3}}, {"steps", {step}}}),
+                   Tensor::FromValues(Shape{1}, {2}));
 }
 
 TEST(ExecutorTest, RunRejectsInputsOfTheWrongType) {

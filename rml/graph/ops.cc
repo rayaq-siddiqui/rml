@@ -35,6 +35,8 @@ namespace {
 constexpr std::int64_t kConvBandFloats = std::int64_t{1} << 18;
 // Multiply-adds worth a conv2d task of its own: a few microseconds.
 constexpr std::int64_t kConvTaskMacs = std::int64_t{1} << 18;
+// Above any real stride or padding; keeps the sizes above from overflowing.
+constexpr std::int64_t kMaxConvAttr = std::int64_t{1} << 20;
 
 using UnaryFn = std::function<Tensor(const Tensor&)>;
 using BinaryFn = Tensor (*)(const Tensor&, const Tensor&);
@@ -95,8 +97,23 @@ class Attrs {
   const Node& node_;
 };
 
+// A shape computed from a graph file's numbers, which may be anything.
+Expected<Shape> CheckedShape(const Attrs& attrs, const std::vector<std::int64_t>& dims) {
+  if (dims.size() > static_cast<std::size_t>(Shape::kMaxRank)) {
+    return attrs.Error("a shape has more than " + std::to_string(Shape::kMaxRank) + " axes");
+  }
+  std::int64_t extent = 1;
+  for (std::int64_t d : dims) {
+    if (d < 0) return attrs.Error("shape dimensions must be non-negative");
+    const std::int64_t step = std::max<std::int64_t>(d, 1);
+    if (extent > kMaxElements / step) return attrs.Error("a shape is too large");
+    extent *= step;
+  }
+  return MakeShape(dims);
+}
+
 Expected<int> Axis(const Attrs& attrs, std::int64_t axis, int rank) {
-  if (axis < -rank || axis >= std::max(rank, 1)) {
+  if (axis < -rank || axis >= rank) {
     return attrs.Error("axis " + std::to_string(axis) + " is out of range for rank " +
                        std::to_string(rank));
   }
@@ -370,7 +387,7 @@ Expected<Shape> Broadcast(const Attrs& attrs, std::span<const ValueInfo> inputs)
     if (!s) {
       return attrs.Error("cannot broadcast " + out.ToString() + " with " + in.shape.ToString());
     }
-    out = *s;
+    RML_ASSIGN_OR_RETURN(out, CheckedShape(attrs, Dims(*s)));
   }
   return out;
 }
@@ -544,7 +561,8 @@ Expected<CompiledOp> CompileMatMul(const Attrs& attrs, const Node&, std::span<co
   std::vector<std::int64_t> out = Dims(*batch);
   if (!a_vector) out.push_back(a[a.size() - 2]);
   if (!b_vector) out.push_back(b.back());
-  return Make(DType::kF32, MakeShape(out), [](std::span<const Tensor> x) -> Expected<Tensor> {
+  RML_ASSIGN_OR_RETURN(Shape shape, CheckedShape(attrs, out));
+  return Make(DType::kF32, std::move(shape), [](std::span<const Tensor> x) -> Expected<Tensor> {
     return linalg::MatMul(x[0], x[1]);
   });
 }
@@ -552,10 +570,7 @@ Expected<CompiledOp> CompileMatMul(const Attrs& attrs, const Node&, std::span<co
 Expected<CompiledOp> CompileReshape(const Attrs& attrs, const Node&,
                                     std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::vector<std::int64_t> dims, attrs.Ints("shape"));
-  for (std::int64_t d : dims) {
-    if (d < 0) return attrs.Error("shape dimensions must be non-negative");
-  }
-  Shape out = MakeShape(dims);
+  RML_ASSIGN_OR_RETURN(const Shape out, CheckedShape(attrs, dims));
   if (out.NumElements() != in[0].shape.NumElements()) {
     return attrs.Error("cannot reshape " + in[0].shape.ToString() + " to " + out.ToString());
   }
@@ -588,7 +603,7 @@ Expected<CompiledOp> CompileTranspose(const Attrs& attrs, const Node&,
 Expected<CompiledOp> CompileBroadcastTo(const Attrs& attrs, const Node&,
                                         std::span<const ValueInfo> in) {
   RML_ASSIGN_OR_RETURN(const std::vector<std::int64_t> dims, attrs.Ints("shape"));
-  Shape out = MakeShape(dims);
+  RML_ASSIGN_OR_RETURN(const Shape out, CheckedShape(attrs, dims));
   const std::optional<Shape> b = BroadcastShapes(in[0].shape, out);
   if (!b || *b != out) {
     return attrs.Error("cannot broadcast " + in[0].shape.ToString() + " to " + out.ToString());
@@ -621,9 +636,10 @@ Expected<CompiledOp> CompileSlice(const Attrs& attrs, const Node&, std::span<con
     };
     const std::int64_t start = clamp(starts[i]);
     const std::int64_t end = clamp(ends[i]);
-    dims[static_cast<std::size_t>(axis)] =
-        end > start ? (end - start + steps[i] - 1) / steps[i] : 0;
-    cuts.push_back({axis, start, std::max(start, end), steps[i]});
+    // A step past the axis takes one element however long it is.
+    const std::int64_t step = std::min(steps[i], std::max<std::int64_t>(n, 1));
+    dims[static_cast<std::size_t>(axis)] = end > start ? (end - start + step - 1) / step : 0;
+    cuts.push_back({axis, start, std::max(start, end), step});
   }
   return Make(in[0].dtype, MakeShape(dims), Wrap([cuts](const Tensor& x) {
                 Tensor t = x;
@@ -691,11 +707,11 @@ Expected<CompiledOp> CompileConcat(const Attrs& attrs, const Node&, std::span<co
     }
     dims[static_cast<std::size_t>(axis)] += v.shape[axis];
   }
+  RML_ASSIGN_OR_RETURN(const Shape out_shape, CheckedShape(attrs, dims));
   if (in[0].dtype != DType::kF32) {
-    return Make(in[0].dtype, MakeShape(dims),
+    return Make(in[0].dtype, out_shape,
                 [axis](std::span<const Tensor> x) -> Expected<Tensor> { return Concat(x, axis); });
   }
-  const Shape out_shape = MakeShape(dims);
   return Make(in[0].dtype, out_shape,
               [axis, out_shape](std::span<const Tensor> x) -> Expected<Tensor> {
                 return ConcatBlocks(x, axis, out_shape);
@@ -722,7 +738,8 @@ Expected<CompiledOp> CompileUnsqueeze(const Attrs& attrs, const Node&,
   const int axis = static_cast<int>(raw_axis < 0 ? raw_axis + rank : raw_axis);
   std::vector<std::int64_t> dims = Dims(in[0].shape);
   dims.insert(dims.begin() + axis, 1);
-  return Make(in[0].dtype, MakeShape(dims),
+  RML_ASSIGN_OR_RETURN(Shape shape, CheckedShape(attrs, dims));
+  return Make(in[0].dtype, std::move(shape),
               Wrap([axis](const Tensor& x) { return x.Unsqueeze(axis); }));
 }
 
@@ -732,10 +749,7 @@ Expected<CompiledOp> CompileIota(const Attrs& attrs, const Node&, std::span<cons
   RML_ASSIGN_OR_RETURN(const std::int64_t raw_axis, attrs.Int("axis", 0));
   RML_ASSIGN_OR_RETURN(const std::string name, attrs.String("dtype"));
   if (name != "f32" && name != "i32") return attrs.Error("dtype must be f32 or i32");
-  for (std::int64_t d : raw) {
-    if (d < 0) return attrs.Error("shape dimensions must be non-negative");
-  }
-  const Shape shape = MakeShape(raw);
+  RML_ASSIGN_OR_RETURN(const Shape shape, CheckedShape(attrs, raw));
   if (shape.rank() == 0) return attrs.Error("needs rank >= 1");
   RML_ASSIGN_OR_RETURN(const int axis, Axis(attrs, raw_axis, shape.rank()));
   const DType dtype = name == "f32" ? DType::kF32 : DType::kI32;
@@ -797,13 +811,17 @@ Expected<CompiledOp> CompileConv2d(const Attrs& attrs, const Node&, std::span<co
                        std::to_string(w[1]));
   }
   if (in.size() == 3 && in[2].shape != Shape{w[0]}) return attrs.Error("bias must be [O]");
-  if (stride < 1 || padding < 0) return attrs.Error("needs stride >= 1 and padding >= 0");
+  if (stride < 1 || stride > kMaxConvAttr || padding < 0 || padding > kMaxConvAttr) {
+    return attrs.Error("needs stride >= 1 and padding >= 0, both at most " +
+                       std::to_string(kMaxConvAttr));
+  }
+  if (w[0] < 1 || w[1] < 1) return attrs.Error("needs at least one channel in and out");
   if (w[2] < 1 || x[2] + 2 * padding < w[2] || x[3] + 2 * padding < w[2]) {
     return attrs.Error("kernel does not fit the padded image");
   }
   const std::int64_t oh = (x[2] + 2 * padding - w[2]) / stride + 1;
   const std::int64_t ow = (x[3] + 2 * padding - w[2]) / stride + 1;
-  const Shape out{x[0], w[0], oh, ow};
+  RML_ASSIGN_OR_RETURN(const Shape out, CheckedShape(attrs, {x[0], w[0], oh, ow}));
   return Make(DType::kF32, out,
               [stride, padding, out](std::span<const Tensor> t) -> Expected<Tensor> {
                 return FastConv2d(t[0], PackFilters(t[1]), t.size() == 3 ? &t[2] : nullptr,
@@ -839,7 +857,7 @@ Expected<CompiledOp> CompileGather(const Attrs& attrs, const Node&, std::span<co
   dims.insert(dims.end(), x.begin(), x.begin() + axis);
   for (std::int64_t d : in[1].shape.dims()) dims.push_back(d);
   dims.insert(dims.end(), x.begin() + axis + 1, x.end());
-  const Shape out = MakeShape(dims);
+  RML_ASSIGN_OR_RETURN(const Shape out, CheckedShape(attrs, dims));
   return Make(DType::kF32, out, [axis, out](std::span<const Tensor> t) -> Expected<Tensor> {
     return FastGather(t[0], axis, t[1], out);
   });
@@ -925,7 +943,13 @@ Expected<CompiledOp> CompileSdpa(const Attrs& attrs, const Node&, std::span<cons
   std::vector<std::int64_t> out = Dims(*batch);
   out.push_back(tq);
   out.push_back(v[r - 1]);
-  return Make(DType::kF32, MakeShape(out),
+  // The scores are an intermediate [..., Tq, Tk] of their own.
+  std::vector<std::int64_t> scores_shape = Dims(*batch);
+  scores_shape.push_back(tq);
+  scores_shape.push_back(tk);
+  RML_RETURN_IF_ERROR(CheckedShape(attrs, scores_shape).status());
+  RML_ASSIGN_OR_RETURN(Shape shape, CheckedShape(attrs, out));
+  return Make(DType::kF32, std::move(shape),
               [causal, scale, tq, tk](std::span<const Tensor> t) -> Expected<Tensor> {
                 const int rank = t[0].rank();
                 Tensor scores =

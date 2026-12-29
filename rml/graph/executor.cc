@@ -68,34 +68,37 @@ constexpr std::int64_t kFewRows = 6;
 // Multiply-adds of a graph's matrix products and convolutions, and the mean
 // size of a node's output: its work and its footprint.
 struct Cost {
-  std::int64_t macs = 0;
-  std::int64_t mean_output = 0;
-  std::int64_t max_product = 0;  // Elements a batched product reads and writes.
+  // Floating point because products of a hostile file's sizes overflow int64.
+  double macs = 0;
+  double mean_output = 0;
+  double max_product = 0;  // Elements a batched product reads and writes.
 };
 // For the graph cut into `parts`: a product that leaves each part only a few
 // rows counts for an eighth, because it is bound by reading its weight, which
 // every part would then do in full.
 Cost EstimateCost(const Graph& graph, std::int64_t parts) {
   Cost cost;
-  std::int64_t elements = 0;
+  double elements = 0;
+  const auto size = [](const Shape& shape) { return static_cast<double>(shape.NumElements()); };
   for (const Node& node : graph.nodes) {
-    const std::int64_t out =
-        graph.values[static_cast<std::size_t>(node.outputs[0])].shape.NumElements();
+    const double out = size(graph.values[static_cast<std::size_t>(node.outputs[0])].shape);
     elements += out;
     if (node.inputs.size() < 2) continue;
     const Shape& a = graph.values[static_cast<std::size_t>(node.inputs[0])].shape;
     const Shape& b = graph.values[static_cast<std::size_t>(node.inputs[1])].shape;
     if (node.op == "matmul" && a.rank() > 0) {
-      const std::int64_t depth = a[a.rank() - 1];
-      const bool few_rows = a.NumElements() < kFewRows * parts * depth;
+      const auto depth = static_cast<double>(a[a.rank() - 1]);
+      const bool few_rows = size(a) < static_cast<double>(kFewRows * parts) * depth;
       cost.macs += out * depth / (few_rows ? 8 : 1);
       if (b.rank() > 2) {
-        cost.max_product = std::max(cost.max_product, a.NumElements() + b.NumElements() + out);
+        cost.max_product = std::max(cost.max_product, size(a) + size(b) + out);
       }
     }
-    if (node.op == "conv2d" && b.rank() == 4) cost.macs += out * b[1] * b[2] * b[3];
+    if (node.op == "conv2d" && b.rank() == 4) {
+      cost.macs += out * static_cast<double>(b[1] * b[2] * b[3]);
+    }
   }
-  cost.mean_output = elements / std::max<std::int64_t>(1, std::ssize(graph.nodes));
+  cost.mean_output = elements / static_cast<double>(std::max<std::size_t>(1, graph.nodes.size()));
   return cost;
 }
 
@@ -110,12 +113,14 @@ bool SplittingPays(const Graph& graph, std::int64_t parts, int threads) {
     if (node.op != "matmul") continue;
     const Shape& a = graph.values[static_cast<std::size_t>(node.inputs[0])].shape;
     const Shape& b = graph.values[static_cast<std::size_t>(node.inputs[1])].shape;
-    const std::int64_t out =
-        graph.values[static_cast<std::size_t>(node.outputs[0])].shape.NumElements();
+    const auto out = static_cast<double>(
+        graph.values[static_cast<std::size_t>(node.outputs[0])].shape.NumElements());
     if (a.rank() == 0) continue;
-    const double macs = static_cast<double>(out * a[a.rank() - 1]) / threads / kMacsPerNs;
+    const auto depth = static_cast<double>(a[a.rank() - 1]);
+    const double macs = out * depth / threads / kMacsPerNs;
     const double weight = static_cast<double>(b.NumElements()) / kWeightsPerNs;
-    const bool few_rows = b.rank() == 2 && a.NumElements() < kFewRows * parts * a[a.rank() - 1];
+    const bool few_rows = b.rank() == 2 && static_cast<double>(a.NumElements()) <
+                                               static_cast<double>(kFewRows * parts) * depth;
     split += few_rows ? std::max(macs, weight) : macs;
     shared += macs + kSyncNs;
   }
@@ -128,9 +133,9 @@ bool SplittingPays(const Graph& graph, std::int64_t parts, int threads) {
 // adjacency matrices in every layer), but none for a graph too small to pay for
 // waking the threads.
 std::int64_t PartsFor(const Graph& graph, int threads) {
-  constexpr std::int64_t kMinPartMacs = std::int64_t{1} << 20;
-  constexpr std::int64_t kMaxMeanOutput = std::int64_t{1} << 17;
-  constexpr std::int64_t kMaxProduct = std::int64_t{1} << 17;
+  constexpr double kMinPartMacs = 1 << 20;
+  constexpr double kMaxMeanOutput = 1 << 17;
+  constexpr double kMaxProduct = 1 << 17;
   const std::int64_t batch = BatchSize(graph);
   const auto next_divisor = [batch](std::int64_t parts) {
     while (parts < batch && batch % parts != 0) ++parts;
@@ -138,9 +143,11 @@ std::int64_t PartsFor(const Graph& graph, int threads) {
   };
   std::int64_t parts = next_divisor(threads);
   const Cost cost = EstimateCost(graph, parts);
-  if (cost.macs / parts < kMinPartMacs || !SplittingPays(graph, parts, threads)) return 1;
-  while (parts < batch &&
-         (cost.mean_output / parts > kMaxMeanOutput || cost.max_product / parts > kMaxProduct)) {
+  if (cost.macs / static_cast<double>(parts) < kMinPartMacs ||
+      !SplittingPays(graph, parts, threads))
+    return 1;
+  while (parts < batch && (cost.mean_output / static_cast<double>(parts) > kMaxMeanOutput ||
+                           cost.max_product / static_cast<double>(parts) > kMaxProduct)) {
     parts = next_divisor(2 * parts);
   }
   return parts;
@@ -150,11 +157,10 @@ std::int64_t PartsFor(const Graph& graph, int threads) {
 
 Expected<Executor> Executor::Create(Graph graph, ExecutorOptions options) {
   if (options.split_batch) {
+    // Everything below trusts attributes and shapes, so a bad file must fail here.
+    RML_RETURN_IF_ERROR(InferTypes(graph).status());
     const std::int64_t parts = PartsFor(graph, ThreadPool::Default().num_threads());
     if (std::optional<Graph> part = SplitBatch(graph, parts)) {
-      // A graph that loads must fail here if its recorded shapes are wrong,
-      // split or not.
-      RML_RETURN_IF_ERROR(InferTypes(graph).status());
       RML_ASSIGN_OR_RETURN(Executor compiled, Compile(*std::move(part), options));
       Executor e;
       e.graph_ = std::move(graph);

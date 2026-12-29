@@ -11,7 +11,10 @@ package(
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
-    visibility = ["//examples/graph_run:__pkg__"],
+    visibility = [
+        "//examples/graph_run:__pkg__",
+        "//rml/fuzz:__pkg__",
+    ],
 )
 
 rml_cc_library(
@@ -24,6 +27,7 @@ rml_cc_library(
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
+        "//rml/io:json_depth",
         "//rml/io:safetensors",
         "@nlohmann_json//:json",
     ],

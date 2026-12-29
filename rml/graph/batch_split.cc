@@ -228,7 +228,7 @@ class Splitter {
       return axis;
     }
     if (op == "layer_norm") {
-      if (axis >= rank - node.attrs.at("num_axes").get<int>()) return std::nullopt;
+      if (axis >= rank - node.attrs.value("num_axes", 1)) return std::nullopt;
       return axis;
     }
     if (op == "conv2d" || op == "max_pool2d" || op == "avg_pool2d") {
