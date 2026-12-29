@@ -3,7 +3,7 @@
 `rml` has two jobs that share one codebase: readable reference implementations of the
 concepts on https://rayaq.ca/ml-models, and a CPU-first LLM inference engine. They meet
 in the tensor type. Training code (autograd, `nn`, `optim`) is written for clarity; the
-decode loop calls fused kernels in `backend` that are tested against the readable
+decode loop calls fused kernels that are tested against the readable
 versions.
 
 ## Module layering
@@ -20,12 +20,11 @@ may depend only on modules above it in this list:
 | `nn`, `losses`, `optim` | Modules, losses, optimizers | autograd, random |
 | `data`, `metrics`, `classical` | Datasets and loaders, metrics, classical models | core, linalg, random |
 | `retrieval` | Exact (`FlatIndex`) and inverted-file (`IvfIndex`) nearest-neighbour search over embeddings | core, classical |
-| `quant` | Q8_0 / Q4 quantize and dequantize, quantized dot products | core |
-| `backend` | Kernel dispatch: scalar reference, NEON, Accelerate, Metal | core, linalg, quant |
+| `quant` | Q8_0 / Q4 quantize and dequantize, quantized dot products with their kernel dispatch | core |
 | `io` | Checkpoints, safetensors and GGUF over `mmap` | core |
-| `llm` | Tokenizers, config-driven `DecoderLM`, KV cache, sampling, chat templates | backend, io, quant |
+| `llm` | Tokenizers, config-driven `DecoderLM`, KV cache, sampling, chat templates | core, linalg, io, quant |
 | `graph` | Loads and runs rml-graph models exported from PyTorch, JAX and TensorFlow ([`graph_ir.md`](graph_ir.md)) | core, linalg, io |
-| `profile` | Timers, counters, RSS | core |
+| `fuzz` | Tests only: damaged copies of the fixtures for every file loader ([SECURITY](SECURITY.md)) | graph, io, llm |
 
 `examples/` holds entry points (training demos, `rml-chat`). They parse flags and print;
 all logic they call lives in a library so it can be unit-tested.
@@ -52,11 +51,13 @@ a row instead of index arithmetic per element.
 
 ## Errors
 
-- Recoverable failures (bad file, unsupported config, out of memory on a large
-  allocation) return `rml::Status` or `rml::Expected<T>`. Nothing in the library throws.
+- Recoverable failures (bad file, unsupported config) return `rml::Status` or `rml::Expected<T>`. Nothing in the library throws.
 - Programmer errors (shape mismatch, wrong dtype, out-of-range axis) fail an
   `RML_CHECK`, which prints the condition and message and aborts. `RML_DCHECK` is the
-  debug-only form for hot paths. Death tests cover the checks.
+  debug-only form for hot paths. Death tests cover the checks. An allocation that fails
+  also aborts.
+- Contents of a file are never a programmer error: loaders check every count, offset,
+  shape and id before the code that would `RML_CHECK` it.
 
 ## Memory
 
@@ -84,16 +85,16 @@ by `RML_NUM_THREADS` or the hardware concurrency.
 
 Every optimized kernel has a scalar reference in the same module and a test comparing
 the two over a sweep of shapes (exact for integer kernels, a stated tolerance for
-floating point). `backend` chooses an implementation at load time from compile-time
-feature checks (`__ARM_NEON`, `__ARM_FEATURE_DOTPROD`, `__ARM_FEATURE_MATMUL_INT8`) and
-build flags (Accelerate, Metal), and the decode loop calls through the chosen table.
+floating point). On x86-64 the implementation is chosen at run time from what the CPU
+supports (AVX2, AVX-512, AMX); on ARM it is chosen by compile-time feature checks such as
+`__ARM_NEON`. There is no GPU backend.
 [kernels.md](kernels.md) records each kernel's tiling and measured speed.
 
 ## Decode loop (Phase 4–5)
 
 1. Load: parse the config, `mmap` the weights, build the tokenizer, size the KV cache
    and the step arena from the config.
-2. Prefill: run the prompt in chunks of up to 512 tokens through GEMM-shaped kernels;
+2. Prefill: run the prompt through GEMM-shaped kernels, many tokens at a time;
    compute logits only for the last position.
 3. Decode: per token, for each layer run RMSNorm + quantize, the QKV GEMV, RoPE in
    place, append to the KV cache, fused attention, the output GEMV and residual add,

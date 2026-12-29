@@ -2,8 +2,8 @@
 
 Phase checklist, deviations and next steps. Update this file every session.
 
-Milestone definition of done: on an ordinary 16 GB computer (Linux x86-64; the owner made the
-Mac optional on 2026-12-26), `rml-chat` loads an 8B model (Qwen3 8B or Llama 3.1 8B
+Milestone definition of done: on an ordinary 16 GB computer (Linux x86-64; a Mac is
+optional since 2026-12-26), `rml-chat` loads an 8B model (Qwen3 8B or Llama 3.1 8B
 Instruct) at 4-bit by mmap, stays under ~11 GB peak RSS, matches the reference top-1 tokens
 on the golden prompts, decodes within 1.5× of llama.cpp's CPU tokens/s on the same file,
 and every module has passing tests. Memory math: [`docs/models.md`](models.md).
@@ -11,6 +11,16 @@ and every module has passing tests. Memory math: [`docs/models.md`](models.md).
 ## Status
 
 Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`docs/bench/llm.md`). What remains is optional Mac work (Metal, SMMLA, Accelerate) and the open items below.
+
+## Going public (v0.1)
+
+- [x] README pitch and limits, [demos](demos.md), contributing, security, support and conduct pages,
+  issue forms, third-party notices, [release notes draft](release_notes.md)
+- [ ] Loader review (2026-12-29): fixes for files that crashed or misled the GGUF, safetensors,
+  config, tokenizer, graph and CSV loaders, and `//rml/fuzz:mutated_files_test`. Written, not yet
+  built or run
+- [ ] Every command in the new pages run as written
+- [ ] libFuzzer targets in `//rml/fuzz` built with Clang's compiler-rt (the cloud container lacks it)
 
 ## Phase 1 — Core
 

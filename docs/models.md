@@ -44,7 +44,8 @@ Llama 3.2 shares the block but ships only 1B/3B text models; 3.1 8B is the 8B ta
 - **Q8_0** fits the 11 GB budget with ~0.8 GB to spare; int8 KV (0.54 GB) adds headroom.
 - **Q4_K_M** is the main performance target.
 
-Decode is memory bound: each token reads every weight once. Upper bounds at Q4_K_M
+Decode is memory bound: each token reads every weight once. Upper bounds at Q4_K_M, from
+memory bandwidth alone and not measured
 (~4.9 GB/token): M1 (68 GB/s) ≈ 14 tok/s, M2/M3 (100 GB/s) ≈ 20 tok/s, M4 (120 GB/s)
 ≈ 24 tok/s. Achieved GB/s as a fraction of this is the headline benchmark number.
 
@@ -65,10 +66,7 @@ vocab 151936, untied head, RMSNorm on Q and K per head before RoPE, RoPE θ = 10
 Qwen3 differs from Llama only in config-driven ways (QK-norm, θ, no RoPE scaling), which
 is exactly what the config-driven `DecoderLM` must absorb with no new model class.
 
-Newer releases (the Qwen3.5 family, newer Gemma and Llama generations) could not be
-verified from the development sandbox, which has no access to Hugging Face. Before
-Phase 6 starts, check their `config.json` files and redo this table; prefer a newer dense
-~8B model as the second architecture if one fits with the same budget.
+Newer model families are not covered by this table.
 
 ## Stretch: Mixture of experts
 
@@ -108,7 +106,7 @@ code path as the 8B target at a size CI can download and run in seconds.
 
 ## Example: will this model fit, and does it work?
 
-Pick by free memory: the "Total" rows above, plus what you keep open. On a 16 GB laptop with a
+Pick by free memory: the "Total" rows above, plus what you keep open. On a 16 GB computer with a
 browser running, that is Qwen3 8B at Q4_K_M; with 4 GB free, Qwen3 0.6B.
 
 ```sh
