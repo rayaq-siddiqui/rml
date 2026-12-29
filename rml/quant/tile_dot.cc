@@ -234,11 +234,18 @@ RML_TILE void Fold(const std::byte* rows, std::size_t row_bytes, std::int64_t b,
   }
 }
 
-// Adds 16 inputs' dot products with a block of 16 rows to acc[row][input].
+// Adds 16 inputs' dot products with a block of 16 rows to acc[row][input]. This
+// takes as long as the products and does not overlap with them, so the inputs'
+// sums stay in registers over the rows.
 template <class Block>
 RML_TILE inline void AddSums(const TileWeights& w, const TileInputK& x, const TileSums& low,
                              const TileSums& high, float* acc) {
   const __m512 xd = _mm512_load_ps(x.d);
+  [[maybe_unused]] __m512i sums[4];
+  if constexpr (!std::is_same_v<Block, BlockQ6_K>) {
+#pragma GCC unroll 4
+    for (int j = 0; j < 4; ++j) sums[j] = _mm512_load_si512(x.sums[j]);
+  }
   for (std::size_t r = 0; r < kRows; ++r) {
     const __m512i total =
         _mm512_add_epi32(_mm512_load_si512(low.sums[r]),
@@ -250,9 +257,9 @@ RML_TILE inline void AddSums(const TileWeights& w, const TileInputK& x, const Ti
       __m512i offset = _mm512_setzero_si512();
 #pragma GCC unroll 4
       for (int j = 0; j < 4; ++j) {
-        std::int32_t mins;
-        std::memcpy(&mins, w.mins[r] + 2 * j, sizeof(mins));
-        offset = _mm512_dpwssd_epi32(offset, _mm512_load_si512(x.sums[j]), _mm512_set1_epi32(mins));
+        const __m128 mins = _mm_load_ss(reinterpret_cast<const float*>(w.mins[r] + 2 * j));
+        offset =
+            _mm512_dpwssd_epi32(offset, sums[j], _mm512_castps_si512(_mm512_broadcastss_ps(mins)));
       }
       dot = _mm512_fmsub_ps(_mm512_cvtepi32_ps(total), _mm512_set1_ps(w.d[r]),
                             _mm512_mul_ps(_mm512_cvtepi32_ps(offset), _mm512_set1_ps(w.dmin[r])));
