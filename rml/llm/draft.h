@@ -20,6 +20,7 @@
 // ModelDrafter asks a small model, or a coarser copy of the same one
 // (DecoderLM::DraftCopy), for its most likely continuation.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -84,7 +85,8 @@ class ModelDrafter {
   // the vocabulary (DecoderLM::OutputToken).
   static Expected<ModelDrafter> Create(DecoderLM& model, std::int64_t context_size, DType kv_dtype);
 
-  // Fills `out` with up to `max` guesses. Stops once the chance that all of
+  // Fills `out` with up to `max` guesses, and `chances` with the chance that
+  // each and all before it are right. Stops once the chance that all of
   // them are right falls below the time a guess takes over `token_seconds`,
   // what an accepted token saves.
   //
@@ -92,7 +94,10 @@ class ModelDrafter {
   // first two tokens it reads the rest in one pass, up to where it disagrees,
   // which takes a fraction of the time of writing them. The result is the same.
   Status Draft(std::span<const TokenId> context, std::span<const TokenId> hint, std::int64_t max,
-               double token_seconds, std::vector<TokenId>& out);
+               double token_seconds, std::vector<TokenId>& out, std::vector<double>& chances);
+  // Tells how many of the last guesses were right after `checked` of them were
+  // checked. A model is surer of itself than of what a better one will say.
+  void Learn(std::span<const double> checked, std::int64_t right);
   void Reset();
 
  private:
@@ -107,6 +112,31 @@ class ModelDrafter {
   std::vector<float> logits_;
   std::vector<float> scratch_;
   double step_seconds_ = 0.0;
+  // Of guesses checked: how many were right, and how many should have been.
+  double right_ = 0.0;
+  double expected_ = 0.0;
+};
+
+// Decides how many guesses are worth checking, from how long passes have taken
+// and how likely the guesses are to be right.
+//
+// Checking m guesses with cumulative chances c_1 .. c_m gives 1 + their sum
+// tokens in the time of a pass over 1 + m. A pass over a few tokens takes 1.6 to 2
+// times as long as over one with the tile kernels, and five times with the
+// others, so the time of each size is measured rather than assumed.
+class DraftPlanner {
+ public:
+  // The number of guesses, up to chances.size(), that gives most tokens per
+  // second; 0 if guessing gives fewer than a pass over one token.
+  std::int64_t Choose(std::span<const double> chances) const;
+
+  void RecordPass(std::int64_t tokens, double seconds);
+  // Expected time of a pass over `tokens` tokens.
+  double PassSeconds(std::int64_t tokens) const;
+
+ private:
+  static constexpr std::size_t kSizes = 12;    // 1, 2, 3-4, 5-8, ...
+  std::array<double, kSizes> pass_seconds_{};  // 0 where not measured.
 };
 
 }  // namespace rml::llm

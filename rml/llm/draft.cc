@@ -1,6 +1,8 @@
 #include "rml/llm/draft.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +34,15 @@ constexpr std::size_t kMaxReplacements = 16;
 // ModelDrafter: a context it has not seen is read from here on only, which is
 // enough for guesses and does not delay the first of them.
 constexpr std::int64_t kFirstWindow = 256;
+// A pass over one token before any was timed. Only the drafter's own first step
+// is compared with it.
+constexpr double kUnmeasuredSeconds = 0.05;
+
+// 0 for 1, 1 for 2, 2 for 3-4, 3 for 5-8 and so on.
+std::size_t SizeClass(std::int64_t tokens) {
+  return static_cast<std::size_t>(std::bit_width(static_cast<std::uint64_t>(tokens - 1)));
+}
+
 // Tokens of a hint read in one pass, with the one before them.
 constexpr std::int64_t kMaxRows = 16;
 
@@ -174,6 +185,16 @@ ModelDrafter::ModelDrafter(DecoderLM& model, KvCache cache)
   cached_.reserve(Size(cache_.capacity()));
 }
 
+void ModelDrafter::Learn(std::span<const double> checked, std::int64_t right) {
+  constexpr double kKeep = 0.9;
+  constexpr double kPrior = 3.0;
+  const double trust = std::min(1.0, (right_ + kPrior) / (expected_ + kPrior));
+  double expected = 0.0;
+  for (const double chance : checked) expected += chance / trust;
+  right_ = kKeep * right_ + static_cast<double>(right);
+  expected_ = kKeep * expected_ + expected;
+}
+
 void ModelDrafter::Reset() {
   cache_.Clear();
   cached_.clear();
@@ -181,8 +202,10 @@ void ModelDrafter::Reset() {
 }
 
 Status ModelDrafter::Draft(std::span<const TokenId> context, std::span<const TokenId> hint,
-                           std::int64_t max, double token_seconds, std::vector<TokenId>& out) {
+                           std::int64_t max, double token_seconds, std::vector<TokenId>& out,
+                           std::vector<double>& chances) {
   out.clear();
+  chances.clear();
   if (context.empty()) return InvalidArgumentError("draft: no context");
   const auto length = static_cast<std::int64_t>(context.size());
   if (length - start_ < 1) Reset();
@@ -198,6 +221,8 @@ Status ModelDrafter::Draft(std::span<const TokenId> context, std::span<const Tok
   cached_.assign(window.begin(), window.end());
 
   const auto row_size = static_cast<std::size_t>(model_->output_size());
+  constexpr double kPrior = 3.0;
+  const double trust = std::min(1.0, (right_ + kPrior) / (expected_ + kPrior));
   double chance = 1.0;
   // Runs cached_[shared, end) and reads the last `rows` rows of logits.
   for (std::int64_t rows = 1;;) {
@@ -222,9 +247,10 @@ Status ModelDrafter::Draft(std::span<const TokenId> context, std::span<const Tok
             std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         step_seconds_ = step_seconds_ == 0.0 ? seconds : 0.8 * step_seconds_ + 0.2 * seconds;
       }
-      if (chance * token_seconds < step_seconds_) return OkStatus();
+      if (trust * chance * token_seconds < step_seconds_) return OkStatus();
       const TokenId token = model_->OutputToken(best - logits.begin());
       out.push_back(token);
+      chances.push_back(trust * chance);
       if (static_cast<std::int64_t>(out.size()) >= max) return OkStatus();
       const std::int64_t next = end - rows + row + 1;
       if (next < end && cached_[static_cast<std::size_t>(next)] == token) continue;
@@ -245,6 +271,43 @@ Status ModelDrafter::Draft(std::span<const TokenId> context, std::span<const Tok
       rows += static_cast<std::int64_t>(rest.size());
     }
   }
+}
+
+std::int64_t DraftPlanner::Choose(std::span<const double> chances) const {
+  double best = 1.0 / PassSeconds(1);
+  double tokens = 1.0;
+  std::int64_t count = 0;
+  for (std::size_t i = 0; i < chances.size(); ++i) {
+    tokens += chances[i];
+    const auto guesses = static_cast<std::int64_t>(i + 1);
+    const double rate = tokens / PassSeconds(guesses + 1);
+    if (rate > best) {
+      best = rate;
+      count = guesses;
+    }
+  }
+  return count;
+}
+
+void DraftPlanner::RecordPass(std::int64_t tokens, double seconds) {
+  double& known = pass_seconds_[std::min(SizeClass(tokens), kSizes - 1)];
+  known = known == 0.0 ? seconds : 0.7 * known + 0.3 * seconds;
+}
+
+double DraftPlanner::PassSeconds(std::int64_t tokens) const {
+  // Relative times with tile kernels, scaled to the nearest size measured, so
+  // that every size looks worth a try until it was tried.
+  constexpr std::array<double, kSizes> kTypical = {1.0, 1.6, 1.6,  1.6,  1.6,  2.1,
+                                                   4.2, 8.0, 16.0, 32.0, 64.0, 128.0};
+  const std::size_t size = std::min(SizeClass(tokens), kSizes - 1);
+  for (std::size_t distance = 0; distance < kSizes; ++distance) {
+    for (const std::size_t near : {size - distance, size + distance}) {
+      if (near < kSizes && pass_seconds_[near] > 0.0) {
+        return pass_seconds_[near] * kTypical[size] / kTypical[near];
+      }
+    }
+  }
+  return kTypical[size] * kUnmeasuredSeconds;
 }
 
 }  // namespace rml::llm

@@ -131,9 +131,10 @@ TEST(ModelDrafterTest, DraftsTheModelsGreedyContinuation) {
   ASSERT_TRUE(drafter.has_value());
   Tokens context = {1, 17, 33, 9, 48};
   Tokens draft;
+  std::vector<double> chances;
   // The second call follows on from part of the first draft.
   for (int call = 0; call < 2; ++call) {
-    ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/1e30, draft).ok());
+    ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/1e30, draft, chances).ok());
     ASSERT_EQ(draft.size(), 6u);
     Tokens expected;
     for (std::size_t i = 0; i < draft.size(); ++i) {
@@ -146,10 +147,12 @@ TEST(ModelDrafterTest, DraftsTheModelsGreedyContinuation) {
           static_cast<TokenId>(std::max_element(logits.begin(), logits.end()) - logits.begin()));
     }
     EXPECT_EQ(draft, expected);
+    EXPECT_EQ(chances.size(), draft.size());
+    EXPECT_TRUE(std::is_sorted(chances.rbegin(), chances.rend()));
     context.insert(context.end(), draft.begin(), draft.begin() + 3);
     context.push_back(2);
   }
-  ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/0.0, draft).ok());
+  ASSERT_TRUE(drafter->Draft(context, {}, 6, /*token_seconds=*/0.0, draft, chances).ok());
   EXPECT_TRUE(draft.empty());
 }
 
@@ -161,13 +164,14 @@ TEST(ModelDrafterTest, AHintChangesNothing) {
     Expected<ModelDrafter> drafter = ModelDrafter::Create(*model, 64, DType::kF32);
     EXPECT_TRUE(drafter.has_value());
     Tokens out;
-    EXPECT_TRUE(drafter->Draft(context, hint, max, 1e30, out).ok());
+    std::vector<double> chances;
+    EXPECT_TRUE(drafter->Draft(context, hint, max, 1e30, out, chances).ok());
     // Whatever was read ahead is gone from what the next call builds on.
     Tokens longer = context;
     longer.insert(longer.end(), out.begin(), out.end());
     longer.push_back(3);
     Tokens after;
-    EXPECT_TRUE(drafter->Draft(longer, {}, 4, 1e30, after).ok());
+    EXPECT_TRUE(drafter->Draft(longer, {}, 4, 1e30, after, chances).ok());
     out.insert(out.end(), after.begin(), after.end());
     return out;
   };
@@ -178,6 +182,29 @@ TEST(ModelDrafterTest, AHintChangesNothing) {
     if (wrong < 10) hint[wrong] = (hint[wrong] + 1) % 50;
     EXPECT_EQ(draft(hint, 10), plain) << "wrong at " << wrong;
   }
+}
+
+TEST(DraftPlannerTest, WeighsGuessesAgainstTheLongerPass) {
+  DraftPlanner planner;
+  planner.RecordPass(1, 0.1);
+  planner.RecordPass(4, 0.2);
+  // One extra token's time buys any pass of up to 16.
+  EXPECT_EQ(planner.Choose(std::vector<double>{0.5, 0.3, 0.1}), 0);
+  EXPECT_EQ(planner.Choose(std::vector<double>{0.6, 0.4, 0.2}), 3);
+  EXPECT_EQ(planner.Choose({}), 0);
+  // Passes that grow with their length are kept as short as is worth it.
+  planner.RecordPass(2, 0.15);
+  planner.RecordPass(8, 0.4);
+  EXPECT_EQ(planner.Choose(std::vector<double>{0.9, 0.2, 0.1}), 1);
+  EXPECT_EQ(planner.Choose(std::vector<double>{0.9, 0.8, 0.7, 0.6, 0.5}), 3);
+}
+
+TEST(DraftPlannerTest, ScalesTheNearestMeasuredPass) {
+  DraftPlanner planner;
+  planner.RecordPass(16, 0.16);
+  EXPECT_NEAR(planner.PassSeconds(1), 0.1, 1e-9);
+  EXPECT_NEAR(planner.PassSeconds(5), 0.16, 1e-9);
+  EXPECT_GT(planner.PassSeconds(100000), planner.PassSeconds(64));
 }
 
 }  // namespace

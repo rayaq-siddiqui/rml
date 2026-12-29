@@ -92,6 +92,9 @@ class Session {
   // Fills draft_ with up to `room` guesses at what follows tokens_ and `token`.
   Status Guess(TokenId token, std::int64_t room);
 
+  // Notes that a pass and its guessing took `seconds` for `tokens` of the reply.
+  void RecordRound(std::int64_t tokens, double seconds);
+
   DecoderLM* model_;
   Sampler sampler_;
   KvCache cache_;
@@ -104,13 +107,17 @@ class Session {
   std::int64_t max_draft_ = 0;
   CopyDrafter copy_drafter_;
   std::optional<ModelDrafter> model_drafter_;
+  DraftPlanner planner_;
   std::vector<TokenId> hint_;
   std::vector<TokenId> draft_;
+  std::vector<double> chances_;     // That each of draft_ and all before are right.
   std::size_t draft_accepted_ = 0;  // Of the last draft.
+  bool asked_model_ = false;        // model_drafter_ was run for the last draft.
+  double model_saved_ = 0.0;        // Seconds model_drafter_ saved recently.
+  std::int64_t model_pause_ = 0;    // Drafts to make without model_drafter_.
   bool copied_ = false;             // The last draft came from copy_drafter_.
   std::int64_t misses_ = 0;         // Copied drafts in a row with nothing right.
   std::vector<TokenId> pass_;       // The sampled token and the draft.
-  double token_seconds_ = 0.05;     // Recent time per reply token.
   std::optional<PromptCache> prompt_cache_;
   GenerationStats stats_;
 };
