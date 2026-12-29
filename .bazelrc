@@ -26,6 +26,12 @@ build:tsan --copt=-O2
 build:tsan --copt=-fsanitize=thread --linkopt=-fsanitize=thread
 test:tsan --test_env=TSAN_OPTIONS=allocator_may_return_null=1
 
+# libFuzzer with AddressSanitizer and UBSan, for //rml/fuzz. Needs CC=clang.
+build:fuzz -c opt
+build:fuzz --copt=-fsanitize=fuzzer-no-link,address,undefined
+build:fuzz --copt=-fno-sanitize-recover=all
+build:fuzz --linkopt=-fsanitize=address,undefined
+
 # Mirror of the Bazel Central Registry for sandboxes that cannot reach bcr.bazel.build.
 common:cloud --registry=https://raw.githubusercontent.com/bazelbuild/bazel-central-registry/main/
 common:cloud --lockfile_mode=off
