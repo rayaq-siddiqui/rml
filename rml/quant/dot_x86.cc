@@ -1482,11 +1482,13 @@ RML_AVX512 inline void PackedTiles(const PackedPanel& w, const BatchBlock& x, st
 }
 
 template <class Block>
-RML_AVX512 void PackedPanelDots(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
-                                const std::byte* batch, std::int64_t n, float* out) {
-  std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
+RML_AVX512 void PackedPanelDots(const std::byte* rows, std::size_t row_bytes,
+                                std::int64_t first_block, std::int64_t nb, const std::byte* batch,
+                                std::int64_t n, float* out) {
+  if (first_block == 0)
+    std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
   PackedPanel w;
-  for (std::int64_t b = 0; b < nb; ++b) {
+  for (std::int64_t b = first_block; b < nb; ++b) {
     const Block* blocks[kPanelRows];
 #pragma GCC unroll 16
     for (std::size_t r = 0; r < kPanelRows; ++r) {
@@ -1705,9 +1707,10 @@ RML_AMX inline void CombineFolded(const FoldedPanel& w, const BatchBlock& x, std
 }
 
 template <class Block>
-RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
-                             const std::byte* batch, std::int64_t n, float* out) {
-  std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
+RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::int64_t first_block,
+                             std::int64_t nb, const std::byte* batch, std::int64_t n, float* out) {
+  if (first_block == 0)
+    std::memset(out, 0, static_cast<std::size_t>(n) * kPanelRows * sizeof(float));
   // Every group of inputs has the same size, so the tiles are configured once;
   // the last may repeat a few inputs of the one before.
   const std::int64_t groups = (n + kFoldedTileInputs - 1) / kFoldedTileInputs;
@@ -1716,7 +1719,7 @@ RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::
   FoldedPanel w;
   FoldedSums sums[2];
   ConfigureFoldedTiles(group);
-  for (std::int64_t b = 0; b < nb; ++b) {
+  for (std::int64_t b = first_block; b < nb; ++b) {
     const Block* blocks[kPanelRows];
 #pragma GCC unroll 16
     for (std::size_t r = 0; r < kPanelRows; ++r) {
@@ -1733,9 +1736,9 @@ RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::
         MemoryBarrier();
       }
       if (g == 0) continue;
-      const std::int64_t first = start(g - 1);
+      const std::int64_t from = start(g - 1);
       const std::int64_t end = g < groups ? start(g) : n;
-      CombineFolded<Block>(w, x, first, end, sums[(g - 1) % 2], out);
+      CombineFolded<Block>(w, x, from, end, sums[(g - 1) % 2], out);
     }
   }
   _tile_release();
@@ -1857,12 +1860,12 @@ void PanelDotsOf(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t
 constexpr std::int64_t kMinFoldedInputs = 10;
 
 template <class Block>
-void BatchDotsOf(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
-                 const std::byte* batch, std::int64_t n, float* out) {
+void BatchDotsOf(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std::int64_t first_block,
+                 std::int64_t nb, const std::byte* batch, std::int64_t n, float* out) {
   if (isa == X86Isa::kAmxInt8 && n >= kMinFoldedInputs) {
-    FoldedPanelDots<Block>(rows, row_bytes, nb, batch, n, out);
+    FoldedPanelDots<Block>(rows, row_bytes, first_block, nb, batch, n, out);
   } else {
-    PackedPanelDots<Block>(rows, row_bytes, nb, batch, n, out);
+    PackedPanelDots<Block>(rows, row_bytes, first_block, nb, batch, n, out);
   }
 }
 
@@ -1974,18 +1977,20 @@ void QuantizeBatchX86(const float* x, std::int64_t cols, std::int64_t n, std::in
 }
 
 void BatchDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
-                  std::int64_t cols, const std::byte* batch, std::int64_t n, float* out) {
+                  std::int64_t cols, const std::byte* batch, std::int64_t n, float* out,
+                  std::int64_t first_col) {
   RML_DCHECK(n >= 1 && n <= kFoldedInputs, "too many inputs for a batch");
   const std::int64_t nb = cols / static_cast<std::int64_t>(kSuperBlock);
+  const std::int64_t first_block = first_col / static_cast<std::int64_t>(kSuperBlock);
   switch (weight) {
     case GgmlType::kQ4_K:
-      BatchDotsOf<BlockQ4_K>(isa, rows, row_bytes, nb, batch, n, out);
+      BatchDotsOf<BlockQ4_K>(isa, rows, row_bytes, first_block, nb, batch, n, out);
       break;
     case GgmlType::kQ5_K:
-      BatchDotsOf<BlockQ5_K>(isa, rows, row_bytes, nb, batch, n, out);
+      BatchDotsOf<BlockQ5_K>(isa, rows, row_bytes, first_block, nb, batch, n, out);
       break;
     case GgmlType::kQ6_K:
-      BatchDotsOf<BlockQ6_K>(isa, rows, row_bytes, nb, batch, n, out);
+      BatchDotsOf<BlockQ6_K>(isa, rows, row_bytes, first_block, nb, batch, n, out);
       break;
     default:
       RML_CHECK(false, "no batch kernel for this type");
@@ -2031,7 +2036,7 @@ void QuantizeBatchX86(const float*, std::int64_t, std::int64_t, std::int64_t, st
 }
 
 void BatchDotsX86(X86Isa, GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
-                  std::int64_t, float*) {
+                  std::int64_t, float*, std::int64_t) {
   RML_CHECK(false, "no x86 kernels");
 }
 

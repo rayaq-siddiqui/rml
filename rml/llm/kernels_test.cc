@@ -188,6 +188,37 @@ TEST(QuantizedMatMulTest, KQuantBatchesEqualOneInputAtATime) {
   }
 }
 
+// A batch too large for the L2 cache is multiplied a part of the columns at a
+// time, which must not show in the bits.
+TEST(QuantizedMatMulTest, WideBatchesInPartsEqualSmallOnes) {
+  constexpr GgmlType kType = GgmlType::kQ6_K;
+  if (!quant::HasBatchDots(kType)) GTEST_SKIP() << "no batches on this CPU";
+  constexpr std::int64_t kRows = 144;
+  constexpr std::int64_t kCols = 12288;
+  constexpr std::int64_t kInputs = 100;
+  constexpr std::int64_t kFew = 25;
+  const std::vector<float> x = RandomValues(kInputs * kCols, 8);
+  std::vector<std::byte> bytes(static_cast<std::size_t>(kRows * kCols) /
+                               quant::GgmlBlockElems(kType) * quant::GgmlBlockBytes(kType));
+  for (std::size_t i = 0; i < bytes.size(); ++i) {
+    bytes[i] = static_cast<std::byte>((i * 2654435761U >> 13) & 0x3B);
+  }
+  Expected<WeightMatrix> w = MakeWeightMatrix(kType, kRows, kCols, bytes);
+  ASSERT_TRUE(w.has_value()) << w.status().message();
+  std::vector<std::byte> scratch(QuantizedInputBytes(*w, kInputs));
+  std::vector<float> few(static_cast<std::size_t>(kInputs * kRows), 1.0f);
+  for (std::int64_t t = 0; t < kInputs; t += kFew) {
+    MatMul(*w, x.data() + t * kCols, kFew, few.data() + t * kRows, nullptr, scratch,
+           /*accumulate=*/true);
+  }
+  ThreadPool threads(4);
+  for (ThreadPool* pool : {static_cast<ThreadPool*>(nullptr), &threads}) {
+    std::vector<float> y(few.size(), 1.0f);
+    MatMul(*w, x.data(), kInputs, y.data(), pool, scratch, /*accumulate=*/true);
+    EXPECT_EQ(y, few);
+  }
+}
+
 TEST(QuantizedMatMulTest, AsSinglesGivesEveryInputItsOwnBits) {
   constexpr std::int64_t kRows = 37;
   constexpr std::int64_t kCols = 544;

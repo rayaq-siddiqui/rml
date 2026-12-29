@@ -282,6 +282,13 @@ void ExpectBatchMatches(internal::X86Isa isa, GgmlType type, std::span<const std
   std::vector<float> out(inputs * rows);
   internal::BatchDotsX86(isa, type, w.data(), row_bytes, cols, static_cast<std::byte*>(batch),
                          count, out.data());
+  constexpr auto kPart = static_cast<std::int64_t>(kSuperBlock);
+  std::vector<float> in_parts(inputs * rows);
+  for (std::int64_t first = 0; first < cols; first += kPart) {
+    internal::BatchDotsX86(isa, type, w.data(), row_bytes, first + kPart,
+                           static_cast<std::byte*>(batch), count, in_parts.data(), first);
+  }
+  EXPECT_EQ(in_parts, out);
   for (std::size_t i = 0; i < inputs; ++i) {
     const std::vector<std::byte> xi =
         Quantized(act, std::vector<float>(x.begin() + static_cast<std::ptrdiff_t>(i * n),

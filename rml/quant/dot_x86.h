@@ -47,7 +47,8 @@ std::size_t BatchBytesX86(std::int64_t cols, std::int64_t n);
 void QuantizeBatchX86(const float* x, std::int64_t cols, std::int64_t n, std::int64_t i,
                       std::byte* batch);
 void BatchDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
-                  std::int64_t cols, const std::byte* batch, std::int64_t n, float* out);
+                  std::int64_t cols, const std::byte* batch, std::int64_t n, float* out,
+                  std::int64_t first_col = 0);
 
 // QuantizeRowQ8_0 (rml/quant/dequantize.h) and QuantizeRowQ8_K for CPUs with
 // at least AVX2.

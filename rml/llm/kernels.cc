@@ -254,6 +254,56 @@ float GeluTanh(float x) {
   return 0.5f * x * (1.0f + std::tanh(kSqrt2OverPi * (x + 0.044715f * x * x * x)));
 }
 
+// Batches are read whole for every 16 rows. One that does not fit the L2 cache,
+// such as a prompt's at the 12288 columns of a down projection, would come from
+// L3 each time, so its products are done a part of the columns at a time, for
+// several blocks of rows in a row.
+constexpr std::size_t kMaxBatchPart = std::size_t{768} << 10;
+constexpr std::int64_t kRowBlocksPerPart = 8;
+
+// The columns of a part, or all of them.
+std::int64_t PartCols(const WeightMatrix& w, const Input& in) {
+  if (in.batches == nullptr) return w.cols;
+  constexpr std::int64_t kStep = 256;
+  const std::size_t bytes = quant::BatchBytes(w.cols, std::min(in.n, kTokenChunk));
+  const auto parts = static_cast<std::int64_t>((bytes + kMaxBatchPart - 1) / kMaxBatchPart);
+  return std::max(kStep, (w.cols / parts + kStep - 1) / kStep * kStep);
+}
+
+void StoreDots(const float* dots, std::int64_t rows, std::int64_t n, std::int64_t stride,
+               bool accumulate, float* y) {
+  for (std::int64_t t = 0; t < n; ++t) {
+    const float* from = dots + t * kRowBlock;
+    float* to = y + t * stride;
+    for (std::int64_t r = 0; r < rows; ++r) to[r] = accumulate ? to[r] + from[r] : from[r];
+  }
+}
+
+// MatMul in parts of `part` columns.
+void MatMulInParts(const WeightMatrix& w, const Input& in, std::int64_t part, float* y,
+                   ThreadPool* pool, bool accumulate) {
+  ForBlocks(RowBlocks(w), pool, [&](std::int64_t lo, std::int64_t hi) {
+    float dots[kRowBlocksPerPart][kTokenChunk * kRowBlock];
+    for (std::int64_t from = lo; from < hi; from += kRowBlocksPerPart) {
+      const std::int64_t count = std::min(kRowBlocksPerPart, hi - from);
+      for (std::int64_t t0 = 0; t0 < in.n; t0 += kTokenChunk) {
+        const std::int64_t n = std::min(kTokenChunk, in.n - t0);
+        const std::byte* batch = in.batches + BatchesBytes(w.cols, t0);
+        for (std::int64_t col = 0; col < w.cols; col += part) {
+          for (std::int64_t b = 0; b < count; ++b) {
+            quant::BatchDots(w.type, w.Row((from + b) * kRowBlock).data(), w.row_bytes(),
+                             std::min(w.cols, col + part), batch, n, dots[b], col);
+          }
+        }
+        for (std::int64_t b = 0; b < count; ++b) {
+          StoreDots(dots[b], kRowBlock, n, w.rows, accumulate,
+                    y + t0 * w.rows + (from + b) * kRowBlock);
+        }
+      }
+    }
+  });
+}
+
 }  // namespace
 
 void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, ThreadPool* pool,
@@ -261,6 +311,10 @@ void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, Thr
   const WeightMatrix* ws[] = {&w};
   Input in = PrepareInput(ws, x, n, pool, scratch);
   in.in_place = products == Products::kAsSingles;
+  if (const std::int64_t part = PartCols(w, in); part < w.cols) {
+    MatMulInParts(w, in, part, y, pool, accumulate);
+    return;
+  }
   ForBlocks(RowBlocks(w), pool, [&](std::int64_t lo, std::int64_t hi) {
     float dots[kTokenChunk * kRowBlock];
     for (std::int64_t r0 = lo * kRowBlock; r0 < std::min(w.rows, hi * kRowBlock); r0 += kRowBlock) {
@@ -268,11 +322,7 @@ void MatMul(const WeightMatrix& w, const float* x, std::int64_t n, float* y, Thr
       for (std::int64_t t0 = 0; t0 < n; t0 += kTokenChunk) {
         const std::int64_t t1 = std::min(n, t0 + kTokenChunk);
         BlockDots(w, r0, r0 + rows, in, t0, t1, dots);
-        for (std::int64_t t = t0; t < t1; ++t) {
-          const float* from = dots + (t - t0) * kRowBlock;
-          float* to = y + t * w.rows + r0;
-          for (std::int64_t r = 0; r < rows; ++r) to[r] = accumulate ? to[r] + from[r] : from[r];
-        }
+        StoreDots(dots, rows, t1 - t0, w.rows, accumulate, y + t0 * w.rows + r0);
       }
     }
   });

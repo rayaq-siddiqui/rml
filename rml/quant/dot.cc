@@ -392,8 +392,9 @@ void QuantizeBatch(const float* x, std::int64_t cols, std::int64_t n, std::int64
 }
 
 void BatchDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-               const std::byte* batch, std::int64_t n, float* out) {
-  internal::BatchDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, batch, n, out);
+               const std::byte* batch, std::int64_t n, float* out, std::int64_t first_col) {
+  internal::BatchDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, batch, n, out,
+                         first_col);
 }
 
 float VecDotRef(GgmlType weight, const std::byte* w, const std::byte* x, std::int64_t n) {

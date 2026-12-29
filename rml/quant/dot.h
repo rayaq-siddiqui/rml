@@ -73,9 +73,11 @@ void QuantizeBatch(const float* x, std::int64_t cols, std::int64_t n, std::int64
                    std::byte* batch);
 
 // PanelDots for the inputs of a batch. Each output is the same to the bit
-// whatever the batch's size.
+// whatever the batch's size. With a `first_col`, a multiple of 256, adds the
+// products of elements [first_col, cols) to `out` instead: doing a product in
+// such parts, in order, changes no bit of it either.
 void BatchDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-               const std::byte* batch, std::int64_t n, float* out);
+               const std::byte* batch, std::int64_t n, float* out, std::int64_t first_col = 0);
 
 // The definition: each element decoded on its own, exactly as the block
 // format describes it, with the same int32 block sums and float combination.
