@@ -1,0 +1,27 @@
+name: Feature
+description: A model, layer, op or tool that rml lacks
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task, not the solution. For a model, link its config.json.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What happens when you try it today?
+      description: The command and the error, or the workaround you use.
+  - type: textarea
+    id: reference
+    attributes:
+      label: Reference
+      description: The paper or specification to implement from, and its license if it is code. rml adds no ML dependencies.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you work on it?
+      options:
+        - label: Yes, with a pull request

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/rayaq-siddiqui/rml/security/advisories/new
+    about: A file that crashes rml or worse. Report it privately, not as an issue.
+  - name: Where to ask a question
+    url: https://github.com/rayaq-siddiqui/rml/blob/main/docs/SUPPORT.md
+    about: Which page answers what, and how to ask.

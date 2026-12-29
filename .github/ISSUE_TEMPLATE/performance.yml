@@ -1,0 +1,50 @@
+name: Performance report
+description: rml is slow, slower than another engine, or slower than it was
+labels: [performance]
+body:
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact commands and output
+      description: |
+        Build with `--config=opt`. Run at least three times with nothing else open, and paste every run.
+        For a comparison, alternate the two programs, on the same file and the same number of threads.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: cpu
+    attributes:
+      label: CPU
+      description: Output of `lscpu` (model, cores and instruction sets). Say if it is a virtual machine.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: isa
+    attributes:
+      label: Instruction set
+      description: "The value of `RML_X86_ISA` if you set it. Otherwise: the CPU's own."
+      placeholder: the CPU's own
+    validations:
+      required: true
+  - type: input
+    id: memory
+    attributes:
+      label: Memory
+      description: Size, type and channels if you know them. Writing replies is limited by memory speed.
+      placeholder: 32 GB DDR5-5600, two channels
+  - type: input
+    id: model
+    attributes:
+      label: Model file
+      placeholder: https://huggingface.co/Qwen/Qwen3-8B-GGUF, Q4_K_M
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: rml commit, compiler, and the other program's version
+      placeholder: rml 821fe6f, GCC 13.3, llama.cpp 5595b90
+    validations:
+      required: true
