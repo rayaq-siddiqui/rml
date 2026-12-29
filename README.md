@@ -1,39 +1,77 @@
 # rml
 
-A machine learning library written from scratch in C++20, with two goals:
+An ML library written from scratch that you can read and learn from, and that is also fast.
 
-1. **Teach by implementing.** Every concept on [rayaq.ca/ml-models](https://rayaq.ca/ml-models)
-   gets a clean, readable, tested implementation, and each module links the page it
-   implements.
-2. **Run modern LLMs fast on a laptop.** Load open-weight decoder-only models (Llama 3.1 8B,
-   Qwen3 8B) by `mmap` and decode within ~1.5× of llama.cpp on an ordinary 16 GB
-   computer (Linux x86-64 first), under ~11 GB of memory.
+rml is a C++20 library with two jobs:
 
-There are no ML dependencies: tensors, autograd, kernels, quantization, tokenizers and the
-model runtime are all here.
+- **Read it.** Tensors, autograd, neural network layers, classical models, tokenizers, quantization
+  and LLM inference are implemented here, in plain C++, with tests next to the code. Each module
+  links the page of [rayaq.ca/ml-models](https://rayaq.ca/ml-models) that explains the idea.
+- **Run it.** It loads open-weight LLMs such as Qwen3 8B from a GGUF or safetensors file and chats on
+  an ordinary CPU, and it runs models exported from PyTorch, JAX and TensorFlow without Python.
 
-> **Status:** Phases 1–7 are done apart from optional macOS work (the Metal backend); see [docs/progress.md](docs/progress.md).
+There are no ML dependencies: no libtorch, ggml, ONNX Runtime, Eigen or BLAS. The library links only
+the C++ standard library and a JSON parser.
 
-## Build
+**What it is not.** PyTorch does far more: rml has no GPU support and no Python API, and it covers a
+short list of models. llama.cpp supports many more models and machines, and was still faster at
+writing replies from 8-bit (Q8_0) files when last measured. This is an early release (0.1): APIs
+will change, and it is developed and measured on Linux x86-64. Its file loaders are tested on
+damaged files but have had no outside audit, so read [SECURITY](docs/SECURITY.md) before opening a
+model you do not trust.
 
-rml builds with [Bazel](https://bazel.build). Install
-[bazelisk](https://github.com/bazelbuild/bazelisk) (`brew install bazelisk`), which picks
-up the version pinned in `.bazelversion`.
+## Quick start
+
+You need Linux x86-64, a C++20 compiler (GCC 13+ or Clang 16+; on Ubuntu 24.04,
+`sudo apt install g++ git curl`) and [bazelisk](https://github.com/bazelbuild/bazelisk), which
+downloads the right version of the [Bazel](https://bazel.build) build tool:
 
 ```sh
-bazel test //...                  # build and run every test
-bazel test --config=opt //...     # optimized build
-bazel test --config=asan //...    # AddressSanitizer (also: ubsan, tsan)
+mkdir -p ~/.local/bin && export PATH=~/.local/bin:$PATH
+curl -L -o ~/.local/bin/bazel \
+    https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+chmod +x ~/.local/bin/bazel
+git clone https://github.com/rayaq-siddiqui/rml.git && cd rml
 ```
 
-Requires a C++20 compiler: Apple Clang 15+, Clang 16+ or GCC 13+.
+Train a small network on synthetic digits, about 99% test accuracy in a few seconds:
+
+```sh
+bazel run --config=opt //examples/mlp
+```
+
+Chat with a small LLM, a 0.6 GB download (Apache-2.0). Type a message, or an empty line to leave:
+
+```sh
+mkdir -p models/gguf
+curl -L -o models/gguf/Qwen3-0.6B-Q8_0.gguf \
+    https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf
+bazel run --config=opt //examples/rml_chat:rml-chat -- $PWD/models/gguf/Qwen3-0.6B-Q8_0.gguf
+```
+
+macOS on Apple Silicon should build with Apple Clang 15+ (`brew install bazelisk`), but is tested
+less often and not tuned.
+
+## Read it
+
+| To learn about | Start at |
+|---|---|
+| Tensors, strides, views | [`rml/core/tensor.h`](rml/core/tensor.h) |
+| Backpropagation | [`rml/autograd/variable.h`](rml/autograd/variable.h), then [`examples/mlp`](examples/mlp) |
+| Trees, boosting, SVMs, PCA | [`rml/classical`](rml/classical) |
+| A transformer you can train | [`examples/char_gpt`](examples/char_gpt) |
+| How an LLM turns a prompt into text | [`rml/llm/decoder.cc`](rml/llm/decoder.cc), then [`rml/llm/generation.cc`](rml/llm/generation.cc) |
+| Tokenizers | [`rml/llm/tokenizer.cc`](rml/llm/tokenizer.cc) |
+| Making kernels fast | [docs/kernels.md](docs/kernels.md) |
+
+[docs/demos.md](docs/demos.md) lists 28 training demos, from an RNN to diffusion and
+reinforcement learning, each one command. [docs/architecture.md](docs/architecture.md) explains how
+the modules fit together.
 
 ## Use it for something real
 
-Each command runs as written from the repository root, on Linux
-x86-64 with 16 GB of memory.
-
-**Get a model.** Qwen3 8B at 4 bits, a 5 GB file (Apache-2.0):
+These run from the repository root. The first two need 16 GB of memory and Qwen3 8B at 4 bits, a 5 GB
+file (Apache-2.0):
 
 ```sh
 mkdir -p models/gguf
@@ -73,6 +111,7 @@ bazel run --config=opt //examples/rml_chat:rml-chat -- \
 sample of 7,043 telecom customers:
 
 ```sh
+mkdir -p models
 curl -L -o models/churn.csv \
     https://raw.githubusercontent.com/IBM/telco-customer-churn-on-icp4d/master/data/Telco-Customer-Churn.csv
 bazel run --config=opt //examples/tabular -- $PWD/models/churn.csv Churn
@@ -92,213 +131,17 @@ gradient boosting        0.784     0.822
 To call rml from your own C++ project, see
 [using rml as a library](docs/architecture.md#example-rml-in-your-own-project).
 
-## Learn from it
+## Speed
 
-Each demo trains one kind of model from scratch and prints what it learned.
+Measured on shared 4-vCPU cloud machines (AVX-512 Xeon), not on a desktop or laptop:
 
-Train a small MLP on synthetic digits (about 99% test accuracy in a few seconds):
+- **LLMs.** Qwen3 8B at 4 bits, same file: rml wrote 7.7 tokens/s to llama.cpp's 4.9, and read the
+  prompt at 53 to 48. With 8-bit weights on a smaller model llama.cpp wrote faster, 74 tokens/s to
+  63. Tables, method and limits: [docs/bench/llm.md](docs/bench/llm.md).
+- **Exported models.** Nineteen small models against PyTorch, JAX and TensorFlow, including the
+  cells rml loses: [docs/bench/frameworks.md](docs/bench/frameworks.md).
 
-```sh
-bazel run --config=opt //examples/mlp
-```
-
-Train a small CNN and an MLP baseline on glyphs at random positions (the CNN reaches
-about 94% with a quarter of the parameters; the MLP stays under 40%):
-
-```sh
-bazel run --config=opt //examples/cnn
-```
-
-Train a vanilla RNN and an LSTM on the 50-step adding problem (the LSTM learns it; the RNN
-stays at the error of predicting the mean):
-
-```sh
-bazel run --config=opt //examples/rnn
-```
-
-Train a Vision Transformer on the same glyphs, cut into 3x3 patches (`[seed] [epochs]
-[train_size]`):
-
-```sh
-bazel run --config=opt //examples/vit
-```
-
-Train a diagonal state-space model on the adding problem at 200 steps, four times the
-length the LSTM handles (`[seed] [length] [epochs] [lr]`):
-
-```sh
-bazel run --config=opt //examples/ssm
-```
-
-Pretrain a small encoder-only transformer by masked-token prediction on palindromes, next
-to the same network under a causal mask, which cannot see the mirror token ahead of it
-(`[seed] [epochs]`):
-
-```sh
-bazel run --config=opt //examples/encoder
-```
-
-Fine-tune the pretrained encoder to tell palindromes from near-misses with 1024 labels, next
-to training from scratch and a linear probe on the frozen encoder
-(`[seed] [labelled] [epochs] [finetune_lr]`):
-
-```sh
-bazel run --config=opt //examples/finetune
-```
-
-Align a small language model to a hidden preference (the larger digit sum) with direct
-preference optimization at two values of beta, and measure how far each drifts from the
-reference model (`[seed] [pairs] [epochs] [lr]`):
-
-```sh
-bazel run --config=opt //examples/dpo
-```
-
-Forecast a trending, seasonal series with naive, seasonal naive, Holt-Winters and
-seasonal autoregression forecasters, scored by a rolling-origin backtest
-(`[seed] [lags] [noise_ar]`):
-
-```sh
-bazel run --config=opt //examples/time_series
-```
-
-Predict held-out ratings with the global mean, ridge biases, item-item kNN and matrix
-factorization by alternating least squares (`[seed] [density] [rank] [lambda] [k] [shrinkage]`):
-
-```sh
-bazel run --config=opt //examples/collaborative_filtering
-```
-
-Rank documents with a linear scorer trained pointwise, pairwise (RankNet) and listwise
-(LambdaRank), scored by NDCG (`[seed] [epochs] [learning_rate]`):
-
-```sh
-bazel run --config=opt //examples/learning_to_rank
-```
-
-Train two-tower retrieval on synthetic clicks with and without the logQ correction for
-in-batch sampling bias, score held-out users on warm and cold items, and search the item
-embeddings with an IVF index (`[seed] [epochs] [lr]`):
-
-```sh
-bazel run --config=opt //examples/two_tower
-```
-
-Learn logistic regression online from a stream whose concept changes halfway, with a
-frozen batch model, SGD with decaying and constant steps, and sparse FTRL-proximal
-(`[seed] [constant_lr] [ftrl_l1]`):
-
-```sh
-bazel run --config=opt //examples/online_learning
-```
-
-Estimate a treatment effect from confounded observational data by difference in means,
-regression adjustment, inverse propensity weighting and doubly robust AIPW, next to a
-randomized trial (`[seed] [confounding] [nonlinearity] [replicates]`):
-
-```sh
-bazel run --config=opt //examples/causal_inference
-```
-
-Train a CLIP-style image encoder and caption encoder contrastively on captioned glyph images,
-then label images of shape, size and position combinations never seen in training by their
-nearest caption, next to a classifier that has no output for them
-(`[seed] [epochs] [temperature] [train_size]`):
-
-```sh
-bazel run --config=opt //examples/multimodal
-```
-
-Distill a large teacher MLP into a student with 1/160 of its parameters from a 1000-example
-transfer set, next to the same student on hard labels (`[seed] [temperature] [alpha]
-[transfer_size]`):
-
-```sh
-bazel run --config=opt //examples/distillation
-```
-
-Monitor a deployed classifier for covariate and concept drift with feature PSI, KS tests,
-score PSI and accuracy on week-late labels (`[seed] [covariate_rate] [per_day]`):
-
-```sh
-bazel run --config=opt //examples/drift
-```
-
-Train data-parallel over simulated workers that average gradients with a ring all-reduce,
-then scale the global batch with and without the linear learning-rate rule, and try local
-SGD (`[seed] [epochs]`):
-
-```sh
-bazel run --config=opt //examples/distributed
-```
-
-Simulate a model server: dynamic batching of one-shot requests under Poisson load, then
-static against continuous batching for token generation (`[seed]`):
-
-```sh
-bazel run --config=opt //examples/serving
-```
-
-Classify the nodes of a graph from ten labels per class with a graph convolutional network,
-next to an MLP that sees only each node's features (`[seed] [labelled_per_class]`):
-
-```sh
-bazel run --config=opt //examples/gnn
-```
-
-Train a variational autoencoder with a 2-D latent on 8x8 bars images and print what the
-decoder draws across the latent plane:
-
-```sh
-bazel run --config=opt //examples/vae
-```
-
-Train a denoising diffusion model on eight Gaussians on a ring and plot its samples:
-
-```sh
-bazel run --config=opt //examples/diffusion
-```
-
-Train a diffusion model whose noise predictor is a time-conditioned U-Net on 12x12 glyph
-images, next to the same network without its skip connections, and print samples of each
-(`[seed] [epochs] [channels] [batch] [lr] [samples]`; about 13 minutes):
-
-```sh
-bazel run --config=opt //examples/diffusion_unet
-```
-
-Train flow matching on the same ring and compare how many Euler steps its sampler needs:
-
-```sh
-bazel run --config=opt //examples/flow_matching
-```
-
-Train a GAN on the same ring and watch its samples sharpen and begin to collapse onto a
-few modes (`[seed] [steps] [batch]`):
-
-```sh
-bazel run --config=opt //examples/gan
-```
-
-Retrieve passages from a small knowledge base and answer from them with a transformer
-reader, next to the same network answering closed-book, on held-out and edited facts
-(`[seed] [top_k] [query_noise] [epochs] [lr] [train_size]`):
-
-```sh
-bazel run --config=opt //examples/rag
-```
-
-Compare value iteration, Q-learning and SARSA on cliff walking (`[seed] [episodes]`):
-
-```sh
-bazel run --config=opt //examples/rl
-```
-
-Train a ~10M-parameter character-level GPT and sample from it (`[steps] [seed]`):
-
-```sh
-bazel run --config=opt //examples/char_gpt -- 200 0
-```
+Both pages have the commands to repeat the measurement on your machine.
 
 ## Models
 
@@ -332,28 +175,20 @@ bazel run --config=opt //examples/graph_run:rml-graph-run -- \
   --check --bench 100 --threads 1    # one line of JSON: max error, load time, latency quantiles
 ```
 
-## Benchmarks
-
-Qwen3 8B at 4 bits against llama.cpp, same file, 4 vCPUs of an AVX-512 Xeon: rml writes 7.7
-tok/s to llama.cpp's 4.9 and reads a prompt at 53 tok/s to 48, in 4.7 GB of memory to 9.6.
-Details and limits: [`docs/bench/llm.md`](docs/bench/llm.md).
-
-Models exported from PyTorch, JAX and TensorFlow, timed in each framework (eager and compiled)
-and in rml: [`docs/bench/frameworks.md`](docs/bench/frameworks.md). To regenerate:
-
-```sh
-bazel build --config=opt //examples/graph_run:rml-graph-run
-~/.venvs/rml-export/bin/python tools/bench_frameworks.py
-```
-
 ## Layout
 
 ```
 rml/<module>/   Headers, sources, tests and benchmarks side by side
 examples/       Runnable programs
 tools/          Python scripts for fixtures and model downloads (not needed to build)
-docs/           Progress, architecture, models and kernel notes
+docs/           Architecture, models, kernels, benchmarks, progress
 ```
+
+## Contributing
+
+Bug reports, fixes and questions are welcome: see [CONTRIBUTING](docs/CONTRIBUTING.md). Run the tests
+with `bazel test //...`. Report security problems [privately](docs/SECURITY.md). What is done and what
+is next is in [docs/progress.md](docs/progress.md).
 
 ## Dependencies
 
@@ -361,13 +196,15 @@ docs/           Progress, architecture, models and kernel notes
 |---|---|---|
 | [GoogleTest](https://github.com/google/googletest) | Unit tests (test only) | BSD-3-Clause |
 | [Google Benchmark](https://github.com/google/benchmark) | Benchmarks (benchmark only) | Apache-2.0 |
-| [nlohmann/json](https://github.com/nlohmann/json) | safetensors headers, model configs | MIT |
+| [nlohmann/json](https://github.com/nlohmann/json) | safetensors headers, model configs (the only one linked into the library) | MIT |
 | [rules_cc](https://github.com/bazelbuild/rules_cc), [platforms](https://github.com/bazelbuild/platforms) | Bazel rules | Apache-2.0 |
-| Accelerate, Metal | Optional macOS backends | System frameworks |
 | [NumPy](https://numpy.org), [PyTorch](https://pytorch.org), [JAX](https://github.com/jax-ml/jax), [TensorFlow](https://www.tensorflow.org) | Offline model export and framework benchmarks (`tools/` only, never built or linked) | BSD-3-Clause, BSD-3-Clause, Apache-2.0, Apache-2.0 |
 | [torch-mlir](https://github.com/llvm/torch-mlir) | PyTorch to StableHLO for the StableHLO export route (`tools/` only) | Apache-2.0 with LLVM Exceptions, or BSD-style |
+| [GGUF](https://github.com/ggml-org/llama.cpp/tree/master/gguf-py), [tokenizers](https://github.com/huggingface/tokenizers), [SentencePiece](https://github.com/google/sentencepiece), [scikit-learn](https://scikit-learn.org), [regex](https://github.com/mrabarnett/mrab-regex) | Writing test fixtures (`tools/` only) | MIT, Apache-2.0, Apache-2.0, BSD-3-Clause, Apache-2.0 and CNRI-Python |
 
-All are permissive and compatible with this project's license.
+All are permissive and compatible with this project's license. Notices for data the repository
+contains are in [docs/THIRD_PARTY_NOTICES.md](docs/THIRD_PARTY_NOTICES.md). Models and datasets that
+the examples download have licenses of their own.
 
 ## License
 
