@@ -129,7 +129,7 @@ template <class Block>
 inline void PrefetchAhead(const Block* block) {
   const char* p = reinterpret_cast<const char*>(block) + kPrefetchBytes;
   for (std::size_t line = 0; line < sizeof(Block); line += 64) {
-    _mm_prefetch(p + line, _MM_HINT_T0);
+    _mm_prefetch(p + line, _MM_HINT_T1);
   }
 }
 
@@ -436,7 +436,7 @@ template <class Block>
 inline void PrefetchNextRows(const Block* block, std::size_t row_bytes) {
   const char* p = reinterpret_cast<const char*>(block) + kPanelRows * row_bytes;
   for (std::size_t line = 0; line < sizeof(Block); line += 64) {
-    _mm_prefetch(p + line, _MM_HINT_T0);
+    _mm_prefetch(p + line, _MM_HINT_T1);
   }
 }
 
