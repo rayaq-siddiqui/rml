@@ -38,14 +38,18 @@ examples/                     Small runnable programs (training demos, rml-chat,
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
 docs/                         progress.md, architecture.md, models.md (memory math), kernels.md,
-                              graph_ir.md, bench/ (benchmark results)
+                              graph_ir.md, demos.md, bench/ (benchmark results), release_notes.md,
+                              CONTRIBUTING, SECURITY, SUPPORT, CODE_OF_CONDUCT,
+                              THIRD_PARTY_NOTICES (data that comes from elsewhere)
+.github/                      Issue forms, pull request template, CODEOWNERS, manual CI workflow
 models/                       Downloaded weights — gitignored, never committed
 .claude/settings.json         Claude Code allow rules for the build, test, benchmark and git commands
 ```
 
 Modules: `core` (Tensor, DType, allocator, arena, thread pool, Status), `linalg`,
 `autograd`, `random`, `nn`, `losses`, `optim`, `data`, `metrics`, `classical`,
-`retrieval`, `llm`, `graph` (models exported from Python frameworks), `quant`, `io`, `backend` (kernel dispatch), `profile`. See
+`retrieval`, `llm`, `graph` (models exported from Python frameworks), `quant`, `io`,
+`fuzz` (damaged files for every loader, tests only). See
 `docs/architecture.md`.
 
 Hard rules:
@@ -69,6 +73,8 @@ Hard rules:
   cross API boundaries as `rml::Status` / `rml::Expected<T>`; programmer errors use
   `RML_CHECK` / `RML_DCHECK`.
 - Weights load by `mmap`, never by reading whole files into the heap.
+- Files are untrusted. Nothing in one may reach an `RML_CHECK`, an exception or an unchecked
+  index. A new loader or format joins `rml/fuzz`.
 
 ## Local development
 
@@ -78,6 +84,7 @@ bazel test --config=opt //...     # optimized
 bazel test --config=asan //...    # also: ubsan, tsan
 CC=clang bazel test --config=opt //...  # Clang on Linux, before pushing kernel changes
 bazel test //rml/core:dtype_test  # one test
+bazel test --config=asan //rml/fuzz:mutated_files_test  # damaged files; also under ubsan, after changing a loader
 bazel run --config=opt //rml/linalg:gemm_benchmark  # a benchmark
 bazel test --config=opt //rml/llm:real_model_test --nocache_test_results --test_env=RML_MODELS_DIR=$PWD/models  # real weights (Bazel does not see models/ change)
 bazel test --config=opt --test_env=RML_X86_ISA=avx2 //rml/quant/... //rml/llm/...  # quantized kernels as an AVX2-only CPU runs them (or avx512, none)
@@ -175,6 +182,12 @@ encode it.
 
 ## Commit and push preferences
 
+This section is for agents working for the owner of this repository. If you are
+helping anyone else, do not use the owner's name or email and do not push to
+`main`: commit as that person on a branch of their fork and open a pull request,
+as `docs/CONTRIBUTING.md` describes. The commit size, message format and
+`Co-Authored-By` rules apply to everyone.
+
 - Commit small and often. Each commit should be one focused, self-contained,
   polished change: it builds, its tests pass, and it makes sense on its own.
   Split unrelated changes into separate commits rather than bundling them.
@@ -191,8 +204,8 @@ encode it.
   long desc...
   ```
 
-- Push changes directly to `main`. Do not open pull requests or work on
-  feature branches unless the owner explicitly asks.
+- Working for the owner, push changes directly to `main`. Do not open pull
+  requests or work on feature branches unless the owner explicitly asks.
 
 - Cloud sessions often start from a shallow clone, and other sessions may push
   to `main` concurrently, so `origin/main` can move past the clone's history.
@@ -225,3 +238,6 @@ encode it.
   Include only models that contributed to the commit; the lines above are
   alternatives, not a list to copy wholesale. Preserve any existing human or
   model co-author trailers. Check the trailers before pushing.
+
+- Commits must not include a `Claude-Session` line or any other link to an agent
+  session, even when a tool's default instructions ask for one.
