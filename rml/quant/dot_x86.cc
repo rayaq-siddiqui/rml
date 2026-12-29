@@ -8,6 +8,7 @@
 #include <span>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 #include "rml/core/check.h"
 #include "rml/quant/blocks.h"
@@ -1695,6 +1696,39 @@ struct alignas(64) PanelWeights {
   float d_offset[16];
 };
 
+// Prefetches what a loop over 32 rows, `bytes` of each at a time, reads two
+// steps later. The hardware does not follow so many streams, and has room for
+// few prefetches at once, so they are spread over a step.
+class RowPrefetcher {
+ public:
+  RowPrefetcher(const std::byte* rows, std::size_t row_bytes)
+      : rows_(rows), row_bytes_(row_bytes) {}
+
+  void Start(std::size_t at, std::size_t bytes) {
+    Issue(kPackedRows);
+    std::size_t ahead = at + 2 * bytes;
+    if (ahead >= row_bytes_) ahead += (kPackedRows - 1) * row_bytes_;
+    next_ = rows_ + ahead;
+    bytes_ = bytes;
+    row_ = 0;
+  }
+
+  // For the next `rows` rows, if so many are left.
+  void Issue(std::size_t rows) {
+    for (const std::size_t end = std::min(row_ + rows, kPackedRows); row_ < end; ++row_) {
+      Prefetch(next_, bytes_);
+      next_ += row_bytes_;
+    }
+  }
+
+ private:
+  const std::byte* rows_;
+  std::size_t row_bytes_;
+  const std::byte* next_ = nullptr;
+  std::size_t bytes_ = 0;
+  std::size_t row_ = kPackedRows;
+};
+
 // Word m of row r's 16 bytes becomes word r of vector m.
 RML_AVX512 inline void TransposeHeaders(const std::byte* first, std::size_t row_bytes,
                                         __m512i (&out)[4]) {
@@ -1818,12 +1852,14 @@ RML_AVX512 inline void PanelHeaders(const BlockQ6_K* first, std::size_t row_byte
 }
 
 template <class Block>
-RML_AVX512 void PanelBytes(const Block* first, std::size_t row_bytes, PanelWeights& out) {
+RML_AVX512 void PanelBytes(const Block* first, std::size_t row_bytes, PanelWeights& out,
+                           RowPrefetcher& prefetcher) {
   const __m512i low4 = _mm512_set1_epi8(0x0F);
   __m512i tops[8];
   if constexpr (std::is_same_v<Block, BlockQ5_K>) TransposeHalfRows(first->qh, row_bytes, tops);
 #pragma GCC unroll 2
   for (std::size_t h = 0; h < 2; ++h) {
+    prefetcher.Issue(4);
     __m512i words[16];
     TransposeRows(first, row_bytes, offsetof(Block, qs) + 64 * h, words);
 #pragma GCC unroll 16
@@ -1844,11 +1880,13 @@ RML_AVX512 void PanelBytes(const Block* first, std::size_t row_bytes, PanelWeigh
   }
 }
 
-RML_AVX512 void PanelBytes(const BlockQ6_K* first, std::size_t row_bytes, PanelWeights& out) {
+RML_AVX512 void PanelBytes(const BlockQ6_K* first, std::size_t row_bytes, PanelWeights& out,
+                           RowPrefetcher& prefetcher) {
   const __m512i low4 = _mm512_set1_epi8(0x0F);
   const __m512i top2 = _mm512_set1_epi8(0x30);
 #pragma GCC unroll 2
   for (std::size_t h = 0; h < 2; ++h) {
+    prefetcher.Issue(4);
     __m512i words[16];
     __m512i tops[8];
     TransposeRows(first, row_bytes, offsetof(BlockQ6_K, ql) + 64 * h, words);
@@ -1874,15 +1912,17 @@ RML_AVX512 void PanelBytes(const BlockQ6_K* first, std::size_t row_bytes, PanelW
   }
 }
 
-// How many sums a tile keeps for each output, so that 16 take turns.
+// How many sums a tile keeps for each output, so that at least 10 take turns.
 template <int kInputs>
-constexpr int kStreams = 8 / kInputs;
+constexpr int kStreams = kInputs > 4   ? 1
+                         : kInputs > 2 ? 2
+                                       : 8 / kInputs;
 
 // Adds one super-block's products with inputs lane to lane + kInputs - 1 of a
 // tile to out[input][row].
 template <int kInputs, int kRuns>
 RML_AVX512 void PackedTileVnni(const PanelWeights* w, const PackedQ8_K& x, std::size_t lane,
-                               float* out) {
+                               RowPrefetcher& prefetcher, float* out) {
   constexpr int kRunGroups = kGroups / kRuns;
   constexpr int kSums = std::min(kStreams<kInputs>, kRunGroups);
   __m512 total[kInputs][2];
@@ -1890,6 +1930,7 @@ RML_AVX512 void PackedTileVnni(const PanelWeights* w, const PackedQ8_K& x, std::
   for (int i = 0; i < kInputs; ++i) total[i][0] = total[i][1] = _mm512_setzero_ps();
   const auto* inputs = &x.q[0][0];
   for (int run = 0; run < kRuns; ++run) {
+    if (run % 2 == 0) prefetcher.Issue(kPackedRows / 16);
     __m512i sum[kSums][kInputs][2];
 #pragma GCC unroll 8
     for (int s = 0; s < kSums; ++s) {
@@ -1946,32 +1987,18 @@ RML_AVX512 void PackedTileVnni(const PanelWeights* w, const PackedQ8_K& x, std::
   }
 }
 
-// Calls tile<k>(tile, lane) for `n` inputs, k at a time.
+// Calls tile<k>(tile, lane) for `n` inputs, 8 at a time and then the rest.
 template <class Tile>
 inline void ForPackedInputs(std::int64_t n, const Tile& tile) {
-  for (std::int64_t done = 0; done < n;) {
-    const std::int64_t t = done / kLanes;
-    const auto lane = static_cast<std::size_t>(done % kLanes);
-    const std::int64_t left = n - done;
-    if (left >= 8) {
-      tile(std::integral_constant<int, 8>{}, t, lane), done += 8;
-    } else if (left >= 4) {
-      tile(std::integral_constant<int, 4>{}, t, lane), done += 4;
-    } else if (left >= 2) {
-      tile(std::integral_constant<int, 2>{}, t, lane), done += 2;
-    } else {
-      tile(std::integral_constant<int, 1>{}, t, lane), done += 1;
-    }
-  }
-}
-
-// Prefetches what a loop over 32 rows, `bytes` of each at a time, reads two
-// steps after `at`: the hardware does not follow so many streams.
-inline void PrefetchAhead(const std::byte* rows, std::size_t row_bytes, std::size_t at,
-                          std::size_t bytes) {
-  std::size_t ahead = at + 2 * bytes;
-  if (ahead >= row_bytes) ahead += (kPackedRows - 1) * row_bytes;
-  for (std::size_t r = 0; r < kPackedRows; ++r) Prefetch(rows + r * row_bytes + ahead, bytes);
+  const auto call = [&]<int kInputs>(std::int64_t done) {
+    tile(std::integral_constant<int, kInputs>{}, done / kLanes,
+         static_cast<std::size_t>(done % kLanes));
+  };
+  const std::int64_t whole = n / 8 * 8;
+  for (std::int64_t done = 0; done < whole; done += 8) call.template operator()<8>(done);
+  [&]<std::size_t... kRest>(std::index_sequence<kRest...>) {
+    ((n - whole == kRest + 1 ? call.template operator()<kRest + 1>(whole) : void()), ...);
+  }(std::make_index_sequence<7>{});
 }
 
 template <class Block>
@@ -1981,16 +2008,17 @@ void PackedDotsKVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t 
   constexpr auto kStride = static_cast<std::int64_t>(kPackedRows);
   std::memset(out, 0, static_cast<std::size_t>(n) * kPackedRows * sizeof(float));
   PanelWeights w[2];
+  RowPrefetcher prefetcher(rows, row_bytes);
   for (std::int64_t b = 0; b < nb; ++b) {
     const std::byte* first = rows + static_cast<std::size_t>(b) * sizeof(Block);
-    PrefetchAhead(rows, row_bytes, static_cast<std::size_t>(b) * sizeof(Block), sizeof(Block));
+    prefetcher.Start(static_cast<std::size_t>(b) * sizeof(Block), sizeof(Block));
     for (std::size_t half = 0; half < 2; ++half) {
       const auto* blocks = reinterpret_cast<const Block*>(first + half * kPanelRows * row_bytes);
       PanelHeaders(blocks, row_bytes, w[half]);
-      PanelBytes(blocks, row_bytes, w[half]);
+      PanelBytes(blocks, row_bytes, w[half], prefetcher);
     }
     ForPackedInputs(n, [&](auto inputs, std::int64_t t, std::size_t lane) {
-      PackedTileVnni<inputs, kRuns>(w, x[t * nb + b], lane, out + t * kLanes * kStride);
+      PackedTileVnni<inputs, kRuns>(w, x[t * nb + b], lane, prefetcher, out + t * kLanes * kStride);
     });
   }
 }
@@ -2057,12 +2085,17 @@ void PackedDotsQ8_0Vnni(const std::byte* rows, std::size_t row_bytes, std::int64
   constexpr auto kStride = static_cast<std::int64_t>(kPackedRows);
   std::memset(out, 0, static_cast<std::size_t>(n) * kPackedRows * sizeof(float));
   LegacyPanel w[2];
+  RowPrefetcher prefetcher(rows, row_bytes);
   for (std::int64_t first = 0; first < nb; first += kLegacyBlocks) {
     const int blocks = static_cast<int>(std::min<std::int64_t>(kLegacyBlocks, nb - first));
     const std::size_t bytes = static_cast<std::size_t>(blocks) * sizeof(BlockQ8_0);
-    PrefetchAhead(rows, row_bytes, static_cast<std::size_t>(first) * sizeof(BlockQ8_0), bytes);
-    PackLegacy<BlockQ8_0, true>(rows, row_bytes, first, blocks, w[0]);
-    PackLegacy<BlockQ8_0, true>(rows + kPanelRows * row_bytes, row_bytes, first, blocks, w[1]);
+    prefetcher.Start(static_cast<std::size_t>(first) * sizeof(BlockQ8_0), bytes);
+    for (std::size_t half = 0; half < 2; ++half) {
+      prefetcher.Issue(kPackedRows / 4);
+      PackLegacy<BlockQ8_0, true>(rows + half * kPanelRows * row_bytes, row_bytes, first, blocks,
+                                  w[half]);
+    }
+    prefetcher.Issue(kPackedRows / 4);
     ForPackedInputs(n, [&](auto inputs, std::int64_t t, std::size_t lane) {
       PackedLegacyTile<inputs>(w, blocks, x + t * nb + first, lane, out + t * kLanes * kStride);
     });
