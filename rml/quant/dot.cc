@@ -331,8 +331,9 @@ Status QuantizeActivations(GgmlType type, std::span<const float> src, std::span<
                                 " activations to " + std::string(GgmlTypeName(type)) + " in " +
                                 std::to_string(dst.size()) + " bytes");
   }
-  const std::size_t alignment = type == GgmlType::kQ8_0 ? alignof(BlockQ8_0) : alignof(BlockQ8_K);
-  RML_DCHECK(reinterpret_cast<std::uintptr_t>(dst.data()) % alignment == 0,
+  RML_DCHECK(reinterpret_cast<std::uintptr_t>(dst.data()) %
+                     (type == GgmlType::kQ8_0 ? alignof(BlockQ8_0) : alignof(BlockQ8_K)) ==
+                 0,
              "misaligned activation buffer");
   const std::size_t blocks = src.size() / elems;
   if (type == GgmlType::kQ8_0) {

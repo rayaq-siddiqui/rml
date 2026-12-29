@@ -1536,7 +1536,6 @@ RML_AVX512 void PackedPanelDots(const std::byte* rows, std::size_t row_bytes,
 // for it, so a group's sums are combined once the next group's products are
 // under way, and stay in L1 meanwhile.
 
-constexpr std::int64_t kFoldedInputs = kBatchInputs;
 constexpr std::int64_t kFoldedTileInputs = 2 * kTileInputs;
 
 struct alignas(64) FoldedPanel {
@@ -2015,7 +2014,7 @@ void QuantizeBatchX86(const float* x, std::int64_t cols, std::int64_t n, std::in
 void BatchDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
                   std::int64_t cols, const std::byte* batch, std::int64_t n, float* out,
                   std::int64_t first_col) {
-  RML_DCHECK(n >= 1 && n <= kFoldedInputs, "too many inputs for a batch");
+  RML_DCHECK(n >= 1 && n <= kBatchInputs, "too many inputs for a batch");
   const std::int64_t nb = cols / static_cast<std::int64_t>(kSuperBlock);
   const std::int64_t first_block = first_col / static_cast<std::int64_t>(kSuperBlock);
   switch (weight) {
