@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -108,6 +109,33 @@ TEST(WeightSourceTest, SafetensorsReadsThroughHuggingFaceNames) {
   EXPECT_TRUE(mixtral.ExpertMatrix(0, FfnPart::kUp, 0, 3, 4).has_value());
   EXPECT_EQ(mixtral.ExpertMatrix(0, FfnPart::kGate, 0, 3, 4).status().code(),
             StatusCode::kNotFound);
+}
+
+// Files from writers that do not pad the header start their data at any byte.
+TEST(WeightSourceTest, MisalignedSafetensorsWeightsStayAlive) {
+  std::string header = R"({"lm_head.weight":{"dtype":"F32","shape":[2,3],"data_offsets":[0,24]},)"
+                       R"("model.norm.weight":{"dtype":"F32","shape":[3],"data_offsets":[24,36]}})";
+  while (header.size() % 4 != 1) header += ' ';
+  const std::string path = TempPath("misaligned.safetensors");
+  {
+    std::ofstream out(path, std::ios::binary);
+    const std::uint64_t length = header.size();
+    out.write(reinterpret_cast<const char*>(&length), sizeof(length));
+    out << header;
+    for (int i = 0; i < 9; ++i) {
+      const float value = static_cast<float>(i);
+      out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+    }
+  }
+  Expected<io::SafetensorsModel> model = io::SafetensorsModel::Open(path);
+  ASSERT_TRUE(model.has_value()) << model.status().message();
+  const WeightSource source = WeightSource::FromSafetensors(*std::move(model), "llama");
+  Expected<WeightMatrix> output = source.Matrix("output.weight", 2, 3);
+  ASSERT_TRUE(output.has_value()) << output.status().message();
+  EXPECT_EQ(Row(*output, 1), (std::vector<float>{3, 4, 5}));
+  Expected<std::vector<float>> norm = source.Vector("output_norm.weight", 3);
+  ASSERT_TRUE(norm.has_value()) << norm.status().message();
+  EXPECT_EQ(*norm, (std::vector<float>{6, 7, 8}));
 }
 
 }  // namespace

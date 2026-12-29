@@ -19,6 +19,7 @@
 
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
+#include "rml/core/tensor.h"
 #include "rml/io/gguf.h"
 #include "rml/io/safetensors_model.h"
 #include "rml/llm/kernels.h"
@@ -55,6 +56,7 @@ class WeightSource {
     Shape shape;
     quant::GgmlType type;
     std::span<const std::byte> bytes;
+    Tensor owner;  // Safetensors only: may be a copy that `bytes` points into.
   };
 
   WeightSource() = default;
@@ -64,6 +66,9 @@ class WeightSource {
 
   std::shared_ptr<const io::GgufReader> gguf_;
   std::shared_ptr<const io::SafetensorsModel> safetensors_;
+  // Copies of tensors a safetensors file stores misaligned, which the matrices
+  // handed out point into.
+  std::shared_ptr<std::vector<Tensor>> copies_ = std::make_shared<std::vector<Tensor>>();
   std::string architecture_;
 };
 

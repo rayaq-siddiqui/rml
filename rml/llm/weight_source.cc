@@ -140,7 +140,8 @@ Expected<WeightSource::RawTensor> WeightSource::Raw(const std::string& file_name
     raw.type = info.type;
     return raw;
   }
-  RML_ASSIGN_OR_RETURN(const Tensor tensor, safetensors_->Get(file_name));
+  RML_ASSIGN_OR_RETURN(raw.owner, safetensors_->Get(file_name));
+  const Tensor& tensor = raw.owner;
   RML_ASSIGN_OR_RETURN(raw.type, GgmlTypeOf(tensor.dtype()));
   raw.shape = tensor.shape();
   raw.bytes = {tensor.raw_data(),
@@ -157,6 +158,7 @@ Expected<WeightMatrix> WeightSource::View(const std::string& name, std::int64_t 
     return InvalidArgumentError(file_name + " has shape " + ShapeString(raw.shape) + ", expected " +
                                 ShapeString(expected));
   }
+  if (raw.owner.defined()) copies_->push_back(raw.owner);
   return MakeWeightMatrix(raw.type, std::max<std::int64_t>(num_matrices, 1) * rows, cols,
                           raw.bytes);
 }
