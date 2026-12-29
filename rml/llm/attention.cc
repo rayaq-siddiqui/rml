@@ -24,10 +24,6 @@
 namespace rml::llm {
 namespace {
 
-// What the AVX-512 kernel has stack space for; larger shapes go the general way.
-constexpr std::int64_t kMaxWideHeadDim = 256;
-constexpr std::int64_t kMaxWideGroup = 8;
-
 std::int64_t WindowStart(const AttentionShape& shape, std::int64_t pos) {
   return shape.sliding_window ? std::max<std::int64_t>(0, pos - *shape.sliding_window + 1) : 0;
 }
@@ -295,6 +291,9 @@ void WidenTile(const KvCache& cache, std::int64_t layer, std::int64_t begin, std
 // registers across all 32 values. A query's arithmetic does not depend on the
 // others in its block, so its output has the same bits in any block.
 
+// What the AVX-512 kernel has stack space for; larger shapes go the general way.
+constexpr std::int64_t kMaxWideHeadDim = 256;
+constexpr std::int64_t kMaxWideGroup = 8;
 constexpr std::int64_t kWideTile = 32;
 constexpr std::int64_t kWideQueries = 8;
 
