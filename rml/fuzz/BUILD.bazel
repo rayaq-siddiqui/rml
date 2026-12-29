@@ -41,10 +41,12 @@ rml_cc_library(
 
 rml_cc_test(
     name = "mutated_files_test",
+    timeout = "long",  # Under asan on a slow CI machine, 5 minutes is not enough.
     data = [
         "//rml/graph:testdata",
         "//rml/llm:loader_seeds",
     ],
+    shard_count = 5,  # One for each test in the file.
     deps = [
         ":loaders",
         ":mutate",
