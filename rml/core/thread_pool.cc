@@ -1,7 +1,9 @@
 #include "rml/core/thread_pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -18,7 +20,7 @@ thread_local bool in_parallel_region = false;
 
 // Enough chunks per thread to even out uneven chunk costs, few enough that
 // the per-chunk overhead stays small.
-constexpr std::int64_t kChunksPerThread = 4;
+constexpr std::int64_t kChunksPerThread = 8;
 
 // How often the caller polls for workers leaving a job before it yields its
 // core to them.
@@ -47,7 +49,7 @@ int DefaultThreadCount() {
 }  // namespace
 
 ThreadPool::ThreadPool(int num_threads, std::chrono::microseconds spin)
-    : spin_(SpinBeforeSleep(spin)) {
+    : spin_(SpinBeforeSleep(spin)), shares_(static_cast<std::size_t>(std::max(num_threads, 1))) {
   RML_CHECK(num_threads >= 1, "a thread pool needs at least one thread");
   workers_.reserve(static_cast<std::size_t>(num_threads - 1));
   for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this, i] { WorkerLoop(i); });
@@ -77,7 +79,9 @@ std::int64_t ThreadPool::NumChunks(std::int64_t n, std::int64_t grain) const {
 void ThreadPool::Run(const Job& job) {
   std::lock_guard<std::mutex> call_lock(call_mutex_);
   job_.store(&job, std::memory_order_relaxed);
-  next_chunk_.store(0, std::memory_order_relaxed);
+  for (int i = 0; i < num_threads(); ++i) {
+    shares_[static_cast<std::size_t>(i)].next.store(ShareBegin(job, i), std::memory_order_relaxed);
+  }
   pending_workers_.store(static_cast<int>(workers_.size()), std::memory_order_relaxed);
   // Sequentially consistent with the sleeper's increment of sleeping_workers_
   // and its re-check of generation_: either the sleeper sees the new
@@ -109,9 +113,14 @@ void ThreadPool::WorkOn(const Job& job, int thread) {
     in_parallel_region = false;
     return;
   }
-  for (std::int64_t chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed);
-       chunk < job.num_chunks; chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed)) {
-    job.run(job.ctx, chunk);
+  for (int i = 0; i < num_threads(); ++i) {
+    const int owner = (thread + i) % num_threads();
+    const std::int64_t end = ShareBegin(job, owner + 1);
+    std::atomic<std::int64_t>& next = shares_[static_cast<std::size_t>(owner)].next;
+    while (next.load(std::memory_order_relaxed) < end) {
+      const std::int64_t chunk = next.fetch_add(1, std::memory_order_relaxed);
+      if (chunk < end) job.run(job.ctx, chunk);
+    }
   }
   in_parallel_region = false;
 }
