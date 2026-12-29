@@ -364,16 +364,18 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
   };
   for (std::int64_t l = 0; l < c.num_layers; ++l) {
     const Layer& layer = layers_[Size(l)];
+    // Of tokens without logits, the last layer only has to leave keys and values.
+    const std::int64_t from = l + 1 == c.num_layers ? n - num_logits : 0;
     normalize(layer.attn_norm, 0);
-    Residual(n, layer.post_attn_norm,
-             [&](float* out) { Attention(layer, l, n, start, cache, out); });
+    Residual(from, n, layer.post_attn_norm,
+             [&](float* out) { Attention(layer, l, n, from, start, cache, out); });
 
-    normalize(layer.ffn_norm, 0);
-    Residual(n, layer.post_ffn_norm, [&](float* out) {
+    normalize(layer.ffn_norm, from);
+    Residual(from, n, layer.post_ffn_norm, [&](float* out) {
       if (c.is_moe()) {
-        MoeFfn(layer, n, out);
+        MoeFfn(layer, n - from, out);
       } else {
-        DenseFfn(layer, n, out);
+        DenseFfn(layer, n - from, out);
       }
     });
   }
@@ -384,21 +386,23 @@ Status DecoderLM::Forward(std::span<const TokenId> tokens, KvCache& cache, std::
 }
 
 template <typename Block>
-void DecoderLM::Residual(std::int64_t n, const std::vector<float>& post_norm, Block block) {
-  const std::int64_t size = n * config_.hidden_size;
+void DecoderLM::Residual(std::int64_t from, std::int64_t n, const std::vector<float>& post_norm,
+                         Block block) {
+  const std::int64_t size = (n - from) * config_.hidden_size;
+  float* x = ws_.x.data() + from * config_.hidden_size;
   if (!config_.sandwich_norms) {
-    block(ws_.x.data());
+    block(x);
     return;
   }
   float* branch = ws_.branch.data();
   std::fill(branch, branch + size, 0.0f);
   block(branch);
-  NormEach(branch, n, post_norm, config_.rms_norm_eps);
-  for (std::int64_t j = 0; j < size; ++j) ws_.x[Size(j)] += branch[j];
+  NormEach(branch, n - from, post_norm, config_.rms_norm_eps);
+  for (std::int64_t j = 0; j < size; ++j) x[j] += branch[j];
 }
 
-void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
-                          KvCache& cache, float* out) {
+void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t from,
+                          std::int64_t start, KvCache& cache, float* out) {
   const ModelConfig& c = config_;
   const std::int64_t head_dim = c.head_dim;
   const std::int64_t half = head_dim / 2;
@@ -436,8 +440,8 @@ void DecoderLM::Attention(const Layer& layer, std::int64_t l, std::int64_t n, st
   const AttentionShape shape{
       c.num_heads, c.num_kv_heads, head_dim, sliding ? c.sliding_window : std::nullopt,
       c.attention_scale.value_or(1.0f / std::sqrt(static_cast<float>(head_dim)))};
-  Attend(shape, cache, l, q, n, start, ws_.attn.data(), pool_);
-  Mul(layer.o, ws_.attn.data(), n, out, /*accumulate=*/true);
+  Attend(shape, cache, l, q + from * c.q_size(), n - from, start + from, ws_.attn.data(), pool_);
+  Mul(layer.o, ws_.attn.data(), n - from, out, /*accumulate=*/true);
 }
 
 void DecoderLM::DenseFfn(const Layer& layer, std::int64_t n, float* out) {

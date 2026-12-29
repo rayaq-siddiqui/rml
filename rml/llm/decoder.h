@@ -121,9 +121,10 @@ class DecoderLM {
 
   Status LoadLayers();
   void Reserve(std::int64_t n);
-  // Each block adds its output into `out`.
-  void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t start,
-                 KvCache& cache, float* out);
+  // Each block adds its output into `out`. Attention stores the keys and values
+  // of all `n` tokens and gives the output of those numbered `from` on.
+  void Attention(const Layer& layer, std::int64_t l, std::int64_t n, std::int64_t from,
+                 std::int64_t start, KvCache& cache, float* out);
   void DenseFfn(const Layer& layer, std::int64_t n, float* out);
   // Runs fn(lo, hi) over ranges of `n` tokens, on the pool if they are many.
   template <typename Fn>
@@ -132,10 +133,12 @@ class DecoderLM {
   void Mul(const WeightMatrix& w, const float* x, std::int64_t n, float* y,
            bool accumulate = false);
   void MoeFfn(const Layer& layer, std::int64_t n, float* out);
-  // Runs `block` and adds its output to the residual stream, through
+  // Runs `block` and adds its output to the residual stream of tokens
+  // [from, n), through
   // `post_norm` when the model has sandwich norms.
   template <typename Block>
-  void Residual(std::int64_t n, const std::vector<float>& post_norm, Block block);
+  void Residual(std::int64_t from, std::int64_t n, const std::vector<float>& post_norm,
+                Block block);
 
   ModelConfig config_;
   WeightSource weights_;
