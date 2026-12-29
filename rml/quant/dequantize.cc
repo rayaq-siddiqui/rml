@@ -355,6 +355,127 @@ __attribute__((target("avx2,fma"))) void RequantizeBlocksAvx2(const BlockQ8_0* s
 
 }  // namespace
 
+namespace {
+
+// One 256-element block. Sums are of integers, which the compiler may reorder
+// into vectors.
+__attribute__((always_inline)) inline void RequantizeSuperBlock(const BlockQ8_0* from,
+                                                                BlockQ4_K& to) {
+  constexpr std::size_t kSubBlocks = kSuperBlock / kQuantBlock;
+  constexpr auto kCount = static_cast<float>(kQuantBlock);
+  float scale[kSubBlocks];
+  float low[kSubBlocks];  // What q = 0 stands for, negated: at least 0.
+  float max_scale = 0.0f;
+  float max_low = 0.0f;
+  for (std::size_t j = 0; j < kSubBlocks; ++j) {
+    const std::int8_t* x = from[j].qs;
+    std::int8_t min = 0;
+    std::int8_t max = 0;
+    for (std::size_t i = 0; i < kQuantBlock; ++i) {
+      min = std::min(min, x[i]);
+      max = std::max(max, x[i]);
+    }
+    float slope = static_cast<float>(max - min) / 15.0f;
+    float at_zero = min;
+    if (max > min) {
+      // The line through the rounded values, by least squares.
+      const float inverse = 1.0f / slope;
+      std::int32_t q[kQuantBlock];
+      std::int32_t sq = 0;
+      std::int32_t sqq = 0;
+      std::int32_t sx = 0;
+      std::int32_t sqx = 0;
+      for (std::size_t i = 0; i < kQuantBlock; ++i) {
+        q[i] = static_cast<std::int32_t>(static_cast<float>(x[i] - min) * inverse + 0.5f);
+      }
+      for (std::size_t i = 0; i < kQuantBlock; ++i) {
+        sq += q[i];
+        sqq += q[i] * q[i];
+        sx += x[i];
+        sqx += q[i] * x[i];
+      }
+      constexpr auto kInt = static_cast<std::int32_t>(kQuantBlock);
+      const float fit =
+          static_cast<float>(kInt * sqx - sq * sx) / static_cast<float>(kInt * sqq - sq * sq);
+      const float start = (static_cast<float>(sx) - fit * static_cast<float>(sq)) / kCount;
+      if (fit > 0.0f && start <= 0.0f) {
+        slope = fit;
+        at_zero = start;
+      }
+    }
+    const float d = from[j].d.ToFloat();
+    scale[j] = d * slope;
+    low[j] = -d * at_zero;
+    max_scale = std::max(max_scale, scale[j]);
+    max_low = std::max(max_low, low[j]);
+  }
+  constexpr float kMaxFactor = 63.0f;
+  to.d = Float16::FromFloat(max_scale / kMaxFactor);
+  to.dmin = Float16::FromFloat(max_low / kMaxFactor);
+  const float d = to.d.ToFloat();
+  const float dmin = to.dmin.ToFloat();
+  unsigned scales[kSubBlocks];
+  unsigned mins[kSubBlocks];
+  std::uint8_t q[kSubBlocks][kQuantBlock];
+  for (std::size_t j = 0; j < kSubBlocks; ++j) {
+    const auto factor = [&](float value, float unit) {
+      return unit > 0.0f ? static_cast<unsigned>(std::min(kMaxFactor, value / unit + 0.5f)) : 0U;
+    };
+    scales[j] = factor(scale[j], d);
+    mins[j] = factor(low[j], dmin);
+    const float step = d * static_cast<float>(scales[j]);
+    const float inverse = step > 0.0f ? 1.0f / step : 0.0f;
+    const float shift = dmin * static_cast<float>(mins[j]) * inverse + 0.5f;
+    const float ratio = from[j].d.ToFloat() * inverse;
+    for (std::size_t i = 0; i < kQuantBlock; ++i) {
+      const int level = static_cast<int>(static_cast<float>(from[j].qs[i]) * ratio + shift);
+      q[j][i] = static_cast<std::uint8_t>(std::clamp(level, 0, 15));
+    }
+  }
+  for (std::size_t j = 0; j < 4; ++j) {
+    to.scales[j] = static_cast<std::uint8_t>(scales[j] | (scales[j + 4] >> 4) << 6);
+    to.scales[j + 4] = static_cast<std::uint8_t>(mins[j] | (mins[j + 4] >> 4) << 6);
+    to.scales[j + 8] = static_cast<std::uint8_t>((scales[j + 4] & 15) | (mins[j + 4] & 15) << 4);
+    for (std::size_t i = 0; i < kQuantBlock; ++i) {
+      to.qs[kQuantBlock * j + i] = static_cast<std::uint8_t>(q[2 * j][i] | q[2 * j + 1][i] << 4);
+    }
+  }
+}
+
+__attribute__((always_inline)) inline void RequantizeSuperBlocks(const BlockQ8_0* from,
+                                                                 BlockQ4_K* to,
+                                                                 std::size_t blocks) {
+  for (std::size_t b = 0; b < blocks; ++b) {
+    RequantizeSuperBlock(from + b * (kSuperBlock / kQuantBlock), to[b]);
+  }
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx2,fma,f16c"))) void RequantizeSuperBlocksAvx2(const BlockQ8_0* from,
+                                                                        BlockQ4_K* to,
+                                                                        std::size_t blocks) {
+  RequantizeSuperBlocks(from, to, blocks);
+}
+#endif
+
+}  // namespace
+
+void RequantizeQ8_0ToQ4_K(std::span<const std::byte> src, std::span<std::byte> dst) {
+  const std::size_t blocks = dst.size() / sizeof(BlockQ4_K);
+  RML_CHECK(dst.size() == blocks * sizeof(BlockQ4_K) &&
+                src.size() == blocks * (kSuperBlock / kQuantBlock) * sizeof(BlockQ8_0),
+            "requantize size mismatch");
+  const auto* from = reinterpret_cast<const BlockQ8_0*>(src.data());
+  auto* to = reinterpret_cast<BlockQ4_K*>(dst.data());
+#if defined(__x86_64__)
+  if (internal::BestX86Isa() != internal::X86Isa::kNone) {
+    RequantizeSuperBlocksAvx2(from, to, blocks);
+    return;
+  }
+#endif
+  RequantizeSuperBlocks(from, to, blocks);
+}
+
 void RequantizeQ8_0ToQ4_0(std::span<const std::byte> src, std::span<std::byte> dst) {
   const std::size_t blocks = src.size() / sizeof(BlockQ8_0);
   RML_CHECK(src.size() == blocks * sizeof(BlockQ8_0) && dst.size() == blocks * sizeof(BlockQ4_0),

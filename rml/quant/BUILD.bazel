@@ -58,6 +58,7 @@ rml_cc_test(
         "//rml/core:shape",
         "//rml/core:status",
         "//rml/core:tensor",
+        "//rml/random:philox",
         "@nlohmann_json//:json",
     ],
 )

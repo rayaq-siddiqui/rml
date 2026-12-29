@@ -351,6 +351,7 @@ rml_cc_library(
         "//rml/core:thread_pool",
         "//rml/io:gguf",
         "//rml/io:safetensors_model",
+        "//rml/quant:blocks",
         "//rml/quant:dequantize",
         "//rml/quant:ggml_type",
     ],

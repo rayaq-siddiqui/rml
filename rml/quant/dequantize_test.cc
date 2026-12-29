@@ -16,6 +16,7 @@
 #include "rml/core/tensor.h"
 #include "rml/quant/blocks.h"
 #include "rml/quant/ggml_type.h"
+#include "rml/random/philox.h"
 
 namespace rml::quant {
 namespace {
@@ -165,6 +166,37 @@ TEST(RequantizeTest, StaysWithinAStepOfTheOriginal) {
     const float step = std::fabs(q4[i / 32].d.ToFloat());
     EXPECT_NEAR(coarse[i], fine[i], 1.01f * step) << i;
   }
+}
+
+TEST(RequantizeTest, Q4KIsCloserThanItsSteps) {
+  random::Generator gen(7);
+  std::vector<float> x(256 * 24);
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    // Every eighth sub-block positive, so that its minimum is 0; one all zero.
+    const float v = gen.NextNormal() * static_cast<float>(1 + i / 256);
+    x[i] = i / 32 == 5 ? 0.0f : i / 32 % 8 == 3 ? std::fabs(v) : v;
+  }
+  std::vector<BlockQ8_0> q8(x.size() / 32);
+  QuantizeRowQ8_0(x, q8);
+  std::vector<BlockQ4_K> q4(x.size() / 256);
+  RequantizeQ8_0ToQ4_K(std::as_bytes(std::span(q8)), std::as_writable_bytes(std::span(q4)));
+  std::vector<float> fine(x.size());
+  std::vector<float> coarse(x.size());
+  ASSERT_TRUE(DequantizeRow(GgmlType::kQ8_0, std::as_bytes(std::span(q8)), fine).ok());
+  ASSERT_TRUE(DequantizeRow(GgmlType::kQ4_K, std::as_bytes(std::span(q4)), coarse).ok());
+  double error = 0.0;
+  double power = 0.0;
+  for (std::size_t j = 0; j < x.size(); j += 32) {
+    const auto [min, max] = std::minmax_element(&fine[j], &fine[j] + 32);
+    const float step = (std::max(*max, 0.0f) - std::min(*min, 0.0f)) / 15.0f;
+    for (std::size_t i = j; i < j + 32; ++i) {
+      EXPECT_NEAR(coarse[i], fine[i], 1.6f * step + 1e-6f) << i;
+      error += std::pow(coarse[i] - fine[i], 2.0);
+      power += std::pow(fine[i], 2.0);
+    }
+  }
+  // Rounding to steps of about 4.2 / 15 deviations loses 0.0065 of the power.
+  EXPECT_LT(error / power, 0.0075);
 }
 
 }  // namespace

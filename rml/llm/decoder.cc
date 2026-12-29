@@ -24,6 +24,7 @@
 #include "rml/llm/rope.h"
 #include "rml/llm/tokenizer.h"
 #include "rml/llm/weight_source.h"
+#include "rml/quant/blocks.h"
 #include "rml/quant/dequantize.h"
 #include "rml/quant/ggml_type.h"
 
@@ -215,14 +216,16 @@ DecoderLM DecoderLM::DraftCopy() const {
   auto owned = std::make_shared<std::vector<std::vector<std::byte>>>();
   const auto coarsen = [&](WeightMatrix& w) {
     if (w.type != quant::GgmlType::kQ8_0) return;
-    WeightMatrix q{quant::GgmlType::kQ4_0, w.rows, w.cols, {}};
+    // Q4_K has fewer scales, so its products are faster.
+    const bool whole = w.cols % static_cast<std::int64_t>(quant::kSuperBlock) == 0;
+    const auto requantize = whole ? &quant::RequantizeQ8_0ToQ4_K : &quant::RequantizeQ8_0ToQ4_0;
+    WeightMatrix q{whole ? quant::GgmlType::kQ4_K : quant::GgmlType::kQ4_0, w.rows, w.cols, {}};
     std::vector<std::byte>& data =
         owned->emplace_back(static_cast<std::size_t>(w.rows) * q.row_bytes());
     const auto run = [&](std::int64_t lo, std::int64_t hi) {
       for (std::int64_t r = lo; r < hi; ++r) {
-        quant::RequantizeQ8_0ToQ4_0(
-            w.Row(r),
-            std::span(data).subspan(static_cast<std::size_t>(r) * q.row_bytes(), q.row_bytes()));
+        requantize(w.Row(r), std::span(data).subspan(static_cast<std::size_t>(r) * q.row_bytes(),
+                                                     q.row_bytes()));
       }
     };
     if (pool_ != nullptr) {

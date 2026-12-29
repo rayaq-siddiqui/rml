@@ -71,8 +71,8 @@ class DecoderLM {
   Expected<KvCache> NewCache(std::int64_t max_tokens, DType dtype = DType::kF16) const;
 
   // A coarser, smaller copy of this model that guesses its next tokens for
-  // ModelDrafter (rml/llm/draft.h): Q8_0 matrices are requantized to Q4_0 in
-  // memory, and logits cover only the likelier part of a large vocabulary.
+  // ModelDrafter (rml/llm/draft.h): Q8_0 matrices are requantized to four bits
+  // in memory, and logits cover only the likelier part of a large vocabulary.
   // Weights of other types are shared.
   DecoderLM DraftCopy() const;
   // Logits per position, normally vocab_size; output i is token OutputToken(i).
