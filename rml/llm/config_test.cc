@@ -235,6 +235,27 @@ TEST(ConfigTest, RopeParametersAndOtherScalings) {
   EXPECT_EQ(linear->rope_scaling.original_max_position, 64);
 }
 
+TEST(ConfigTest, RejectsSizesNoModelHas) {
+  const auto config = [](const std::string& type, const std::string& layers,
+                         const std::string& hidden, const std::string& experts) {
+    return ParseHfConfig(R"({"model_type": ")" + type + R"(", "vocab_size": 8, "hidden_size": )" +
+                         hidden + R"(, "intermediate_size": 16, "num_hidden_layers": )" + layers +
+                         R"(, "num_attention_heads": 2, "max_position_embeddings": 64,
+                             "num_local_experts": )" +
+                         experts + R"(, "num_experts_per_tok": 2})");
+  };
+  EXPECT_TRUE(config("mixtral", "2", "8", "8").has_value());
+  EXPECT_TRUE(config("gemma3_text", "2", "8", "8").has_value());
+  for (const char* layers : {"-1", "0", "4611686018427387904"}) {
+    EXPECT_EQ(config("llama", layers, "8", "8").status().code(), StatusCode::kInvalidArgument);
+    EXPECT_EQ(config("gemma3_text", layers, "8", "8").status().code(),
+              StatusCode::kInvalidArgument);
+  }
+  EXPECT_EQ(config("llama", "2", "4611686018427387904", "8").status().code(),
+            StatusCode::kInvalidArgument);
+  EXPECT_EQ(config("mixtral", "2", "8", "257").status().code(), StatusCode::kInvalidArgument);
+}
+
 TEST(ConfigTest, RejectsUnsupportedAndMalformed) {
   const std::string base = R"("vocab_size": 10, "hidden_size": 8, "intermediate_size": 16,
       "num_hidden_layers": 1, "num_attention_heads": 2, "max_position_embeddings": 64)";

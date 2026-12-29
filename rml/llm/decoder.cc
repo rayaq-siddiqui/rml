@@ -11,7 +11,6 @@
 #include <utility>
 #include <vector>
 
-#include "rml/core/check.h"
 #include "rml/core/status.h"
 #include "rml/core/thread_pool.h"
 #include "rml/io/gguf.h"
@@ -337,8 +336,6 @@ void DecoderLM::MoeFfn(const Layer& layer, std::int64_t n, float* out_rows) {
   const std::int64_t top_k = c.num_experts_per_token;
   Mul(layer.router, ws_.normed.data(), n, ws_.router.data());
   // Expert ids and weights for one token; the expert count is small.
-  constexpr std::int64_t kMaxExperts = 256;
-  RML_CHECK(num_experts <= kMaxExperts, "too many experts");
   std::int64_t chosen[kMaxExperts];
   float* down_out = ws_.expert_out.data();
   for (std::int64_t i = 0; i < n; ++i) {

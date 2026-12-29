@@ -26,6 +26,14 @@ constexpr std::string_view kSupported[] = {"llama", "mistral",   "mixtral",     
 constexpr std::int64_t kGemmaSlidingPattern = 6;
 constexpr float kGemmaLocalRopeTheta = 10000.0f;
 
+// Far above any real model, and low enough that a hostile file can neither
+// overflow a product of sizes nor have a table per layer exhaust memory.
+constexpr std::int64_t kMaxLayers = 1 << 14;
+constexpr std::int64_t kMaxHeads = 1 << 14;
+constexpr std::int64_t kMaxWidth = 1 << 24;
+constexpr std::int64_t kMaxVocab = std::int64_t{1} << 31;
+constexpr std::int64_t kMaxPositions = std::int64_t{1} << 40;
+
 bool IsSupported(std::string_view architecture) {
   for (std::string_view name : kSupported) {
     if (name == architecture) {
@@ -252,12 +260,26 @@ Status ReadGgufGemma(const io::GgufReader& gguf, ModelConfig& config) {
   return OkStatus();
 }
 
+Status ValidateLayerCount(std::int64_t num_layers) {
+  if (num_layers <= 0 || num_layers > kMaxLayers) {
+    return InvalidArgumentError("model config: the number of layers must be in [1, " +
+                                std::to_string(kMaxLayers) + "]");
+  }
+  return OkStatus();
+}
+
 }  // namespace
 
 Status ValidateConfig(const ModelConfig& c) {
+  RML_RETURN_IF_ERROR(ValidateLayerCount(c.num_layers));
   if (c.vocab_size <= 0 || c.hidden_size <= 0 || c.intermediate_size <= 0 || c.num_layers <= 0 ||
       c.num_heads <= 0 || c.num_kv_heads <= 0 || c.head_dim <= 0 || c.max_position <= 0) {
     return InvalidArgumentError("model config: sizes must be positive");
+  }
+  if (c.vocab_size > kMaxVocab || c.hidden_size > kMaxWidth || c.intermediate_size > kMaxWidth ||
+      c.num_heads > kMaxHeads || c.head_dim > kMaxWidth || c.max_position > kMaxPositions ||
+      c.sliding_window.value_or(1) > kMaxPositions || c.num_experts > kMaxExperts) {
+    return InvalidArgumentError("model config: a size is implausibly large");
   }
   if (c.num_heads % c.num_kv_heads != 0) {
     return InvalidArgumentError("model config: " + std::to_string(c.num_heads) +
@@ -356,6 +378,7 @@ Expected<ModelConfig> ParseHfConfig(std::string_view json) {
   }
   RML_RETURN_IF_ERROR(ParseMoe(root, config));
   if (gemma) {
+    RML_RETURN_IF_ERROR(ValidateLayerCount(config.num_layers));
     RML_RETURN_IF_ERROR(ParseGemma(root, config));
   }
   if (Has(root, "bos_token_id")) {
@@ -462,6 +485,7 @@ Expected<ModelConfig> ModelConfigFromGguf(const io::GgufReader& gguf) {
     RML_ASSIGN_OR_RETURN(config.sliding_window, gguf.GetInt(key("attention.sliding_window")));
   }
   if (arch == "gemma3") {
+    RML_RETURN_IF_ERROR(ValidateLayerCount(config.num_layers));
     RML_RETURN_IF_ERROR(ReadGgufGemma(gguf, config));
   }
   config.tie_word_embeddings = !has_tensor("output.weight");

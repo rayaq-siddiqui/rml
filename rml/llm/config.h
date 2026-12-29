@@ -110,8 +110,11 @@ struct ModelConfig {
   std::int64_t kv_size() const { return num_kv_heads * head_dim; }
 };
 
-// Checks sizes are positive and consistent (heads divide into kv groups,
-// head_dim is even, experts per token within the expert count).
+inline constexpr std::int64_t kMaxExperts = 256;
+
+// Checks sizes are positive, small enough that products of them cannot
+// overflow, and consistent (heads divide into kv groups, head_dim is even,
+// experts per token within the expert count).
 Status ValidateConfig(const ModelConfig& config);
 
 // Parses a Hugging Face config.json. Architectures outside the list above,
