@@ -79,7 +79,10 @@ Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`d
 
 - [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE, OLMoE), golden-tested on toy configs
 - [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models; `rml-chat --kv i8` selects it
-- [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). `rml-chat --draft MODEL [--draft-tokens N]` uses it, refusing a draft whose tokenizer differs. On SmolLM2-360M-Instruct with the 135M model as draft, greedy replies are byte-identical to the 360M alone, but on the 4-core x86 container decoding is slower (12.7 tok/s alone, 8.3 with 3 drafted tokens at 50% acceptance): a batched pass over 4 tokens costs about two single steps here and the draft is only 2.7x smaller. A real speedup needs a memory-bound target (8B at Q4 on the Mac) and is unmeasured
+- [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). `rml-chat --draft MODEL [--draft-tokens N]` uses it, refusing a draft whose tokenizer differs. On SmolLM2-360M-Instruct with the 135M model as draft, greedy replies are byte-identical to the 360M alone, but on the 4-core x86 container decoding is slower (12.7 tok/s alone, 8.3 with 3 drafted tokens at 50% acceptance): a batched pass over 4 tokens costs about two single steps here and the draft is only 2.7x smaller. `rml-chat` now guesses inside `Session` instead (next line)
+- [x] Guessing ahead in `Session` (`rml/llm/draft.h`): `CopyDrafter` copies text the reply repeats, `ModelDrafter` asks a 4-bit copy of a small model, and `DraftPlanner` checks as many guesses as measured pass times say will pay off. Guesses are verified by the ordinary sampler, so greedy text does not change. On by default for copying; `rml-chat --draft MODEL` adds the model. Qwen3 8B rewrites code about 7x faster and writes open text about 1.15 to 1.4x faster on a CPU with AMX ([bench](bench/llm.md)). Without AMX copying still helps, and the draft model about breaks even (0.97x)
+- [x] AMX tile kernel for several inputs (`rml/quant/tile_dot.h`): Qwen3 8B reads prompts about 2.7x faster than with panels, and logits do not depend on the batch
+- [x] Prompt cache (`rml/llm/prompt_cache.h`, `rml-chat --prompt-cache DIR`): a new process that asks about a document it has seen reads only the question, 0.5 s instead of 19.5 s for a 785-token prompt
 - [ ] Metal backend (macOS only)
 - [x] Second architecture family: Gemma 3 text models (GeGLU with tanh GELU, (1 + w) RMSNorm, sandwich norms, sqrt(hidden) embedding scale, query_pre_attn_scalar, interleaved sliding/global layers with a separate local RoPE base) from config.json or GGUF, golden-tested on a toy config; logit soft-capping (Gemma 2) is rejected as Unsupported. Real Gemma 3 weights, its tokenizer and its chat template are untested here (no Hugging Face access)
 
@@ -330,9 +333,13 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Q8_0 replies on AVX-512 CPUs, and a timing on a real AVX2 desktop. A measured speculative-decoding
-   speedup and Llama 3.1 8B against its golden. Optional, on the Mac: the Metal backend.
-2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
+1. Q8_0 replies on AVX-512 CPUs, and a timing on a real AVX2 desktop. Llama 3.1 8B
+   against its golden. Optional, on the Mac: the Metal backend.
+2. Open replies: in 25 of 76 passes that rejected a guess, the draft model had the right token second. A
+   tile has room for 16 inputs, so those could be checked in the same pass; untried, by estimate 5 to 8% faster.
+   Long prompts with little to guess, such as summaries, are 15 to 20% slower with `--draft` than without;
+   the pause rule in `Session::RecordRound` needs a quiet machine or a replayed trace to tune.
+3. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
-3. Every concept page now has an implementation; new pages on rayaq.ca/ml-models get one as
+4. Every concept page now has an implementation; new pages on rayaq.ca/ml-models get one as
    they appear.

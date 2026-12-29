@@ -190,6 +190,8 @@ the goal is full tiles and few stores.
 - **Roles.** Weights are the first operand, in file order, so they are unpacked but not
   transposed. Inputs are transposed once per product. Q8_0 tiles are read straight from the
   mapped file; Q4_0 is the same after unpacking.
+- **Chunks.** A tile of weights is the low, or the high, nibbles of 64 stored bytes, so Q4_K
+  unpacks with a mask or a shift and nothing moves between lanes. Inputs are packed to match.
 - **Registers.** Four tiles of sums for two groups of 16 inputs, so that products with a
   latency of 52 cycles overlap; two of inputs; two of weights.
 - **One order of sums.** The one-input kernels add their floats in the same order, and so does
@@ -197,9 +199,12 @@ the goal is full tiles and few stores.
   (`DecoderTest.LogitsDoNotDependOnTheBatchWithTiles`), so checking guesses in one pass cannot
   change a reply. CPUs without AMX do not promise this at near-ties.
 
-A pass of the 8B Q4_K_M model over 2 to 16 inputs takes about 160 ms, against 100 ms for one.
-Measured and dropped: working on two blocks at once, prefetching 32 rows ahead, spreading the
-prefetches over the block, and eight tiles of sums; all were as slow or slower.
+A pass of the 8B Q4_K_M model over 2 to 16 inputs takes 1.6 to 2 times as long as over one.
+For two groups of inputs, the products take about 250 TSC cycles a block and scaling the sums
+about 160, and the two simply add up: neither scaling the last sums between the next products
+nor unpacking the next block there made the kernel faster.
+Measured and dropped as well: working on two blocks at once, prefetching 32 rows ahead, and
+spreading the prefetches over the block.
 
 ## Attention — `rml/llm/attention.h`
 

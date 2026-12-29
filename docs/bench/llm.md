@@ -32,6 +32,54 @@ A reply reads every weight from memory once per token, so its speed is memory ba
 prefetching across the hardware prefetcher's 4 KiB page limit is what passed llama.cpp. See the
 comments in `rml/quant/dot_x86.cc`. (The two middle rows are single runs, on shorter prompts.)
 
+## Tiles, guessing ahead and the prompt cache
+
+rml against itself before these changes (commit 3d35065), 2026-12-29, the same VM type with AMX,
+4 threads, greedy. Two sets of two alternating runs, medians of each. "After" runs with
+`--draft Qwen3-0.6B-Q8_0.gguf --prompt-cache DIR`.
+
+| | Before | After | Speedup |
+|---|---|---|---|
+| 8B Q4_K_M, reading a 133-token prompt | 40, 49 tok/s | 121, 138 tok/s | 3.0x, 2.8x |
+| 8B, 48 tokens of open text | 7.9, 8.9 | 9.5, 10.9 | 1.2x, 1.2x |
+| 8B, rewriting code from the prompt, 96 tokens | 7.4, 8.7 | 57, 64 | 7.7x, 7.4x |
+| 0.6B Q8_0, 96 tokens of open text | 53, 58 | 62, 64 | 1.15x, 1.1x |
+| 8B, a new process asks again about a 785-token prompt, 1 token | 18.9, 16.8 s | 0.51, 0.44 s | 37x, 38x |
+
+Open text depends on the question: six others averaged 1.41x (8.9 to 12.6 tok/s), from 1.2x for
+a recipe to 1.6x for advice. Peak RSS was 5.8 GB. With `RML_X86_ISA=avx512`, as on a CPU without
+AMX, one run gave 1.17x, 0.97x, 3.3x, 0.96x and 21x.
+
+Greedy text is the same with and without guessing when the CPU has AMX. It can differ from the
+earlier version, whose kernels added floats in another order: 5 of 8 open replies did, each from
+a token whose two best logits were 0.02 to 0.31 apart.
+
+`--draft` can also cost time. Summarizing a page (a 1,094-token prompt) in 48 to 64 tokens ran at
+5.9 to 7.1 tok/s with it and 7.3 to 8.5 without, 15 to 20% slower: few guesses were right, and the
+small model first has to read the end of the prompt. Leave it out for such work.
+
+To see it on your own question (the last lines printed are the speeds); this one gave 7.2 tok/s,
+no gain: Qwen3 8B explains itself for about 90 tokens before it starts to copy the file.
+
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+.bazel/bin/examples/rml_chat/rml-chat models/gguf/Qwen3-8B-Q4_K_M.gguf --temp 0 --max-tokens 96 \
+    --draft models/gguf/Qwen3-0.6B-Q8_0.gguf \
+    -p "Rename the class MappedFile to FileMapping and print the file. /no_think
+$(cat rml/io/mapped_file.h)"
+```
+
+What did not help:
+
+- A 4-bit copy of the 0.6B model guessing for the original: 0.91x. The copy still has half the
+  bytes to read.
+- 2 MB pages for the KV cache: half the page faults, no measurable time.
+- Retuning when the draft model rests (not counting its first read as a loss, resting later or
+  for less long, trusting it less after wrong guesses): within the 10% noise of the machine on
+  ten prompts, and summaries stayed slower.
+- Mapping the weights' pages from background threads at start: 0.43 to 0.55 s against 0.40 s.
+
 ## AVX2 only, as on most desktops
 
 The same VM type on another day (2.30 GHz, so slower throughout), 2026-12-26, median of three
