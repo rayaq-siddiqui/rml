@@ -114,6 +114,7 @@ INSTANTIATE_TEST_SUITE_P(
                     Case{16, 1, 32, std::nullopt, 33, 3}, Case{4, 2, 8, 5, 20, 6},
                     Case{6, 3, 12, 40, 90, 2}, Case{4, 4, 128, 1, 3, 3},
                     Case{2, 1, 6, std::nullopt, 0, 37}, Case{4, 2, 16, std::nullopt, 50, 100},
+                    Case{8, 2, 128, std::nullopt, 60, 13}, Case{8, 4, 144, std::nullopt, 0, 9},
                     Case{4, 2, 16, 20, 30, 150}, Case{16, 1, 32, 70, 0, 80}),
     [](const testing::TestParamInfo<Case>& p) {
       const Case& c = p.param;

@@ -24,6 +24,10 @@
 namespace rml::llm {
 namespace {
 
+// What the AVX-512 kernel has stack space for; larger shapes go the general way.
+constexpr std::int64_t kMaxWideHeadDim = 256;
+constexpr std::int64_t kMaxWideGroup = 8;
+
 std::int64_t WindowStart(const AttentionShape& shape, std::int64_t pos) {
   return shape.sliding_window ? std::max<std::int64_t>(0, pos - *shape.sliding_window + 1) : 0;
 }
@@ -132,7 +136,7 @@ const float* HeadRow(const KvCache& cache, std::int64_t layer, std::int64_t posi
 template <class T>
 void PrefetchHeadRow(const KvCache& cache, std::int64_t layer, std::int64_t position, int which,
                      std::int64_t offset, std::int64_t n) {
-  constexpr std::int64_t kAhead = 8;
+  constexpr std::int64_t kAhead = 16;
   if (position + kAhead >= cache.size()) return;
   const T* row = nullptr;
   if constexpr (std::is_same_v<T, float>) {
@@ -218,6 +222,203 @@ void AttendGroup(const AttentionShape& shape, const KvCache& cache, std::int64_t
 constexpr std::int64_t kQueryBlock = 32;
 constexpr std::int64_t kKeyBlock = 64;
 constexpr std::int64_t kMinBlockQueries = 4;
+constexpr std::int64_t kMinWideBlockQueries = 20;  // Where there is AttendWide instead.
+
+#if defined(__x86_64__)
+
+#define RML_AVX512 __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl,fma")))
+
+bool HasAvx512() {
+  static const bool has = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") &&
+                          __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl");
+  return has;
+}
+
+// Widens `len` rows of `dim` halves, one every `stride`, and fetches the rows
+// `ahead` of them.
+RML_AVX512 void WidenRows(const Float16* from, std::int64_t stride, std::int64_t dim,
+                          std::int64_t len, std::int64_t ahead, float* to) {
+  for (std::int64_t t = 0; t < len; ++t) {
+    const Float16* row = from + t * stride;
+#pragma GCC unroll 8
+    for (std::int64_t d = 0; d < dim; d += 16) {
+      if (d % 32 == 0) _mm_prefetch(reinterpret_cast<const char*>(row + ahead + d), _MM_HINT_T0);
+      _mm512_storeu_ps(
+          to + t * dim + d,
+          _mm512_cvtph_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + d))));
+    }
+  }
+}
+
+#endif
+
+// HeadRow for `len` positions from `begin` on, into the rows of `to`.
+template <class T>
+void WidenTile(const KvCache& cache, std::int64_t layer, std::int64_t begin, std::int64_t len,
+               int which, std::int64_t offset, std::int64_t dim, float* to) {
+#if defined(__x86_64__)
+  if constexpr (std::is_same_v<T, Float16>) {
+    if (HasAvx512() && dim % 16 == 0) {
+      // A page's rows are evenly spaced, and the next page's are fetched meanwhile.
+      const std::int64_t page = cache.page_size();
+      const auto row = [&](std::int64_t position) {
+        return (which == 0 ? cache.KeyF16(layer, position) : cache.ValueF16(layer, position)) +
+               offset;
+      };
+      for (std::int64_t t = 0; t < len;) {
+        const std::int64_t at = begin + t;
+        const std::int64_t count = std::min(len - t, page - at % page);
+        const std::int64_t next = at - at % page + page;
+        const std::int64_t ahead = next < cache.size() ? row(next) - row(next - page) : 0;
+        WidenRows(row(at), cache.kv_size(), dim, count, ahead, to + t * dim);
+        t += count;
+      }
+      return;
+    }
+  }
+#endif
+  for (std::int64_t t = 0; t < len; ++t) {
+    const float* row = HeadRow<T>(cache, layer, begin + t, which, offset, dim, to + t * dim);
+    if (row != to + t * dim) std::copy_n(row, dim, to + t * dim);
+  }
+}
+
+#if defined(__x86_64__)
+
+// ---- AVX-512 --------------------------------------------------------------
+//
+// The same pass for a block of queries of one kv head, arranged so that every
+// loop over a row fills both FMA ports. 32 keys at a time are widened to f32 on
+// the stack once for all the queries. Scores then take 8 keys against one
+// query, one accumulator each, which is as many as 4-cycle FMAs starting two a
+// cycle need; the weighted sum of values keeps 128 channels of the output in 8
+// registers across all 32 values. A query's arithmetic does not depend on the
+// others in its block, so its output has the same bits in any block.
+
+constexpr std::int64_t kWideTile = 32;
+constexpr std::int64_t kWideQueries = 8;
+
+// scores[t] = scale * q · rows[t], for `len` rows of `dim` floats, a multiple of 16.
+RML_AVX512 void ScoreKeys(const float* q, const float* rows, std::int64_t dim, std::int64_t len,
+                          float scale, float* scores) {
+  std::int64_t t = 0;
+  for (; t + 8 <= len; t += 8) {
+    const float* k = rows + t * dim;
+    __m512 sums[8];
+#pragma GCC unroll 8
+    for (__m512& sum : sums) sum = _mm512_setzero_ps();
+    for (std::int64_t d = 0; d < dim; d += 16) {
+      const __m512 v = _mm512_loadu_ps(q + d);
+#pragma GCC unroll 8
+      for (int j = 0; j < 8; ++j) {
+        sums[j] = _mm512_fmadd_ps(v, _mm512_load_ps(k + j * dim + d), sums[j]);
+      }
+    }
+#pragma GCC unroll 8
+    for (int j = 0; j < 8; ++j) scores[t + j] = scale * _mm512_reduce_add_ps(sums[j]);
+  }
+  for (; t < len; ++t) {
+    __m512 sum = _mm512_setzero_ps();
+    for (std::int64_t d = 0; d < dim; d += 16) {
+      sum = _mm512_fmadd_ps(_mm512_loadu_ps(q + d), _mm512_load_ps(rows + t * dim + d), sum);
+    }
+    scores[t] = scale * _mm512_reduce_add_ps(sum);
+  }
+}
+
+// acc = correction * acc + sum over t of p[t] * rows[t].
+RML_AVX512 void AddValues(const float* p, const float* rows, std::int64_t dim, std::int64_t len,
+                          float correction, float* acc) {
+  const __m512 c = _mm512_set1_ps(correction);
+  std::int64_t d = 0;
+  for (; d + 128 <= dim; d += 128) {
+    __m512 sums[8];
+#pragma GCC unroll 8
+    for (int j = 0; j < 8; ++j) sums[j] = _mm512_mul_ps(c, _mm512_load_ps(acc + d + 16 * j));
+    for (std::int64_t t = 0; t < len; ++t) {
+      const __m512 weight = _mm512_set1_ps(p[t]);
+#pragma GCC unroll 8
+      for (int j = 0; j < 8; ++j) {
+        sums[j] = _mm512_fmadd_ps(weight, _mm512_load_ps(rows + t * dim + d + 16 * j), sums[j]);
+      }
+    }
+#pragma GCC unroll 8
+    for (int j = 0; j < 8; ++j) _mm512_store_ps(acc + d + 16 * j, sums[j]);
+  }
+  for (; d < dim; d += 16) {
+    __m512 sum = _mm512_mul_ps(c, _mm512_load_ps(acc + d));
+    for (std::int64_t t = 0; t < len; ++t) {
+      sum = _mm512_fmadd_ps(_mm512_set1_ps(p[t]), _mm512_load_ps(rows + t * dim + d), sum);
+    }
+    _mm512_store_ps(acc + d, sum);
+  }
+}
+
+// Whether AttendWide takes these queries.
+bool FitsWide(const AttentionShape& shape) {
+  return HasAvx512() && shape.head_dim % 16 == 0 && shape.head_dim <= kMaxWideHeadDim &&
+         shape.num_heads / shape.num_kv_heads <= kMaxWideGroup;
+}
+
+// Queries pos .. pos + n - 1 (n <= kWideQueries, and 1 if there is a sliding
+// window) of one kv head; q and out are strided by the size of all heads.
+template <class T>
+void AttendWide(const AttentionShape& shape, const KvCache& cache, std::int64_t layer,
+                const float* q, std::int64_t kv_head, std::int64_t pos, std::int64_t n,
+                float* out) {
+  const std::int64_t dim = shape.head_dim;
+  const std::int64_t group = shape.num_heads / shape.num_kv_heads;
+  const std::int64_t q_size = shape.num_heads * dim;
+  const std::int64_t kv_offset = kv_head * dim;
+  constexpr std::int64_t kRows = kWideQueries * kMaxWideGroup;
+  alignas(64) float rows[kWideTile * kMaxWideHeadDim];
+  alignas(64) float acc[kRows * kMaxWideHeadDim];
+  float scores[kRows][kWideTile];
+  float corrections[kRows];
+  float max[kRows];
+  float sum[kRows];
+  const std::int64_t num_rows = n * group;
+  std::fill_n(max, num_rows, -std::numeric_limits<float>::infinity());
+  std::fill_n(sum, num_rows, 0.0f);
+  std::fill_n(acc, num_rows * dim, 0.0f);
+  const auto widen = [&](std::int64_t begin, std::int64_t len, int which) {
+    WidenTile<T>(cache, layer, begin, len, which, kv_offset, dim, rows);
+  };
+  const std::int64_t last = pos + n - 1;
+  for (std::int64_t begin = WindowStart(shape, pos); begin <= last; begin += kWideTile) {
+    const std::int64_t len = std::min(kWideTile, last + 1 - begin);
+    const auto length = [&](std::int64_t r) {
+      return std::clamp<std::int64_t>(pos + r / group + 1 - begin, 0, len);
+    };
+    widen(begin, len, 0);
+    for (std::int64_t r = 0; r < num_rows; ++r) {
+      const std::int64_t end = length(r);
+      if (end == 0) continue;
+      float* p = scores[r];
+      ScoreKeys(q + r / group * q_size + r % group * dim, rows, dim, end, shape.scale, p);
+      const float new_max = std::max(max[r], *std::max_element(p, p + end));
+      corrections[r] = std::exp(max[r] - new_max);
+      max[r] = new_max;
+      for (std::int64_t t = 0; t < end; ++t) p[t] -= new_max;
+      ExpInPlace({p, static_cast<std::size_t>(end)});
+      float tile_sum = 0.0f;
+      for (std::int64_t t = 0; t < end; ++t) tile_sum += p[t];
+      sum[r] = sum[r] * corrections[r] + tile_sum;
+    }
+    widen(begin, len, 1);
+    for (std::int64_t r = 0; r < num_rows; ++r) {
+      const std::int64_t end = length(r);
+      if (end > 0) AddValues(scores[r], rows, dim, end, corrections[r], acc + r * dim);
+    }
+  }
+  for (std::int64_t r = 0; r < num_rows; ++r) {
+    const float inv = 1.0f / sum[r];
+    float* o = out + r / group * q_size + r % group * dim;
+    for (std::int64_t d = 0; d < dim; ++d) o[d] = acc[r * dim + d] * inv;
+  }
+}
+
+#endif
 
 // Working memory of AttendQueries, kept per thread so that only a thread's
 // first prompt allocates it.
@@ -262,11 +463,7 @@ void AttendQueries(const AttentionShape& shape, const KvCache& cache, std::int64
   std::fill_n(sum, rows, 0.0f);
 
   const auto widen = [&](std::int64_t begin, std::int64_t len, int which) {
-    for (std::int64_t t = 0; t < len; ++t) {
-      float* to = kv + t * head_dim;
-      const float* row = HeadRow<T>(cache, layer, begin + t, which, kv_offset, head_dim, to);
-      if (row != to) std::copy_n(row, head_dim, to);
-    }
+    WidenTile<T>(cache, layer, begin, len, which, kv_offset, head_dim, kv);
   };
   const std::int64_t last = pos + n - 1;
   for (std::int64_t begin = WindowStart(shape, pos); begin <= last; begin += kKeyBlock) {
@@ -329,7 +526,11 @@ void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t laye
   const auto group_fn = cache.dtype() == DType::kF16  ? &AttendGroup<Float16>
                         : cache.dtype() == DType::kI8 ? &AttendGroup<std::int8_t>
                                                       : &AttendGroup<float>;
-  if (n >= kMinBlockQueries && products == Products::kFastest) {
+  bool wide = false;
+#if defined(__x86_64__)
+  wide = FitsWide(shape);
+#endif
+  if (n >= (wide ? kMinWideBlockQueries : kMinBlockQueries) && products == Products::kFastest) {
     const auto block_fn = cache.dtype() == DType::kF16  ? &AttendQueries<Float16>
                           : cache.dtype() == DType::kI8 ? &AttendQueries<std::int8_t>
                                                         : &AttendQueries<float>;
@@ -350,6 +551,29 @@ void Attend(const AttentionShape& shape, const KvCache& cache, std::int64_t laye
     }
     return;
   }
+#if defined(__x86_64__)
+  if (wide) {
+    const auto wide_fn = cache.dtype() == DType::kF16  ? &AttendWide<Float16>
+                         : cache.dtype() == DType::kI8 ? &AttendWide<std::int8_t>
+                                                       : &AttendWide<float>;
+    const std::int64_t block = shape.sliding_window ? 1 : kWideQueries;
+    const auto run = [&](std::int64_t begin, std::int64_t end) {
+      for (std::int64_t task = begin; task < end; ++task) {
+        const std::int64_t i = task / shape.num_kv_heads * block;
+        const std::int64_t h = task % shape.num_kv_heads;
+        wide_fn(shape, cache, layer, q + i * q_size + h * group_size, h, start + i,
+                std::min(block, n - i), out + i * q_size + h * group_size);
+      }
+    };
+    const std::int64_t num_blocks = (n + block - 1) / block;
+    if (pool != nullptr) {
+      pool->ParallelFor(0, num_blocks * shape.num_kv_heads, 1, run);
+    } else {
+      run(0, num_blocks * shape.num_kv_heads);
+    }
+    return;
+  }
+#endif
   auto tasks = [&](std::int64_t begin, std::int64_t end) {
     for (std::int64_t task = begin; task < end; ++task) {
       const std::int64_t i = task / shape.num_kv_heads;
