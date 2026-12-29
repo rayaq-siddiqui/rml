@@ -56,9 +56,14 @@ namespace {
 constexpr std::size_t kRows = internal::kPanelRows;
 constexpr int kChunks = static_cast<int>(kSuperBlock) / 64;
 
+// A chunk is two sub-blocks of 32 elements: those that K-quants keep in the low
+// (chunks 0 and 2) or high nibbles (1 and 3) of 64 consecutive bytes, so that
+// Q4_K is unpacked without moving bytes between lanes.
+constexpr int kSubBlock[kChunks][2] = {{0, 2}, {1, 3}, {4, 6}, {5, 7}};
+
 // 16 inputs' share of one 256-element block.
 struct alignas(64) TileInputK {
-  std::int8_t q[kChunks][16][64];  // [chunk][group of 4][input][element]
+  std::int8_t q[kChunks][16][64];  // [chunk][group of 4][input][element], see kSubBlock
   std::int16_t sums[4][16][2];     // [pair][input][sum of 32 values]
   float d[16];
 };
@@ -118,33 +123,44 @@ inline void UnpackScalesMins(const std::uint8_t (&packed)[12], std::uint64_t& sc
   mins = (s[1] & kLow6) | (mins_high << 32);
 }
 
-RML_TILE inline __m512i Nibbles(const std::uint8_t* qs, int c) {
-  const __m256i packed = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(qs + 32 * c));
-  return _mm512_and_si512(
-      _mm512_inserti64x4(_mm512_castsi256_si512(packed), _mm256_srli_epi16(packed, 4), 1),
-      _mm512_set1_epi8(0xF));
+// The two halves' constants, one per sub-block of a chunk.
+RML_TILE inline __m512i Halves(__m256i first, __m256i second) {
+  return _mm512_inserti64x4(_mm512_castsi256_si512(first), second, 1);
 }
 
-// Elements 64 c to 64 c + 63 of a block as unsigned bytes, in order.
+// Shuffles scales 2s and 2s + 1 of sub-block s to the high bytes of words.
+RML_TILE inline __m256i ScalePair(int s) {
+  return _mm256_set_m128i(_mm_set1_epi16(static_cast<short>(((2 * s + 1) << 8) | 0x80)),
+                          _mm_set1_epi16(static_cast<short>(((2 * s) << 8) | 0x80)));
+}
+
+RML_TILE inline __m512i Nibbles(const std::uint8_t* qs, int c) {
+  const __m512i packed = _mm512_loadu_si512(qs + 64 * (c / 2));
+  return _mm512_and_si512(c % 2 == 0 ? packed : _mm512_srli_epi16(packed, 4),
+                          _mm512_set1_epi8(0xF));
+}
+
+// Chunk c of a block as unsigned bytes.
 RML_TILE inline __m512i Unpack(const BlockQ4_K& w, int c) { return Nibbles(w.qs, c); }
 
 RML_TILE inline __m512i Unpack(const BlockQ5_K& w, int c) {
   const __m512i q = Nibbles(w.qs, c);
   const __m512i qh =
       _mm512_broadcast_i64x4(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qh)));
-  const __m512i bits = _mm512_inserti64x4(_mm512_set1_epi8(static_cast<char>(1 << (2 * c))),
-                                          _mm256_set1_epi8(static_cast<char>(1 << (2 * c + 1))), 1);
+  const __m512i bits = Halves(_mm256_set1_epi8(static_cast<char>(1 << kSubBlock[c][0])),
+                              _mm256_set1_epi8(static_cast<char>(1 << kSubBlock[c][1])));
   return _mm512_mask_add_epi8(q, _mm512_test_epi8_mask(qh, bits), q, _mm512_set1_epi8(16));
 }
 
 RML_TILE inline __m512i Unpack(const BlockQ6_K& w, int c) {
   const int half = c / 2;
-  const __m512i ql = _mm512_loadu_si512(w.ql + 64 * half);
+  const int odd = c % 2;
+  const __m256i ql =
+      _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.ql + 64 * half + 32 * odd));
   const __m256i qh = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w.qh + 32 * half));
-  const __m512i low = c % 2 == 0 ? ql : _mm512_srli_epi16(ql, 4);
-  const __m256i high0 = c % 2 == 0 ? _mm256_slli_epi16(qh, 4) : qh;
-  const __m256i high1 = c % 2 == 0 ? _mm256_slli_epi16(qh, 2) : _mm256_srli_epi16(qh, 2);
-  const __m512i high = _mm512_inserti64x4(_mm512_castsi256_si512(high0), high1, 1);
+  const __m512i low = Halves(ql, _mm256_srli_epi16(ql, 4));
+  const __m512i high = odd == 0 ? Halves(_mm256_slli_epi16(qh, 4), qh)
+                                : Halves(_mm256_slli_epi16(qh, 2), _mm256_srli_epi16(qh, 2));
   return _mm512_or_si512(_mm512_and_si512(low, _mm512_set1_epi8(0xF)),
                          _mm512_and_si512(high, _mm512_set1_epi8(0x30)));
 }
@@ -169,10 +185,9 @@ RML_TILE inline void FoldRow(const Block& w, std::size_t r, TileWeights& out) {
 #pragma GCC unroll 4
   for (int c = 0; c < kChunks; ++c) {
     const __m512i q = Unpack(w, c);
-    // Byte 2c, then 2c + 1, to the low byte of every word.
-    const __m512i index =
-        _mm512_inserti64x4(_mm512_set1_epi16(static_cast<short>(0x8000 | (2 * c))),
-                           _mm256_set1_epi16(static_cast<short>(0x8000 | (2 * c + 1))), 1);
+    // The sub-block's scale to the low byte of every word.
+    const __m512i index = Halves(_mm256_set1_epi16(static_cast<short>(0x8000 | kSubBlock[c][0])),
+                                 _mm256_set1_epi16(static_cast<short>(0x8000 | kSubBlock[c][1])));
     _mm512_store_si512(out.low[c][r], _mm512_mullo_epi16(q, _mm512_shuffle_epi8(low, index)));
     _mm512_store_si512(out.high[c][r], _mm512_mullo_epi16(q, _mm512_shuffle_epi8(high, index)));
   }
@@ -187,11 +202,9 @@ RML_TILE inline void FoldRow(const BlockQ6_K& w, std::size_t r, TileWeights& out
 #pragma GCC unroll 4
   for (int c = 0; c < kChunks; ++c) {
     const __m512i q = Unpack(w, c);
-    // Scale 4c + lane to the high byte of the lane's words, then down with its sign.
-    const __m512i index = _mm512_add_epi16(
-        _mm512_set1_epi16(static_cast<short>(((4 * c) << 8) | 0x80)),
-        _mm512_set_epi64(0x0300030003000300, 0x0300030003000300, 0x0200020002000200,
-                         0x0200020002000200, 0x0100010001000100, 0x0100010001000100, 0, 0));
+    // Two scales to a sub-block: to the high byte of their words, then down
+    // with their signs.
+    const __m512i index = Halves(ScalePair(kSubBlock[c][0]), ScalePair(kSubBlock[c][1]));
     const __m512i scale = _mm512_srai_epi16(_mm512_shuffle_epi8(scales, index), 8);
     const __m512i even =
         _mm512_mullo_epi16(_mm512_sub_epi16(_mm512_and_si512(q, low_byte), bias), scale);
@@ -452,7 +465,8 @@ RML_TILE void PackK(const std::byte* x, std::size_t x_bytes, std::int64_t blocks
       const BlockQ8_K& from = Blocks<BlockQ8_K>(x + static_cast<std::size_t>(i) * x_bytes)[b];
       for (std::size_t c = 0; c < static_cast<std::size_t>(kChunks); ++c) {
         for (std::size_t k = 0; k < 16; ++k) {
-          std::memcpy(to.q[c][k] + 4 * lane, from.qs + 64 * c + 4 * k, 4);
+          const auto element = static_cast<std::size_t>(32 * kSubBlock[c][k / 8]) + 4 * (k % 8);
+          std::memcpy(to.q[c][k] + 4 * lane, from.qs + element, 4);
         }
       }
       for (std::size_t j = 0; j < 8; ++j) {
