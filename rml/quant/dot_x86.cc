@@ -989,6 +989,7 @@ struct alignas(64) RowInput {
 };
 
 constexpr std::int64_t kRowInputs = 32;
+constexpr std::size_t kRowsAhead = 384;  // Bytes to prefetch ahead in each row.
 
 template <class Block>
 RML_AVX512 void RowsLegacyVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
@@ -1014,12 +1015,17 @@ RML_AVX512 void RowsLegacyVnni(const std::byte* rows, std::size_t row_bytes, std
       const __m512i xq = _mm512_load_si512(in[b].q);
       const __m512i start = _mm512_load_si512(in[b].start);
       const __m512 xd = _mm512_set1_ps(in[b].d);
+      // Further along the row, and from its end at the start of the next 16.
+      std::size_t ahead = kRowsAhead;
+      if (static_cast<std::size_t>(first + b) * sizeof(Block) + ahead >= row_bytes) {
+        ahead += (kPanelRows - 1) * row_bytes;
+      }
 #pragma GCC unroll 8
       for (std::size_t p = 0; p < kRowPairs; ++p) {
         const Block* w0 = Blocks<Block>(rows + 2 * p * row_bytes) + first + b;
         const Block* w1 = Blocks<Block>(rows + (2 * p + 1) * row_bytes) + first + b;
-        PrefetchNextRows(w0, row_bytes);
-        PrefetchNextRows(w1, row_bytes);
+        Prefetch(reinterpret_cast<const std::byte*>(w0) + ahead, sizeof(Block));
+        Prefetch(reinterpret_cast<const std::byte*>(w1) + ahead, sizeof(Block));
         const __m512i q = _mm512_inserti64x4(_mm512_castsi256_si512(UnpackLegacy<true>(*w0)),
                                              UnpackLegacy<true>(*w1), 1);
         const __m512 d =
