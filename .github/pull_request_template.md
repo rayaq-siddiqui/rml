@@ -1,3 +1,5 @@
+<!-- rml does not accept pull requests from other people for now. Please open an issue instead. -->
+
 <!-- What changes, and why. Link the issue if there is one. -->
 
 ## Checks

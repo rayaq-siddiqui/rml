@@ -191,8 +191,9 @@ docs/           Architecture, models, kernels, benchmarks, progress
 
 ## Contributing
 
-Bug reports, fixes and questions are welcome: see [CONTRIBUTING](docs/CONTRIBUTING.md). Run the tests
-with `bazel test //...`. Report security problems [privately](docs/SECURITY.md). What is done and what
+Bug reports and questions are welcome as [issues](https://github.com/rayaq-siddiqui/rml/issues). Pull
+requests from other people are not accepted for now: see [CONTRIBUTING](docs/CONTRIBUTING.md). Run the
+tests with `bazel test //...`. Report security problems [privately](docs/SECURITY.md). What is done and what
 is next is in [docs/progress.md](docs/progress.md).
 
 ## Dependencies
