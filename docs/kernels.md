@@ -177,6 +177,40 @@ dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stay
 allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
 against the float reference, which is what llama.cpp does too.
 
+**Packed products: `PackedDots`.** Several inputs at once, a prompt or guesses to check, go
+through a second path on CPUs with AMX or AVX-512 VNNI. `PackInputs` rearranges the int8 inputs
+once per product so that the 16 inputs of a tile lie side by side, and `PackedDots` multiplies 32
+weight rows by up to 128 of them. The result for one input does not depend on the others, to the
+last bit; `dot_test` checks that and compares each product with `VecDotRef`.
+
+| Path | Tile | Registers |
+|---|---|---|
+| AMX (`tdpbssd`) | 16 rows x 16 inputs, two input tiles at a time | 4 tiles of sums, 2 of weights, 2 of inputs |
+| AVX-512 VNNI (`vpdpbusd`) | 32 rows x 8 inputs | 16 sums, 2 weight vectors, 1 of activations; totals in memory |
+
+On an Ice Lake Xeon (2.6 GHz, no AMX) a load is what limits the VNNI tile, so each broadcast
+activation serves two weight vectors. Rows are transposed with two elements to a byte and split
+afterwards, and prefetches for two steps ahead are spread over the step. One thread, 4096
+columns, 16 or 32 rows at a time, 151 MB of Q4_K weights:
+
+| Inputs | 16-row panels | Packed |
+|---|---|---|
+| 2 | 21.3 ms | 15.3 ms |
+| 4 | 37.0 | 16.9 |
+| 8 | 46.6 | 21.9 |
+| 128 | 319 | 199 |
+
+(From a scratch benchmark that is not in the repository, four copies at once as four threads would.) To compare a whole
+prompt with what an AVX2-only CPU takes:
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+for isa in avx2 avx512; do
+  RML_X86_ISA=$isa .bazel/bin/examples/rml_chat/rml-chat models/gguf/Qwen3-0.6B-Q8_0.gguf \
+      --prompt "Summarize this page: $(head -c 3000 docs/kernels.md) /no_think" --max-tokens 1
+done
+```
+
 ## Attention — `rml/llm/attention.h`
 
 `Attend` is one pass of online softmax over the KV cache. A task is one kv head and

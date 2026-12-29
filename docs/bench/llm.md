@@ -71,6 +71,33 @@ Q8_0 AVX-512 replies were timed with a row kernel that was then dropped for lack
 without it, two later runs gave 32 and 38 tok/s. rml could
 not load the Q4_0 file before: `llama-quantize` pads tensor shapes to four dimensions.
 
+## Guessing ahead and keeping prompts
+
+rml at commit 3d35065 against rml with packed AVX-512 products, `--draft` (Qwen3 0.6B Q8_0) and
+`--prompt-cache`, 2026-12-29. Intel Xeon at 2.60 GHz with AVX-512 VNNI and no AMX, 4 vCPUs, a
+shared cloud VM. Greedy; median of three runs, each of two alternating rounds.
+
+| | Before | After | Speedup |
+|---|---|---|---|
+| Qwen3 8B, reading a prompt | 40.2 tok/s | 64.2 tok/s | 1.4–1.8x |
+| Qwen3 8B, free text, 48 tokens | 7.9 tok/s | 11.6 tok/s | 1.4–1.7x |
+| Qwen3 8B, editing text from the prompt, 96 tokens | 7.5 tok/s | 31.2 tok/s | 3.9–4.9x |
+| Qwen3 0.6B, 96 tokens | 47.2 tok/s | 51.7 tok/s | 1.0–1.2x |
+| Second question about a document, new process | 20.9 s | 0.76 s | 27–29x |
+
+The last row does not reread the document; it is not faster arithmetic. The edit is fast because
+most of the reply can be copied from the prompt, and a reply that repeats nothing gains only what
+the 0.6B model guesses right. llama.cpp was not timed here.
+
+Editing text, the case that gains most:
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+.bazel/bin/examples/rml_chat/rml-chat models/gguf/Qwen3-8B-Q4_K_M.gguf --temp 0 --max-tokens 200 \
+    --draft models/gguf/Qwen3-0.6B-Q8_0.gguf \
+    --prompt "Rename Status to Result in this code and print all of it: $(sed -n 1,40p rml/llm/gguf_tokenizer.cc) /no_think"
+```
+
 ## Does it say the same thing?
 
 Every kernel is tested against its scalar reference. A 48-token greedy reply is the same from
@@ -83,7 +110,8 @@ is enough to tip such a tie.
 ## Limits
 
 Two models, short contexts and no real desktop yet. On AVX-512 CPUs llama.cpp is
-faster with Q8_0 and Q4_0 weights.
+faster with Q8_0 and Q4_0 weights in the runs above, which predate the packed AVX-512 products
+and have not been repeated.
 
 ## Reproduce
 
