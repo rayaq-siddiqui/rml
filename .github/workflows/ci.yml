@@ -31,8 +31,8 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/bazel
           key: bazel-${{ matrix.os }}-${{ matrix.cc }}-${{ matrix.config }}-${{ hashFiles('MODULE.bazel', '.bazelversion') }}
@@ -52,13 +52,13 @@ jobs:
     env:
       SMOLLM2_REVISION: 12fd25f77366fa6b3b4b768ec3050bf629380bac
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: ~/.cache/bazel
           key: bazel-${{ matrix.os }}-real-models-${{ hashFiles('MODULE.bazel', '.bazelversion') }}
           restore-keys: bazel-${{ matrix.os }}-real-models-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: models
           key: models-smollm2-${{ env.SMOLLM2_REVISION }}
@@ -70,6 +70,6 @@ jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: clang-format
         run: git ls-files '*.h' '*.cc' | xargs clang-format --dry-run --Werror
