@@ -13,6 +13,7 @@
 
 #include "nlohmann/json.hpp"
 #include "rml/core/status.h"
+#include "rml/io/json_depth.h"
 #include "rml/io/mapped_file.h"
 #include "rml/llm/pretokenizer.h"
 #include "rml/llm/tokenizer.h"
@@ -23,6 +24,15 @@ namespace {
 using Json = nlohmann::json;
 
 constexpr std::string_view kSpaceMarker = "\xE2\x96\x81";  // "▁"
+
+// Ids index a table of strings, so one huge id would allocate gigabytes. The
+// largest vocabularies in use have about 260,000 tokens.
+constexpr std::int64_t kMaxTokenId = (1 << 22) - 1;
+
+bool IsTokenId(const Json& id) {
+  return id.is_number_integer() && id.get<std::int64_t>() >= 0 &&
+         id.get<std::int64_t>() <= kMaxTokenId;
+}
 
 Status Malformed(std::string_view what) {
   return InvalidArgumentError("tokenizer.json: " + std::string(what));
@@ -152,9 +162,10 @@ void ParsePostProcessor(const Json& post_processor, TokenizerSpec& spec) {
     if (specials == p->end() || !specials->contains(name)) {
       continue;
     }
-    const Json& ids = (*specials)[name]["ids"];
-    if (ids.is_array() && ids.size() == 1 && ids[0].is_number_integer()) {
-      spec.bos_id = ids[0].get<TokenId>();
+    const Json& token = (*specials)[name];
+    const auto ids = token.find("ids");
+    if (ids != token.end() && ids->is_array() && ids->size() == 1 && IsTokenId((*ids)[0])) {
+      spec.bos_id = (*ids)[0].get<TokenId>();
       spec.add_bos = true;
     }
   }
@@ -168,8 +179,7 @@ Status ParseVocabulary(const Json& model, const Json& added, TokenizerSpec& spec
   std::vector<std::pair<std::string, TokenId>> entries;
   TokenId max_id = -1;
   for (const auto& [text, id] : vocab->items()) {
-    if (!id.is_number_integer() || id.get<std::int64_t>() < 0 ||
-        id.get<std::int64_t>() > INT32_MAX - 1) {
+    if (!IsTokenId(id)) {
       return Malformed("bad id for token \"" + text + "\"");
     }
     entries.emplace_back(text, id.get<TokenId>());
@@ -183,8 +193,7 @@ Status ParseVocabulary(const Json& model, const Json& added, TokenizerSpec& spec
   std::vector<Added> added_tokens;
   if (added.is_array()) {
     for (const Json& token : added) {
-      if (!token.is_object() || !token.contains("id") || !token["id"].is_number_integer() ||
-          token["id"].get<std::int64_t>() < 0 || token["id"].get<std::int64_t>() > INT32_MAX - 1 ||
+      if (!token.is_object() || !token.contains("id") || !IsTokenId(token["id"]) ||
           !token.contains("content") || !token["content"].is_string()) {
         return Malformed("bad added token");
       }
@@ -235,6 +244,9 @@ Status ParseMerges(const Json& model, TokenizerSpec& spec) {
 }  // namespace
 
 Expected<TokenizerSpec> ParseHfTokenizer(std::string_view json) {
+  if (!io::JsonDepthWithin(json)) {
+    return Malformed("nested too deeply");
+  }
   const Json root = Json::parse(json, nullptr, /*allow_exceptions=*/false);
   if (root.is_discarded() || !root.is_object()) {
     return Malformed("not a JSON object");

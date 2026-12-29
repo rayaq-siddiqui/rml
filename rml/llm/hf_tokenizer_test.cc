@@ -92,6 +92,36 @@ TEST(ParseHfTokenizerTest, IgnoresASpaceSplitAfterSpacesAreReplaced) {
   EXPECT_TRUE(spec->pre_splits.empty());
 }
 
+TEST(ParseHfTokenizerTest, RejectsHostileFiles) {
+  // An id that would need a table of two billion strings.
+  EXPECT_EQ(ParseHfTokenizer(R"({"pre_tokenizer": {"type": "ByteLevel"},
+                                 "model": {"vocab": {"a": 2147483646}, "merges": []}})")
+                .status()
+                .code(),
+            StatusCode::kInvalidArgument);
+  // Nesting that would overflow the stack when copied.
+  const int depth = 1 << 20;
+  EXPECT_EQ(ParseHfTokenizer(R"({"normalizer": )" + std::string(depth, '[') +
+                             std::string(depth, ']') + "}")
+                .status()
+                .code(),
+            StatusCode::kInvalidArgument);
+}
+
+TEST(ParseHfTokenizerTest, IgnoresABosTokenWithoutIds) {
+  for (const char* token : {"{}", "7", R"({"ids": 1})", R"({"ids": [-1]})"}) {
+    Expected<TokenizerSpec> spec = ParseHfTokenizer(
+        R"({"pre_tokenizer": {"type": "ByteLevel"},
+            "post_processor": {"type": "TemplateProcessing",
+                               "single": [{"SpecialToken": {"id": "s"}}],
+                               "special_tokens": {"s": )" +
+        std::string(token) + R"(}},
+            "model": {"vocab": {"a": 0}, "merges": []}})");
+    ASSERT_TRUE(spec.has_value()) << spec.status().message();
+    EXPECT_FALSE(spec->bos_id.has_value()) << token;
+  }
+}
+
 TEST(ParseHfTokenizerTest, RejectsWhatItCannotRun) {
   const char* unsupported[] = {
       R"({"model": {"type": "WordPiece", "vocab": {}}})",

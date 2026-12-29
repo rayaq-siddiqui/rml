@@ -19,6 +19,16 @@ exports_files(
     ],
 )
 
+filegroup(
+    name = "loader_seeds",
+    srcs = glob([
+        "testdata/*.config.json",
+        "testdata/*.tokenizer.json",
+        "testdata/models/**",
+    ]),
+    visibility = ["//rml/fuzz:__pkg__"],
+)
+
 rml_cc_library(
     name = "unicode",
     srcs = [
@@ -91,6 +101,7 @@ rml_cc_library(
         ":pretokenizer",
         ":tokenizer",
         "//rml/core:status",
+        "//rml/io:json_depth",
         "//rml/io:mapped_file",
         "@nlohmann_json//:json",
     ],
@@ -345,7 +356,6 @@ rml_cc_library(
         ":rope",
         ":tokenizer",
         ":weight_source",
-        "//rml/core:check",
         "//rml/core:dtype",
         "//rml/core:status",
         "//rml/core:thread_pool",
