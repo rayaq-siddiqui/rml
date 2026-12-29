@@ -1,9 +1,14 @@
 name: ci
 
-# Manual only: hosted runners, macOS above all, cost money. Tests run locally
-# (AGENTS.md).
+# Standard hosted runners are free while the repository is public.
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}

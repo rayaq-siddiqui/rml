@@ -35,7 +35,8 @@ about correctness first (is there a test that would have failed?), then readabil
 
 ## Checks to run
 
-GitHub's CI is started by hand, so run these yourself and say in the pull request which ones you did:
+CI runs on every pull request, but slowly. Run these yourself first, and say in the pull request which
+ones you did:
 
 | Your change touches | Run |
 |---|---|

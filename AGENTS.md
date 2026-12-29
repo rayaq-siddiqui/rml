@@ -114,9 +114,10 @@ under `~/.cache/rml-deps/` and add `common --override_module=<name>=<path>` to
 container's clang has no sanitizer runtime; Bazel's default compiler there is gcc, which
 does.
 
-GitHub Actions costs money, so the workflow only runs when the owner starts it by hand: do
-not start it or add triggers. Run the tests locally instead, in every configuration above
-plus `clang-format --dry-run --Werror`, before pushing code. Accelerate and Metal paths and
+The repository is public, so GitHub's standard runners are free: the workflow runs on every push
+to `main` and on pull requests. Use only standard runners, and turn the triggers off again if the
+repository ever becomes private. A red run on `main` is the next thing to fix. CI does not replace
+local testing: run the tests in every configuration above plus `clang-format --dry-run --Werror`, before pushing code. Accelerate and Metal paths and
 the large-model tests need the Mac. NEON paths can be cross-compiled with
 `clang++ --target=aarch64-linux-gnu` and run under `qemu-aarch64`, and
 `qemu-x86_64 -cpu Haswell` runs the AVX2 paths. Say so in `docs/progress.md` when a change
