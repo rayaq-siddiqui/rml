@@ -269,17 +269,27 @@ fixed.
   were noise: alternating runs put rml ahead in 12 and level in one. Still behind compiled JAX on
   single-example rnn, ssm and lstm, by 0.02 to 0.08 ms
 
-## Speed contest (postponed to April 2027)
+## Speed contest (postponed to July 2027)
 
 Three experimental branches, `contest/agent-a`, `-b` and `-c`, try to make LLM inference faster. Their
 own measurements claim 3.2x to 4.5x on a mixed workload; nobody has checked them on new prompts yet.
 The owner moved judging and merging to after the parity goal. The branches stay as they are until then.
 
-## Framework parity (goal: March 31, 2027)
+## Framework parity (goal: June 30, 2027)
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
-their speed or their GPU, TPU and other device support is not part of it. Three scheduled runs a day
+their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
 work on it. A feature counts when it works from C++ and from Python.
+
+Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
+
+- By February 28, 2027: a rough version of everything. The morning run aims for breadth.
+- By June 30, 2027: everything done. The night run makes rough code production quality, and from
+  March 1 both runs do.
+
+Done means: usable from the public C++ API and the Python package on Linux, with the options and data
+types the framework documents; results within a stated tolerance of the framework's, on fixtures from
+`tools/`; a numerical gradient check where it is differentiable; and documented with an example.
 
 - [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
   versions, and `docs/parity.csv` gives each capability a state

@@ -1,7 +1,10 @@
 # Contributing
 
-Bug fixes, tests, clearer explanations, new models and faster kernels are all welcome. For anything
-larger than a fix, open an issue first, so you do not build something that will not be merged.
+**rml is not accepting pull requests from other people for now.** It is being rebuilt quickly, and
+one from outside will not be merged. Bug reports, slow results and ideas are welcome as
+[issues](https://github.com/rayaq-siddiqui/rml/issues/new/choose), and the license lets you change
+your own fork as you like. This page describes how changes are made and checked, for forks and for
+when that changes.
 
 By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
 
@@ -20,23 +23,19 @@ The library and its tests never need Python. `tools/` does, for regenerating fix
 [AGENTS.md](../AGENTS.md) holds the full code style. In short: Google C++ style, `clang-format`, no
 new dependencies without asking, and code a reader can learn from.
 
-## Send a change
+## Make a change
 
-Fork the repository, work on a branch, and open a pull request against `main`. Only the owner and the
-owner's own agents push to `main` directly.
+Work on a branch of your fork. In this repository, only the owner and the owner's own agents change
+`main`.
 
-- Keep each pull request to one change that builds and passes tests on its own.
+- Keep each commit to one change that builds and passes tests on its own.
 - Name commits `label: short description`, for example `fix: reject graphs with nine axes`, and say
   why in the body.
 - Commit under your own name. Ignore the lines in AGENTS.md about the owner's name and email.
 
-The owner's maintenance agents review pull requests, usually within a week or two. Expect questions
-about correctness first (is there a test that would have failed?), then readability, then speed.
-
 ## Checks to run
 
-CI runs on every pull request, but slowly. Run these yourself first, and say in the pull request which
-ones you did:
+Run these before you rely on a change:
 
 | Your change touches | Run |
 |---|---|
@@ -60,21 +59,14 @@ check.
 
 ## Licensing
 
-Your contribution is licensed under the [Apache License 2.0](../LICENSE), as section 5 of the license
-says. There is no contributor agreement to sign. Do not copy code from projects with incompatible
+rml is under the [Apache License 2.0](../LICENSE), which a fork has to keep. Do not copy code from projects with incompatible
 licenses (GPL, LGPL, AGPL, or none): implement from the paper or the specification, and link it.
 If a file you add comes from elsewhere, list it in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## AI-assisted contributions
+## AI assistance
 
 Much of rml was written with AI agents under the owner's direction, and the commit trailers say so.
-You may use them too, on the same terms:
-
-- You are the author. Read every line, understand it, and be able to answer questions about it
-  yourself.
-- Name the model in a `Co-Authored-By` trailer.
-- Run the checks above for real. Never report a test or a timing that did not happen.
-- Do not send bulk, unreviewed or automated pull requests and issues. They will be closed.
+Do not send bulk or automated issues. They will be closed.
 
 ## Example: fix a loader bug
 

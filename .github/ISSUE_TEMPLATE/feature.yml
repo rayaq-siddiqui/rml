@@ -19,9 +19,3 @@ body:
     attributes:
       label: Reference
       description: The paper or specification to implement from, and its license if it is code. rml adds no ML dependencies.
-  - type: checkboxes
-    id: help
-    attributes:
-      label: Would you work on it?
-      options:
-        - label: Yes, with a pull request
