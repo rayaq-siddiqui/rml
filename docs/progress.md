@@ -278,7 +278,7 @@ The owner moved judging and merging to after the parity goal. The branches stay 
 ## Framework parity (goal: March 31, 2027)
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
-their speed or their GPU, TPU and other device support is not part of it. Three scheduled runs a day
+their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
 work on it. A feature counts when it works from C++ and from Python.
 
 - [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
