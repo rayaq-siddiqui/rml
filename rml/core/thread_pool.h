@@ -106,6 +106,14 @@ class ThreadPool {
     bool pinned;  // Chunk i on thread i, the caller being 0.
   };
 
+  // Neighbouring chunks go to one thread as long as all keep up, so that what
+  // it reads ahead of one chunk serves the next.
+  struct alignas(64) Share {
+    std::atomic<std::int64_t> next{0};
+  };
+
+  // Where thread `share`'s part of the chunks begins.
+  std::int64_t FirstChunk(const Job& job, std::size_t share) const;
   std::int64_t NumChunks(std::int64_t n, std::int64_t grain) const;
   void Run(const Job& job);
   void CheckPinned(std::int64_t n) const;
@@ -122,7 +130,7 @@ class ThreadPool {
   std::atomic<int> pending_workers_{0};       // Workers that have not yet left the current job.
   std::atomic<int> sleeping_workers_{0};
   std::atomic<bool> stop_{false};
-  std::atomic<std::int64_t> next_chunk_{0};
+  std::vector<Share> shares_;  // One per thread.
 };
 
 // ThreadPool::Default().ParallelFor(...).

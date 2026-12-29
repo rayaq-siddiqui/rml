@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -47,7 +48,7 @@ int DefaultThreadCount() {
 }  // namespace
 
 ThreadPool::ThreadPool(int num_threads, std::chrono::microseconds spin)
-    : spin_(SpinBeforeSleep(spin)) {
+    : spin_(SpinBeforeSleep(spin)), shares_(static_cast<std::size_t>(std::max(num_threads, 1))) {
   RML_CHECK(num_threads >= 1, "a thread pool needs at least one thread");
   workers_.reserve(static_cast<std::size_t>(num_threads - 1));
   for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this, i] { WorkerLoop(i); });
@@ -77,7 +78,9 @@ std::int64_t ThreadPool::NumChunks(std::int64_t n, std::int64_t grain) const {
 void ThreadPool::Run(const Job& job) {
   std::lock_guard<std::mutex> call_lock(call_mutex_);
   job_.store(&job, std::memory_order_relaxed);
-  next_chunk_.store(0, std::memory_order_relaxed);
+  for (std::size_t i = 0; i < shares_.size(); ++i) {
+    shares_[i].next.store(FirstChunk(job, i), std::memory_order_relaxed);
+  }
   pending_workers_.store(static_cast<int>(workers_.size()), std::memory_order_relaxed);
   // Sequentially consistent with the sleeper's increment of sleeping_workers_
   // and its re-check of generation_: either the sleeper sees the new
@@ -98,6 +101,10 @@ void ThreadPool::Run(const Job& job) {
   job_.store(nullptr, std::memory_order_relaxed);
 }
 
+std::int64_t ThreadPool::FirstChunk(const Job& job, std::size_t share) const {
+  return job.num_chunks * static_cast<std::int64_t>(share) / num_threads();
+}
+
 void ThreadPool::CheckPinned(std::int64_t n) const {
   RML_CHECK(n <= available_threads(), "a pinned loop needs a thread per index");
 }
@@ -109,9 +116,16 @@ void ThreadPool::WorkOn(const Job& job, int thread) {
     in_parallel_region = false;
     return;
   }
-  for (std::int64_t chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed);
-       chunk < job.num_chunks; chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed)) {
-    job.run(job.ctx, chunk);
+  // This thread's share first, then what the others have not got to.
+  const std::size_t shares = shares_.size();
+  for (std::size_t i = 0; i < shares; ++i) {
+    const std::size_t share = (static_cast<std::size_t>(thread) + i) % shares;
+    const std::int64_t end = FirstChunk(job, share + 1);
+    std::atomic<std::int64_t>& next = shares_[share].next;
+    for (std::int64_t chunk = next.fetch_add(1, std::memory_order_relaxed); chunk < end;
+         chunk = next.fetch_add(1, std::memory_order_relaxed)) {
+      job.run(job.ctx, chunk);
+    }
   }
   in_parallel_region = false;
 }
