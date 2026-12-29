@@ -66,7 +66,8 @@ Hard rules:
 - Every dependency must have a permissive license compatible with Apache-2.0 (Apache,
   MIT, BSD). No GPL/LGPL/AGPL or unlicensed code. Record each new dependency and its
   license in the README's dependency table in the same commit.
-- Python lives only in `tools/`. The library and its tests never need Python.
+- Python lives in `tools/` (offline scripts) and `python/` (the Python package, planned; see the
+  parity section of `docs/progress.md`). The C++ library and its tests never need Python.
 - Every optimized kernel has a scalar reference and a test comparing the two (exact for
   integer ops, stated tolerance for floating point).
 - No exceptions on hot paths and no allocation in the per-token decode loop. Errors

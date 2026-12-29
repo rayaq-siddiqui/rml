@@ -273,13 +273,16 @@ fixed.
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
 their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
-work on it.
+work on it. A feature counts when it works from C++ and from Python.
 
 - [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
   versions, and `docs/parity.csv` gives each capability a state
 - [ ] Design: decide what the foundations need before adding features one by one: data types,
   complex and sparse storage, views and broadcasting, one operator registry behind the eager,
   autograd and graph paths, function transforms (vmap, jvp, higher order), and a stable public API
+- [ ] Python package in `python/`: one API over the C++ library, familiar to PyTorch users, sharing
+  arrays with NumPy without copying. Started early, so that later features reach both languages
+  together
 
 Owner's decision, 2026-12-29: a full rewrite or major design changes are fine if parity needs them.
 APIs, module layout, `Tensor`, autograd and the graph format may all be replaced. Choose what makes
