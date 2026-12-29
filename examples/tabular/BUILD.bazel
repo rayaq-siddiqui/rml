@@ -42,6 +42,7 @@ rml_cc_test(
     deps = [
         ":tabular_lib",
         "//rml/core:status",
+        "//rml/fuzz:mutate",
         "//rml/random:philox",
     ],
 )

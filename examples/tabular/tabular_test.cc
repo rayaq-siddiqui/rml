@@ -8,6 +8,7 @@
 
 #include "gtest/gtest.h"
 #include "rml/core/status.h"
+#include "rml/fuzz/mutate.h"
 #include "rml/random/philox.h"
 
 namespace rml::examples {
@@ -64,6 +65,32 @@ TEST(MakeDatasetTest, RejectsABadTarget) {
 }
 
 // The label is an exclusive or of two signs: only the trees can learn it.
+TEST(CompareModelsTest, RejectsTooFewRowsToSplit) {
+  const Expected<Table> table = Parse("a,left\n1,yes\n2,no\n3,no\n4,no\n");
+  ASSERT_TRUE(table.has_value());
+  const Expected<Dataset> data = MakeDataset(*table, "left");
+  ASSERT_TRUE(data.has_value()) << data.status().message();
+  EXPECT_EQ(CompareModels(*data, 0).status().code(), StatusCode::kInvalidArgument);
+}
+
+TEST(CompareModelsTest, SurvivesDamagedFiles) {
+  std::string csv = "age,plan,note,left\n";
+  for (int i = 0; i < 12; ++i) {
+    csv += std::to_string(20 + i) + (i % 2 == 0 ? ",pro,\"a, b\"," : ",free,,") +
+           (i % 3 == 0 ? "yes\n" : "no\n");
+  }
+  csv += "nan,1e39,-inf,yes\n";
+  int accepted = 0;
+  for (std::uint64_t seed = 0; seed < 500; ++seed) {
+    fuzz::Rng rng(seed);
+    const Expected<Table> table = Parse(fuzz::MutateBytes(csv, 32, rng));
+    if (!table.has_value()) continue;
+    const Expected<Dataset> data = MakeDataset(*table, "left");
+    if (data.has_value() && CompareModels(*data, seed).has_value()) ++accepted;
+  }
+  EXPECT_GT(accepted, 0);
+}
+
 TEST(CompareModelsTest, TreesLearnAnInteraction) {
   random::Generator gen(3);
   std::ostringstream csv;

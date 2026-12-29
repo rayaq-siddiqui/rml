@@ -44,8 +44,8 @@ std::optional<std::string> HfChatTemplate(const std::string& directory) {
   }
   if (chat_template.is_array()) {
     for (const nlohmann::json& entry : chat_template) {
-      if (entry.value("name", "") == "default" && entry.contains("template") &&
-          entry["template"].is_string()) {
+      if (entry.is_object() && entry.contains("name") && entry["name"] == "default" &&
+          entry.contains("template") && entry["template"].is_string()) {
         return entry["template"].get<std::string>();
       }
     }

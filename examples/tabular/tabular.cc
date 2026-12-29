@@ -1,17 +1,16 @@
 #include "examples/tabular/tabular.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <istream>
 #include <iterator>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -31,9 +30,11 @@ namespace rml::examples {
 namespace {
 
 std::optional<float> ParseFloat(std::string_view text) {
-  float value = 0;
-  const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (ec != std::errc() || end != text.data() + text.size()) return std::nullopt;
+  // Not std::from_chars: older Apple standard libraries lack it for floats.
+  const std::string copy(text);
+  char* end = nullptr;
+  const float value = std::strtof(copy.c_str(), &end);
+  if (copy.empty() || end != copy.c_str() + copy.size() || std::isinf(value)) return std::nullopt;
   return value;
 }
 
@@ -182,6 +183,12 @@ Expected<Dataset> MakeDataset(const Table& table, const std::string& target, int
 }
 
 Expected<TabularResult> CompareModels(const Dataset& data, std::uint64_t seed) {
+  // A fifth of each class is held out; fewer than three rows would round to none.
+  const std::int32_t* y = data.y.data<std::int32_t>();
+  const auto positives = std::count(y, y + data.y.numel(), 1);
+  if (std::min<std::int64_t>(positives, data.y.numel() - positives) < 3) {
+    return InvalidArgumentError("each class needs at least three rows");
+  }
   random::Generator gen(seed);
   const data::Split split = data::StratifiedSplit(data.y, 0.2, gen);
   const Tensor y_train = TakeRows<std::int32_t>(data.y, split.train);
