@@ -269,6 +269,24 @@ fixed.
   were noise: alternating runs put rml ahead in 12 and level in one. Still behind compiled JAX on
   single-example rnn, ssm and lstm, by 0.02 to 0.08 ms
 
+## Framework parity (goal: March 31, 2027)
+
+The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
+their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
+work on it.
+
+- [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
+  versions, and `docs/parity.csv` gives each capability a state
+- [ ] Design: decide what the foundations need before adding features one by one: data types,
+  complex and sparse storage, views and broadcasting, one operator registry behind the eager,
+  autograd and graph paths, function transforms (vmap, jvp, higher order), and a stable public API
+
+Owner's decision, 2026-12-29: a full rewrite or major design changes are fine if parity needs them.
+APIs, module layout, `Tensor`, autograd and the graph format may all be replaced. Choose what makes
+parity reachable over keeping what exists, write the reasons down first, and move in steps that
+keep `main` building and passing, so that no run leaves it broken. The license rules and the ban on
+ML dependencies stay.
+
 ## Concept coverage
 
 Each page on https://rayaq.ca/ml-models maps to the module that implements it. Pages
