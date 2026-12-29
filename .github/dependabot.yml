@@ -10,6 +10,11 @@ updates:
     groups:
       bazel:
         patterns: ["*"]
+    ignore:
+      # 1.18 needs an Abseil that Bazel 8's own protobuf cannot use. Try again
+      # when .bazelversion moves.
+      - dependency-name: googletest
+        versions: [">=1.18"]
 
   - package-ecosystem: github-actions
     directory: /
