@@ -120,7 +120,8 @@ class GgufReader {
   Expected<std::string> GetString(const std::string& key) const;
   Expected<std::vector<std::int64_t>> GetInts(const std::string& key) const;
   Expected<std::vector<double>> GetFloats(const std::string& key) const;
-  Expected<std::vector<std::string>> GetStrings(const std::string& key) const;
+  // A view of the strings, valid as long as the reader.
+  Expected<std::span<const std::string>> GetStrings(const std::string& key) const;
 
   // Tensor table in file order.
   const std::vector<GgufTensorInfo>& tensors() const { return tensors_; }

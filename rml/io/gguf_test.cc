@@ -139,7 +139,9 @@ TEST(GgufTest, RoundTripsMetadataAndTensors) {
   EXPECT_EQ(*reader->GetString("str"), "héllo");
   EXPECT_EQ(*reader->GetInts("ints"), (std::vector<std::int64_t>{1, -2, 3}));
   EXPECT_EQ(*reader->GetFloats("floats"), (std::vector<double>{0.5, -1.5}));
-  EXPECT_EQ(*reader->GetStrings("strings"), (std::vector<std::string>{"a", "", "ccc"}));
+  const std::span<const std::string> strings = *reader->GetStrings("strings");
+  EXPECT_EQ(std::vector<std::string>(strings.begin(), strings.end()),
+            (std::vector<std::string>{"a", "", "ccc"}));
   EXPECT_TRUE(reader->GetStrings("empty")->empty());
   EXPECT_FALSE(reader->GetInts("strings").has_value());
 

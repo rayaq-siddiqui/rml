@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,7 +61,9 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
     return UnsupportedError("GGUF tokenizer model \"" + model + "\"");
   }
 
-  RML_ASSIGN_OR_RETURN(spec.tokens, gguf.GetStrings("tokenizer.ggml.tokens"));
+  RML_ASSIGN_OR_RETURN(const std::span<const std::string> tokens,
+                       gguf.GetStrings("tokenizer.ggml.tokens"));
+  spec.tokens.assign(tokens.begin(), tokens.end());
   if (gguf.Contains("tokenizer.ggml.token_type")) {
     RML_ASSIGN_OR_RETURN(std::vector<std::int64_t> types,
                          gguf.GetInts("tokenizer.ggml.token_type"));
@@ -78,16 +81,15 @@ Expected<TokenizerSpec> TokenizerSpecFromGguf(const io::GgufReader& gguf) {
     spec.scores.assign(scores.begin(), scores.end());
   }
   if (gguf.Contains("tokenizer.ggml.merges")) {
-    RML_ASSIGN_OR_RETURN(std::vector<std::string> merges, gguf.GetStrings("tokenizer.ggml.merges"));
+    RML_ASSIGN_OR_RETURN(const std::span<const std::string> merges,
+                         gguf.GetStrings("tokenizer.ggml.merges"));
     spec.merges.reserve(merges.size());
-    for (std::string& merge : merges) {
+    for (const std::string& merge : merges) {
       const std::size_t space = merge.find(' ', 1);
       if (space == std::string::npos) {
         return InvalidArgumentError("GGUF merge \"" + merge + "\" has no space");
       }
-      std::string right = merge.substr(space + 1);
-      merge.resize(space);
-      spec.merges.emplace_back(std::move(merge), std::move(right));
+      spec.merges.emplace_back(merge.substr(0, space), merge.substr(space + 1));
     }
   }
 

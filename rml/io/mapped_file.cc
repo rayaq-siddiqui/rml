@@ -12,6 +12,8 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "rml/core/status.h"
 
@@ -63,6 +65,24 @@ void MappedFile::Populate(std::atomic<std::size_t>& next) const {
 }
 
 MappedFile::~MappedFile() {
+#if defined(__linux__)
+  // Letting go of the million pages of a large model takes one thread some
+  // 30 ms, which a program that answers one question would spend exiting.
+  constexpr std::size_t kLarge = std::size_t{1} << 30;
+  if (size_ >= kLarge) {
+    constexpr std::size_t kThreads = 4;
+    constexpr std::size_t kAlign = std::size_t{2} << 20;
+    const std::size_t part = (size_ / kThreads + kAlign - 1) / kAlign * kAlign;
+    std::vector<std::thread> threads;
+    for (std::size_t from = 0; from < size_; from += part) {
+      threads.emplace_back([this, from, part] {
+        ::madvise(const_cast<std::byte*>(data_) + from, std::min(part, size_ - from),
+                  MADV_DONTNEED);
+      });
+    }
+    for (std::thread& thread : threads) thread.join();
+  }
+#endif
   if (data_ != nullptr) ::munmap(const_cast<std::byte*>(data_), size_);
 }
 

@@ -549,12 +549,12 @@ Expected<std::vector<double>> GgufReader::GetFloats(const std::string& key) cons
   return value->floats;
 }
 
-Expected<std::vector<std::string>> GgufReader::GetStrings(const std::string& key) const {
+Expected<std::span<const std::string>> GgufReader::GetStrings(const std::string& key) const {
   RML_ASSIGN_OR_RETURN(const GgufValue* value, Find(key));
   if (!value->is_array() || value->element_type != GgufType::kString) {
     return InvalidArgumentError(key + " is not a string array");
   }
-  return value->strings;
+  return std::span<const std::string>(value->strings);
 }
 
 Expected<GgufTensorInfo> GgufReader::Info(const std::string& name) const {
