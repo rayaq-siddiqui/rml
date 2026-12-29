@@ -163,6 +163,28 @@ encode it.
 - Exhaustive or randomized tests use a fixed seed so failures reproduce.
 - Run `--config=asan` and `--config=ubsan` before pushing anything that touches memory.
 
+## Rough first, then production quality
+
+Until June 30, 2027, parity work goes in two passes. The morning run builds the whole list quickly;
+the night run turns what is there into production code. `docs/parity.csv` records the state of each
+capability:
+
+| State | Means |
+|---|---|
+| missing | Nothing yet |
+| mock | The name and signature exist in C++ and Python; calling it returns an "unimplemented" error |
+| rough | The common case gives correct results, in the simplest code, with one smoke test |
+| done | Everything the parity section of `docs/progress.md` asks for |
+| out of scope | Device support, a vendor's cloud service, or deprecated upstream; with the reason |
+
+- Mock and rough code may skip the gradient check, the full option list, speed work, the docs example
+  and the scalar and sanitizer sweeps that this file otherwise asks for. `done` code may not.
+- A mock never returns made-up results, and rough code returns an error for a case it does not
+  handle. Mark both with `// ROUGH(<parity row>): what is missing` (`# ROUGH` in Python).
+- Nothing makes `main` fail to build, breaks an existing test, or replaces `done` code with rougher
+  code. Files stay untrusted: a loader is rough at most until it is in `rml/fuzz`.
+- Marked code is deliberate. A cleanup leaves it for the night run.
+
 ## Conventions
 
 - Readable code over clever code everywhere except kernels. Kernels get a comment block

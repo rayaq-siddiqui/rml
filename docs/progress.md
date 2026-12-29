@@ -281,6 +281,16 @@ The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x
 their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
 work on it. A feature counts when it works from C++ and from Python.
 
+Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
+
+- By February 28, 2027: a rough version of everything. The morning run aims for breadth.
+- By June 30, 2027: everything done. The night run makes rough code production quality, and from
+  March 1 both runs do.
+
+Done means: usable from the public C++ API and the Python package on Linux, with the options and data
+types the framework documents; results within a stated tolerance of the framework's, on fixtures from
+`tools/`; a numerical gradient check where it is differentiable; and documented with an example.
+
 - [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
   versions, and `docs/parity.csv` gives each capability a state
 - [ ] Design: decide what the foundations need before adding features one by one: data types,
