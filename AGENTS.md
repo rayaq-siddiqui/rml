@@ -41,7 +41,7 @@ docs/                         progress.md, architecture.md, models.md (memory ma
                               graph_ir.md, demos.md, bench/ (benchmark results), release_notes.md,
                               CONTRIBUTING, SECURITY, SUPPORT, CODE_OF_CONDUCT,
                               THIRD_PARTY_NOTICES (data that comes from elsewhere)
-.github/                      Issue forms, pull request template, CODEOWNERS, manual CI workflow
+.github/                      Issue forms, pull request template, CODEOWNERS, Dependabot, CI workflow
 models/                       Downloaded weights — gitignored, never committed
 .claude/settings.json         Claude Code allow rules for the build, test, benchmark and git commands
 ```
@@ -66,6 +66,9 @@ Hard rules:
 - Every dependency must have a permissive license compatible with Apache-2.0 (Apache,
   MIT, BSD). No GPL/LGPL/AGPL or unlicensed code. Record each new dependency and its
   license in the README's dependency table in the same commit.
+- Dependabot watches every dependency through `.github/dependabot.yml`. A commit that adds a new
+  kind or place of dependency (such as a `pyproject.toml` in `python/`) adds its entry there too,
+  and one that removes the last of a kind removes the entry.
 - Python lives in `tools/` (offline scripts) and `python/` (the Python package, planned; see the
   parity section of `docs/progress.md`). The C++ library and its tests never need Python.
 - Every optimized kernel has a scalar reference and a test comparing the two (exact for
@@ -117,8 +120,8 @@ does.
 The repository is public, so GitHub's standard runners are free: the workflow runs on every push
 to `main` and on pull requests. Use only standard runners, and turn the triggers off again if the
 repository ever becomes private. A red run on `main` is the next thing to fix. CI does not replace
-local testing: run the tests in every configuration above plus `clang-format --dry-run --Werror`, before pushing code. Accelerate and Metal paths and
-the large-model tests need the Mac. NEON paths can be cross-compiled with
+local testing: run the tests in every configuration above plus `clang-format --dry-run --Werror`
+before pushing code. Accelerate and Metal paths and the large-model tests need the Mac. NEON paths can be cross-compiled with
 `clang++ --target=aarch64-linux-gnu` and run under `qemu-aarch64`, and
 `qemu-x86_64 -cpu Haswell` runs the AVX2 paths. Say so in `docs/progress.md` when a change
 could not be run on the Mac.
@@ -215,6 +218,10 @@ as `docs/CONTRIBUTING.md` describes. The commit size, message format and
   the checks in `docs/CONTRIBUTING.md` locally, then merge, ask the author for changes, or close
   it with the reason. Never merge a change that adds a dependency, a workflow, a secret or a
   binary, or that you do not fully understand: explain why on the pull request and leave it open.
+- Pull requests from Dependabot are the exception for dependencies already in use. Read the
+  release notes, check that the license is unchanged, run the tests locally, and squash-merge when
+  CI is green; after a framework update, regenerate the fixtures first. Take security updates
+  before other work, and close an update that breaks something with the reason.
 
 - Cloud sessions often start from a shallow clone, and other sessions may push
   to `main` concurrently, so `origin/main` can move past the clone's history.
