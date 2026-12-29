@@ -56,7 +56,7 @@ std::string WriteScratch(const std::string& name, std::string_view bytes) {
 void Touch(std::span<const std::byte> bytes) {
   unsigned sum = 0;
   for (std::byte b : bytes) sum += static_cast<unsigned>(b);
-  static volatile unsigned sink = 0;
+  [[maybe_unused]] static volatile unsigned sink = 0;
   sink = sum;
 }
 
