@@ -1493,9 +1493,12 @@ RML_AVX512 void PackedPanelDots(const std::byte* rows, std::size_t row_bytes,
 #pragma GCC unroll 16
     for (std::size_t r = 0; r < kPanelRows; ++r) {
       blocks[r] = Blocks<Block>(rows + r * row_bytes) + b;
-      PrefetchNextRows(blocks[r], row_bytes);
     }
+    // Half of the fetches at a time; see SpreadPrefetch.
+    for (std::size_t r = 0; r < kPanelRows / 2; ++r) PrefetchNextRows(blocks[r], row_bytes);
     PackTransposed<Block>(blocks, w);
+    for (std::size_t r = kPanelRows / 2; r < kPanelRows; ++r)
+      PrefetchNextRows(blocks[r], row_bytes);
     const BatchBlock x = BatchBlockAt(const_cast<std::byte*>(batch), n, b);
     for (std::int64_t i = 0; i < n; i += kFewInputs) {
       PackedTiles<Block>(w, x, i, std::min(kFewInputs, n - i), out);
@@ -1652,10 +1655,33 @@ RML_AMX inline void ConfigureFoldedTiles(std::int64_t n) {
   _tile_loadconfig(&config);
 }
 
+// Fetches the blocks that 16 rows will need for the next panel a few at a time,
+// between other work: all at once they would fill the core's 16 line fill
+// buffers more than twice over, and it would wait for memory instead of
+// multiplying meanwhile.
+template <class Block>
+class SpreadPrefetch {
+ public:
+  SpreadPrefetch(const Block* const* blocks, std::size_t row_bytes)
+      : blocks_(blocks), row_bytes_(row_bytes) {}
+
+  [[gnu::always_inline]] void Next() {
+    constexpr std::size_t kRows = 2;
+    if (row_ == kPanelRows) return;
+    for (std::size_t r = 0; r < kRows; ++r) PrefetchNextRows(blocks_[row_ + r], row_bytes_);
+    row_ += kRows;
+  }
+
+ private:
+  const Block* const* blocks_;
+  std::size_t row_bytes_;
+  std::size_t row_ = 0;
+};
+
 // The products of n <= 32 inputs with a super-block.
-template <bool kSignedHigh>
+template <bool kSignedHigh, class Prefetch>
 RML_AMX inline void FoldedProducts(const FoldedPanel& w, const std::int8_t* x, std::int64_t n,
-                                   FoldedSums& out) {
+                                   FoldedSums& out, Prefetch& prefetch) {
   constexpr std::ptrdiff_t stride = kSuperBlock;
   const bool two = n > kTileInputs;
   const std::int8_t* x1 = x + kTileInputs * stride;
@@ -1667,6 +1693,7 @@ RML_AMX inline void FoldedProducts(const FoldedPanel& w, const std::int8_t* x, s
   }
 #pragma GCC unroll 4
   for (int c = 0; c < 4; ++c) {
+    prefetch.Next();
     _tile_loadd(6, w.low[16 * c], 64);
     _tile_loadd(7, w.high[16 * c], 64);
     _tile_loadd(4, x + 64 * c, stride);
@@ -1694,14 +1721,16 @@ RML_AMX inline void FoldedProducts(const FoldedPanel& w, const std::int8_t* x, s
   }
 }
 
-// Adds the outputs of inputs [first, end), whose sums are `sums`, to `out`.
+// Adds the outputs of inputs [first, end) to `out`. `sums` starts at input
+// `sums_first`.
 template <class Block>
-RML_AMX inline void CombineFolded(const FoldedPanel& w, const BatchBlock& x, std::int64_t first,
-                                  std::int64_t end, const FoldedSums& sums, float* out) {
+RML_AMX inline void CombineFolded(const FoldedPanel& w, const BatchBlock& x,
+                                  std::int64_t sums_first, std::int64_t first, std::int64_t end,
+                                  const FoldedSums& sums, float* out) {
   for (std::int64_t i = first; i < end; ++i) {
     const __m512i total = _mm512_add_epi32(
-        _mm512_load_si512(sums.low[i - first]),
-        _mm512_slli_epi32(_mm512_load_si512(sums.high[i - first]), kFoldShift<Block>));
+        _mm512_load_si512(sums.low[i - sums_first]),
+        _mm512_slli_epi32(_mm512_load_si512(sums.high[i - sums_first]), kFoldShift<Block>));
     AddBatchBlock<Block>(w.rows, x, i, total, out);
   }
 }
@@ -1724,21 +1753,28 @@ RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::
 #pragma GCC unroll 16
     for (std::size_t r = 0; r < kPanelRows; ++r) {
       blocks[r] = Blocks<Block>(rows + r * row_bytes) + b;
-      PrefetchNextRows(blocks[r], row_bytes);
     }
+    SpreadPrefetch<Block> prefetch(blocks, row_bytes);
+    prefetch.Next();
     PackFolded<Block>(blocks, w);
+    prefetch.Next();
     MemoryBarrier();
     const BatchBlock x = BatchBlockAt(const_cast<std::byte*>(batch), n, b);
     for (std::int64_t g = 0; g <= groups; ++g) {
       if (g < groups) {
         FoldedProducts<std::is_same_v<Block, BlockQ6_K>>(
-            w, x.q + start(g) * static_cast<std::int64_t>(kSuperBlock), group, sums[g % 2]);
+            w, x.q + start(g) * static_cast<std::int64_t>(kSuperBlock), group, sums[g % 2],
+            prefetch);
         MemoryBarrier();
       }
       if (g == 0) continue;
       const std::int64_t from = start(g - 1);
       const std::int64_t end = g < groups ? start(g) : n;
-      CombineFolded<Block>(w, x, from, end, sums[(g - 1) % 2], out);
+      prefetch.Next();
+      const std::int64_t middle = (from + end) / 2;
+      CombineFolded<Block>(w, x, from, from, middle, sums[(g - 1) % 2], out);
+      prefetch.Next();
+      CombineFolded<Block>(w, x, from, middle, end, sums[(g - 1) % 2], out);
     }
   }
   _tile_release();
