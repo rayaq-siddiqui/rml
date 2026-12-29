@@ -177,14 +177,38 @@ dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stay
 allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
 against the float reference, which is what llama.cpp does too.
 
+## Tiles for several inputs — `rml/quant/tile_dot.h`
+
+On CPUs with AMX, `TileDots` multiplies 16 weight rows by up to 256 inputs. A tile product
+costs a cycle per row of its first operand, and storing sums costs as much as a product, so
+the goal is full tiles and few stores.
+
+- **Folding.** K-quants scale every 16 or 32 elements, which would mean half-full tiles and a
+  store per sub-block. The scale goes into the weights instead: `scale * q` has 10 to 13 bits
+  and splits exactly into `low + 2^shift * high`, two bytes. Both are full tiles summed over the
+  whole 256-element block, so two tiles are stored per block and 16 inputs.
+- **Roles.** Weights are the first operand, in file order, so they are unpacked but not
+  transposed. Inputs are transposed once per product. Q8_0 tiles are read straight from the
+  mapped file; Q4_0 is the same after unpacking.
+- **Registers.** Four tiles of sums for two groups of 16 inputs, so that products with a
+  latency of 52 cycles overlap; two of inputs; two of weights.
+- **One order of sums.** The one-input kernels add their floats in the same order, and so does
+  attention. A token's logits are then the same bits whatever batch it is in
+  (`DecoderTest.LogitsDoNotDependOnTheBatchWithTiles`), so checking guesses in one pass cannot
+  change a reply. CPUs without AMX do not promise this at near-ties.
+
+A pass of the 8B Q4_K_M model over 2 to 16 inputs takes about 160 ms, against 100 ms for one.
+Measured and dropped: working on two blocks at once, prefetching 32 rows ahead, spreading the
+prefetches over the block, and eight tiles of sums; all were as slow or slower.
+
 ## Attention — `rml/llm/attention.h`
 
 `Attend` is one pass of online softmax over the KV cache. A task is one kv head and
 one query position, so the `group = num_heads / num_kv_heads` query heads that share a
 kv head are handled together: each key and value row is read once per group, not once
-per query head. Keys are taken 32 at a time; the tile's scores live in a
-`[group, 32]` stack array and the running output in `[group, head_dim]` (at most
-32 KiB, so it stays in L1). Each tile folds its maximum into the running maximum
+per query head. Up to 32 queries are taken together, and keys 32 at a time: all scores
+of a tile are computed, three query rows at once, before any of its values is read, so
+that L1 holds the keys and then the values. Each tile folds its maximum into the running maximum
 first, so the output is rescaled once per tile rather than once per key. The dot
 product keeps four partial sums. `AttendRef` is the textbook version — every score,
 softmax, weighted sum — and the test holds the two within 2e-5 and checks threaded

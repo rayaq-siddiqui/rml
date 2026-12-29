@@ -235,13 +235,32 @@ bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
 Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
-interactive session; `--help` lists the sampling options, and `--draft MODEL` adds a smaller
-model with the same tokenizer for speculative decoding):
+interactive session; `--help` lists the sampling options):
 
 ```sh
 bazel run --config=opt //examples/rml_chat:rml-chat -- \
     $PWD/models/llama-3.1-8b-q4_k_m.gguf --prompt "Explain attention in one paragraph."
 ```
+
+Guessing ahead makes replies faster without changing them. Replies that repeat the
+conversation, such as edits of code you pasted, are copied ahead by default; `--draft` adds
+the guesses of a small model with the same tokenizer. `--prompt-cache DIR` keeps long prompts
+on disk, so that the next question about the same document starts in under a second:
+
+```sh
+bazel build --config=opt //examples/rml_chat:rml-chat
+CHAT=.bazel/bin/examples/rml_chat/rml-chat
+FLAGS="--draft models/gguf/Qwen3-0.6B-Q8_0.gguf --prompt-cache $HOME/.cache/rml-chat"
+$CHAT models/gguf/Qwen3-8B-Q4_K_M.gguf $FLAGS --max-tokens 64 -p "$(cat docs/models.md)
+
+How much memory does an 8B model need? /no_think"
+$CHAT models/gguf/Qwen3-8B-Q4_K_M.gguf $FLAGS --max-tokens 64 -p "$(cat docs/models.md)
+
+Which models fit in 16 GB? /no_think"
+```
+
+The cache holds what you asked about in readable form (files only you can open, 4 GB at most);
+delete the directory to forget it.
 
 ## Models
 
