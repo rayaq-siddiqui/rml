@@ -99,19 +99,47 @@ TEST(ModelDrafterTest, GuessesTheModelsOwnGreedyContinuation) {
   std::vector<float> logits(static_cast<std::size_t>(vocab));
   for (int i = 0; i < 8; ++i) {
     if (i == 4) context[3] = 21;  // The draft model's cache holds another token.
-    Expected<ModelDrafter::Guess> guess = drafter->Next(context);
-    ASSERT_TRUE(guess.has_value());
+    std::vector<ModelDrafter::Guess> guesses;
+    ASSERT_TRUE(drafter->Check(context, {}, guesses).ok());
+    ASSERT_EQ(guesses.size(), 1U);
+    const ModelDrafter::Guess guess = guesses[0];
     Expected<KvCache> cache = model->NewCache(64, DType::kF32);
     ASSERT_TRUE(cache.has_value());
     ASSERT_TRUE(model->Forward(context, *cache, logits).ok());
     const auto best = std::max_element(logits.begin(), logits.end());
-    EXPECT_EQ(guess->token, best - logits.begin());
+    EXPECT_EQ(guess.token, best - logits.begin());
     double total = 0.0;
     for (const float x : logits) total += std::exp(static_cast<double>(x) - *best);
-    EXPECT_NEAR(guess->probability, 1.0 / total, 1e-4);
-    context.push_back(guess->token);
+    EXPECT_NEAR(guess.probability, 1.0 / total, 1e-4);
+    context.push_back(guess.token);
   }
-  EXPECT_FALSE(drafter->Next({}).has_value());
+  std::vector<ModelDrafter::Guess> guesses;
+  EXPECT_FALSE(drafter->Check({}, {}, guesses).ok());
+}
+
+TEST(ModelDrafterTest, ChecksCopiesLikeOneTokenAtATime) {
+  Expected<DecoderLM> model = DecoderLM::Load("rml/llm/testdata/models/qwen2.gguf");
+  ASSERT_TRUE(model.has_value());
+  const auto vocab = model->config().vocab_size;
+  Expected<ModelDrafter> at_once = ModelDrafter::Create(*model, vocab, 128, DType::kF32);
+  Expected<ModelDrafter> one_by_one = ModelDrafter::Create(*model, vocab, 128, DType::kF32);
+  ASSERT_TRUE(at_once.has_value() && one_by_one.has_value());
+  // With and without a context so long that it is run on its own.
+  for (const std::size_t length : {5U, 70U}) {
+    std::vector<TokenId> context(length);
+    for (std::size_t i = 0; i < length; ++i) context[i] = static_cast<TokenId>(7 * i % 60 + 1);
+    const std::vector<TokenId> copies = {4, 18, 5, 40};
+    std::vector<ModelDrafter::Guess> guesses;
+    ASSERT_TRUE(at_once->Check(context, copies, guesses).ok());
+    ASSERT_EQ(guesses.size(), copies.size() + 1);
+    std::vector<ModelDrafter::Guess> single;
+    for (std::size_t i = 0; i <= copies.size(); ++i) {
+      ASSERT_TRUE(one_by_one->Check(context, {}, single).ok());
+      EXPECT_EQ(guesses[i].token, single[0].token) << length << " " << i;
+      EXPECT_NEAR(guesses[i].probability, single[0].probability, 1e-3);
+      if (i < copies.size()) context.push_back(copies[i]);
+    }
+  }
 }
 
 TEST(ModelDrafterTest, RejectsAnotherVocabulary) {

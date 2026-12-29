@@ -55,21 +55,6 @@ struct GenerationStats {
   std::int64_t accepted_tokens = 0;  // Guesses that were right.
 };
 
-// Predicts the time of a forward pass from those seen, by its number of
-// tokens. Which guesses pay depends on it, and it differs between computers:
-// with AMX 16 tokens take twice as long as one, with AVX2 almost 16 times.
-class PassTimes {
- public:
-  double Predict(std::size_t tokens) const;
-  void Observe(std::size_t tokens, double seconds);
-
- private:
-  // Tokens up to 1, 4, 8, 16, 32, 64, and 0 seconds for one not seen yet.
-  static constexpr std::size_t kSizes = 6;
-  static std::size_t SizeIndex(std::size_t tokens);
-  double seconds_[kSizes] = {};
-};
-
 class Session {
  public:
   // A cache of `context_size` tokens of `kv_dtype` for `model`, which must
@@ -112,11 +97,9 @@ class Session {
   // checking them is likely to be faster than going on without.
   Status Draft(TokenId next, std::size_t max);
   Status DraftWithModel(std::size_t max);
-  // Adds to drafts_ as many of lookup_'s guesses for what follows tokens_ as
-  // make the pass's time per token shortest, given that `expected` of those in
-  // drafts_ are right, all of them with `chance`. Returns that time, or
-  // `best` when no number of guesses beats it.
-  double AddLookup(std::size_t max, double expected, double chance, double best);
+  // Sets drafts_ to as many of lookup_'s guesses for what follows tokens_ as
+  // make the time per reply token shortest, if that is the best way to go on.
+  void AddLookup(std::size_t max);
 
   DecoderLM* model_;
   Sampler sampler_;
@@ -132,12 +115,19 @@ class Session {
   bool copies_unused_ = false;
   std::size_t first_copy_ = 0;  // Drafts from here on are lookup_'s.
   LookupDrafter lookup_;
+  // The draft model's part: a copy of lookup_ that learns from its choices
+  // within a pass, the tokens it is to check, and what it says of them.
+  LookupDrafter probe_;
+  std::vector<TokenId> checked_;
+  std::vector<ModelDrafter::Guess> guesses_;
+  std::vector<double> probabilities_;  // Of drafts_, by the draft model.
+  // How often its guesses were right, and how often by its own account.
+  double draft_right_ = 8.5;
+  double draft_expected_ = 10.0;
   std::optional<ModelDrafter> draft_model_;
   std::size_t max_model_drafts_ = 0;
   PassTimes pass_times_;
-  // Running averages: of a draft model's time per guess, and of the time per
-  // reply token when it guesses.
-  double draft_seconds_ = 0.0;
+  // A running average of the time per reply token when a draft model guesses.
   double drafted_reply_seconds_ = 0.0;
   std::optional<PromptCache> prompt_cache_;
   Status prompt_cache_status_;

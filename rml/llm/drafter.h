@@ -71,6 +71,23 @@ class LookupDrafter {
   std::vector<std::pair<TokenId, TokenId>> substitutions_;
 };
 
+// Predicts the time of a forward pass from those seen, by its number of
+// tokens. Which guesses pay depends on it, and it differs between computers:
+// with AMX 16 tokens take twice as long as one, with AVX2 almost 16 times.
+class PassTimes {
+ public:
+  double Predict(std::size_t tokens) const;
+  void Observe(std::size_t tokens, double seconds);
+
+ private:
+  static constexpr std::size_t kSizes = 6;
+  static constexpr std::size_t kTokens[kSizes] = {1, 4, 8, 16, 32, 64};
+  // The first size of at least `tokens`, or the last.
+  static std::size_t SizeIndex(std::size_t tokens);
+  double AtSize(std::size_t i) const;
+  double seconds_[kSizes] = {};  // For kTokens; 0 for one not seen yet.
+};
+
 // Greedy guesses from a smaller model with the same vocabulary. A byte-pair
 // vocabulary is in order of frequency, so unless the context has rarer tokens
 // the model scores only its beginning, and its end, where special tokens are:
@@ -86,8 +103,12 @@ class ModelDrafter {
     TokenId token;
     double probability;  // The model's own.
   };
-  // What follows `context`. Only what differs from the last call's is run.
-  Expected<Guess> Next(std::span<const TokenId> context);
+  // Sets `out` to the model's guess for what follows `context` and then for
+  // what follows each of `copies` after it. Of the context, only what differs
+  // from the last call's is run.
+  Status Check(std::span<const TokenId> context, std::span<const TokenId> copies,
+               std::vector<Guess>& out);
+  const PassTimes& pass_times() const { return pass_times_; }
   void Reset();
 
  private:
@@ -97,6 +118,7 @@ class ModelDrafter {
   KvCache cache_;
   std::vector<TokenId> cached_;  // The tokens in cache_.
   std::vector<float> logits_;
+  PassTimes pass_times_;
 };
 
 }  // namespace rml::llm

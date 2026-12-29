@@ -168,9 +168,10 @@ TEST(PassTimesTest, PredictsWhatItSawAndScalesTheRest) {
   EXPECT_LT(times.Predict(1), times.Predict(2));
   times.Observe(1, 0.1);
   EXPECT_DOUBLE_EQ(times.Predict(1), 0.1);
-  EXPECT_NEAR(times.Predict(16), 0.19, 1e-12);
-  times.Observe(12, 1.6);  // A CPU without AMX.
-  EXPECT_DOUBLE_EQ(times.Predict(16), 1.6);
+  EXPECT_NEAR(times.Predict(16), 0.23, 1e-12);
+  times.Observe(12, 1.2);  // A CPU without VNNI.
+  EXPECT_GT(times.Predict(12), 0.6);
+  EXPECT_LT(times.Predict(12), times.Predict(16));
   EXPECT_DOUBLE_EQ(times.Predict(1), 0.1);
   EXPECT_GT(times.Predict(64), 1.6);
   times.Observe(1, 0.2);

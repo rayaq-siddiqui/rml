@@ -1,6 +1,7 @@
 #include "rml/llm/drafter.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,9 +27,21 @@ constexpr double kDecay = 0.8;
 constexpr std::int64_t kScoredHead = 49152;
 constexpr std::int64_t kScoredTail = 512;
 constexpr std::size_t kRecent = 64;
+// The most tokens in one pass that also checks copies.
+constexpr std::size_t kMaxCheck = 64;
+
+double SecondsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+constexpr double kNewWeight = 0.3;
+
+void Average(double& average, double value) {
+  average = average == 0.0 ? value : average + kNewWeight * (value - average);
+}
 
 // The most likely token and its probability.
-ModelDrafter::Guess Best(std::vector<float>& logits) {
+ModelDrafter::Guess Best(std::span<float> logits) {
   const auto best = std::max_element(logits.begin(), logits.end());
   const auto token = static_cast<TokenId>(best - logits.begin());
   const float max = *best;
@@ -128,6 +141,39 @@ void LookupDrafter::Observe(std::size_t checked, std::size_t accepted, TokenId a
   }
 }
 
+std::size_t PassTimes::SizeIndex(std::size_t tokens) {
+  std::size_t i = 0;
+  while (i + 1 < kSizes && tokens > kTokens[i]) ++i;
+  return i;
+}
+
+// A size not seen yet is assumed to relate to the nearest one seen as on an
+// average CPU; trying it once tells.
+double PassTimes::AtSize(std::size_t i) const {
+  constexpr double kRelative[kSizes] = {1.0, 1.5, 1.8, 2.3, 3.6, 6.5};
+  for (std::size_t distance = 0; distance < kSizes; ++distance) {
+    for (const std::size_t j : {i - distance, i + distance}) {  // Wraps to a large j.
+      if (j < kSizes && seconds_[j] > 0.0) return seconds_[j] * kRelative[i] / kRelative[j];
+    }
+  }
+  return kRelative[i];
+}
+
+double PassTimes::Predict(std::size_t tokens) const {
+  const std::size_t i = SizeIndex(tokens);
+  const double above = AtSize(i);
+  if (tokens >= kTokens[i]) return above;
+  const double below = AtSize(i - 1);
+  const double share = static_cast<double>(tokens - kTokens[i - 1]) /
+                       static_cast<double>(kTokens[i] - kTokens[i - 1]);
+  return below + share * (above - below);
+}
+
+void PassTimes::Observe(std::size_t tokens, double seconds) {
+  const std::size_t i = SizeIndex(tokens);
+  Average(seconds_[i], seconds * AtSize(i) / Predict(tokens));
+}
+
 Expected<ModelDrafter> ModelDrafter::Create(DecoderLM& model, std::int64_t vocab_size,
                                             std::int64_t context_size, DType kv_dtype) {
   if (model.config().vocab_size != vocab_size) {
@@ -149,7 +195,9 @@ void ModelDrafter::Reset() {
   cached_.clear();
 }
 
-Expected<ModelDrafter::Guess> ModelDrafter::Next(std::span<const TokenId> context) {
+Status ModelDrafter::Check(std::span<const TokenId> context, std::span<const TokenId> copies,
+                           std::vector<Guess>& out) {
+  out.clear();
   if (context.empty()) return InvalidArgumentError("drafter: an empty context");
   // Keep what the context shares with the last one, but run its last token.
   const auto shared = static_cast<std::size_t>(
@@ -159,16 +207,39 @@ Expected<ModelDrafter::Guess> ModelDrafter::Next(std::span<const TokenId> contex
   cache_.Truncate(static_cast<std::int64_t>(kept));
   cached_.resize(kept);
 
+  std::span<const TokenId> input = context.subspan(kept);
+  if (!copies.empty() && input.size() + copies.size() > kMaxCheck) {
+    RML_RETURN_IF_ERROR(model_->Forward(
+        input.first(input.size() - 1), cache_,
+        std::span(logits_).first(static_cast<std::size_t>(model_->config().vocab_size))));
+    cached_.insert(cached_.end(), input.begin(), input.end() - 1);
+    input = input.last(1);
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const std::size_t rows = copies.empty() ? 1 : input.size() + copies.size();
+  cached_.insert(cached_.end(), input.begin(), input.end());
+  cached_.insert(cached_.end(), copies.begin(), copies.end());
+  const std::size_t run = input.size() + copies.size();
+  const std::span<const TokenId> batch = std::span<const TokenId>(cached_).last(run);
   const std::int64_t vocab = model_->config().vocab_size;
-  const auto recent = context.last(std::min(context.size(), kRecent));
+  const auto recent = std::span<const TokenId>(cached_).last(std::min(cached_.size(), kRecent));
   const bool rare = std::any_of(recent.begin(), recent.end(), [vocab](TokenId t) {
     return t >= kScoredHead && t < vocab - kScoredTail;
   });
   model_->set_scored_tokens(rare ? 0 : kScoredHead, rare ? 0 : kScoredTail);
-  const std::span<const TokenId> input = context.subspan(kept);
-  RML_RETURN_IF_ERROR(model_->Forward(input, cache_, logits_));
-  cached_.insert(cached_.end(), input.begin(), input.end());
-  return Best(logits_);
+  const auto width = static_cast<std::size_t>(vocab);
+  if (logits_.size() < rows * width) logits_.resize(rows * width);
+  if (Status status = model_->Forward(batch, cache_, std::span(logits_).first(rows * width),
+                                      /*all_logits=*/rows > 1);
+      !status.ok()) {
+    cached_.resize(static_cast<std::size_t>(cache_.size()));
+    return status;
+  }
+  for (std::size_t row = rows - copies.size() - 1; row < rows; ++row) {
+    out.push_back(Best(std::span(logits_).subspan(row * width, width)));
+  }
+  if (run <= kMaxCheck) pass_times_.Observe(run, SecondsSince(start));
+  return OkStatus();
 }
 
 }  // namespace rml::llm
