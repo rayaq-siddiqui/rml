@@ -269,13 +269,13 @@ fixed.
   were noise: alternating runs put rml ahead in 12 and level in one. Still behind compiled JAX on
   single-example rnn, ssm and lstm, by 0.02 to 0.08 ms
 
-## Speed contest (postponed to April 2027)
+## Speed contest (postponed to July 2027)
 
 Three experimental branches, `contest/agent-a`, `-b` and `-c`, try to make LLM inference faster. Their
 own measurements claim 3.2x to 4.5x on a mixed workload; nobody has checked them on new prompts yet.
 The owner moved judging and merging to after the parity goal. The branches stay as they are until then.
 
-## Framework parity (goal: March 31, 2027)
+## Framework parity (goal: June 30, 2027)
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
 their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
