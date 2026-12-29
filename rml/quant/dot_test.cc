@@ -275,8 +275,8 @@ std::vector<float> Packed(GgmlType type, std::span<const std::byte> w, std::span
   std::align(64, bytes, aligned, room);
   auto* packed = static_cast<std::byte*>(aligned);
   PackInputs(act, x.data() + first * x_bytes, x_bytes, n, inputs, packed);
-  std::vector<float> out(count * static_cast<std::size_t>(kDotPanelRows));
-  PackedDots(type, w.data(), w.size() / static_cast<std::size_t>(kDotPanelRows), n, packed, inputs,
+  std::vector<float> out(count * static_cast<std::size_t>(kPackedDotRows));
+  PackedDots(type, w.data(), w.size() / static_cast<std::size_t>(kPackedDotRows), n, packed, inputs,
              out.data());
   return out;
 }
@@ -284,7 +284,7 @@ std::vector<float> Packed(GgmlType type, std::span<const std::byte> w, std::span
 void ExpectPackedMatches(GgmlType type, std::span<const std::byte> w, std::span<const std::byte> x,
                          std::size_t inputs, std::size_t n) {
   const GgmlType act = *DotActivationType(type);
-  const auto rows = static_cast<std::size_t>(kDotPanelRows);
+  const auto rows = static_cast<std::size_t>(kPackedDotRows);
   const std::size_t row_bytes = w.size() / rows;
   const std::size_t x_bytes = x.size() / inputs;
   const auto cols = static_cast<std::int64_t>(n);
@@ -309,8 +309,9 @@ TEST_P(VecDotTest, PackedMatchesReferenceForAnyBatch) {
   random::Generator gen(31);
   constexpr std::size_t kBlocks = 3;
   const std::size_t n = kBlocks * GgmlBlockElems(type);
-  for (const std::size_t inputs : {1, 2, 15, 16, 17, 40, 128}) {
-    const std::vector<std::byte> w = RandomWeights(type, 16 * kBlocks, gen);
+  for (const std::size_t inputs : {1, 2, 7, 15, 16, 17, 40, 128}) {
+    const std::vector<std::byte> w =
+        RandomWeights(type, static_cast<std::size_t>(kPackedDotRows) * kBlocks, gen);
     const std::vector<std::byte> x =
         Quantized(*DotActivationType(type), RandomFloats(inputs * n, gen));
     ExpectPackedMatches(type, w, x, inputs, n);
@@ -322,7 +323,8 @@ TEST_P(VecDotTest, PackedExtremesDoNotOverflow) {
   if (!HasPackedDots(type)) GTEST_SKIP() << "no packed kernel";
   const std::size_t n = GgmlBlockElems(type);
   for (const unsigned byte : {0x00U, 0x7FU, 0x80U, 0xFFU}) {
-    const std::vector<std::byte> w = ExtremeWeights(type, 16, byte);
+    const std::vector<std::byte> w =
+        ExtremeWeights(type, static_cast<std::size_t>(kPackedDotRows), byte);
     for (const float sign : {-1.0f, 1.0f}) {
       const std::vector<std::byte> x =
           Quantized(*DotActivationType(type), std::vector<float>(5 * n, sign));

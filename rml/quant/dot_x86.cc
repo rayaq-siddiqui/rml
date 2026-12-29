@@ -432,12 +432,15 @@ RML_AVX512 float DotKVnni(const std::byte* w, const std::byte* x, std::int64_t n
 
 constexpr int kRowPairs = static_cast<int>(kPanelRows) / 2;
 
+inline void Prefetch(const std::byte* at, std::size_t bytes) {
+  for (std::size_t line = 0; line < bytes; line += 64) {
+    _mm_prefetch(reinterpret_cast<const char*>(at + line), _MM_HINT_T0);
+  }
+}
+
 template <class Block>
 inline void PrefetchNextRows(const Block* block, std::size_t row_bytes) {
-  const char* p = reinterpret_cast<const char*>(block) + kPanelRows * row_bytes;
-  for (std::size_t line = 0; line < sizeof(Block); line += 64) {
-    _mm_prefetch(p + line, _MM_HINT_T0);
-  }
+  Prefetch(reinterpret_cast<const std::byte*>(block) + kPanelRows * row_bytes, sizeof(Block));
 }
 
 template <class Block>
@@ -1253,14 +1256,16 @@ RML_AMX void PanelDotsAmx(const std::byte* rows, std::size_t row_bytes, std::int
 constexpr std::int64_t kLanes = 16;
 
 struct alignas(64) PackedQ8_K {
-  std::int8_t q[4][16][64];         // [quarter][group][input][element]
-  std::int16_t sums[4][kLanes][2];  // Of 32 elements: [pair][input][sum].
+  std::int8_t q[4][16][64];           // [quarter][group][input][element]
+  std::int16_t sums[4][kLanes][2];    // Of 32 elements: [pair][input][sum].
+  std::int16_t sums16[8][kLanes][2];  // Of 16 elements.
   float d[kLanes];
 };
 
 struct alignas(64) PackedQ8_0 {
   std::int8_t q[8][64];  // [group][input][element]
   float d[kLanes];
+  std::int32_t start[kLanes];  // -128 times the sum: what biased weights add.
 };
 
 RML_AVX512 void PackQ8_K(const std::byte* x, std::size_t x_bytes, std::int64_t nb, std::int64_t n,
@@ -1278,6 +1283,8 @@ RML_AVX512 void PackQ8_K(const std::byte* x, std::size_t x_bytes, std::int64_t n
           out->sums[j / 2][i][j % 2] =
               i < lanes ? static_cast<std::int16_t>(xs[i]->bsums[2 * j] + xs[i]->bsums[2 * j + 1])
                         : std::int16_t{0};
+          out->sums16[j][i][0] = i < lanes ? xs[i]->bsums[2 * j] : std::int16_t{0};
+          out->sums16[j][i][1] = i < lanes ? xs[i]->bsums[2 * j + 1] : std::int16_t{0};
         }
       }
       for (int c = 0; c < 4; ++c) {
@@ -1308,10 +1315,12 @@ RML_AVX512 void PackQ8_0(const std::byte* x, std::size_t x_bytes, std::int64_t n
       }
       for (std::int64_t i = 0; i < kLanes; ++i) {
         out->d[i] = 0.0f;
+        out->start[i] = 0;
         if (i >= lanes) continue;
         const BlockQ8_0& block =
             Blocks<BlockQ8_0>(x + static_cast<std::size_t>(first + i) * x_bytes)[b];
         out->d[i] = ToF32(block.d);
+        out->start[i] = -128 * BlockSum(block);
         words[i / 8][i % 8] = Load256(block.qs);
       }
       Transpose8(words[0]);
@@ -1543,7 +1552,7 @@ RML_AVX512 inline void AddPlaneSums(const PlaneSums& sums, const RowScales& w, c
   }
 }
 
-// acc[tile][r][i] to out[tile * 16 + i][r].
+// acc[tile][r][i] to out[tile * 16 + i][r], for 16 of the 32 rows.
 RML_AVX512 void WriteOutputs(const float* acc, std::int64_t n, float* out) {
   for (std::int64_t first = 0; first < n; first += kLanes, acc += kPanelRows * kLanes) {
     __m512i rows[16];
@@ -1551,7 +1560,7 @@ RML_AVX512 void WriteOutputs(const float* acc, std::int64_t n, float* out) {
     for (std::size_t r = 0; r < 16; ++r) rows[r] = _mm512_load_si512(acc + r * kLanes);
     Transpose16(rows);
     for (std::int64_t i = 0; i < std::min(kLanes, n - first); ++i) {
-      _mm512_storeu_si512(out + (first + i) * static_cast<std::int64_t>(kPanelRows),
+      _mm512_storeu_si512(out + (first + i) * static_cast<std::int64_t>(kPackedRows),
                           rows[static_cast<std::size_t>(i)]);
     }
   }
@@ -1656,6 +1665,408 @@ RML_AMX void PackedDotsQ8_0(const std::byte* rows, std::size_t row_bytes, std::i
   add(nb - 1, tiles - 1);
   _tile_release();
   WriteOutputs(acc[0], n, out);
+}
+
+// ---- AVX-512 VNNI, inputs rearranged -------------------------------------
+//
+// The same inputs as for AMX, against 32 rows rearranged as two panels: a
+// vector holds four consecutive elements of every row, and `vpdpbusd` with
+// four broadcast activations of one input advances 16 of its outputs. Four
+// things make this about twice as fast as the panels above:
+//
+// - 32 rows are multiplied at a time, so one broadcast serves two products: a
+//   broadcast from memory costs a load, of which too few start each cycle.
+// - The activations of 16 inputs for one super-block lie together, so they
+//   stream in from L2 instead of being picked from 16 places.
+// - Rows are transposed as the file has them, two elements to a byte, and
+//   unpacked afterwards, which halves the shuffles. The tiles' order of
+//   elements allows that. Scales are unpacked for all 16 rows at once.
+// - A sub-block's scale is applied by one conversion and one `vfmadd`.
+//
+// Registers: 16 sums for 8 inputs, two weight vectors and one of activations;
+// the 16 totals are partly in memory. `vpdpbusd` takes 5 cycles and starts two
+// a cycle, so tiles of fewer inputs keep several sums for each output.
+
+struct alignas(64) PanelWeights {
+  std::uint8_t q[4][16][64];       // [quarter][group][row][element]
+  float scales[16][16];            // [run of groups with one scale][row]
+  std::int16_t offsets[8][16][2];  // [pair of sums][row][sum]
+  float d[16];
+  float d_offset[16];
+};
+
+// Word m of row r's 16 bytes becomes word r of vector m.
+RML_AVX512 inline void TransposeHeaders(const std::byte* first, std::size_t row_bytes,
+                                        __m512i (&out)[4]) {
+  const auto row = [&](std::size_t r) RML_AVX512 { return Load128(first + r * row_bytes); };
+  __m512i z[4];
+#pragma GCC unroll 4
+  for (std::size_t j = 0; j < 4; ++j) {
+    z[j] = _mm512_castsi128_si512(row(j));
+    z[j] = _mm512_inserti32x4(z[j], row(j + 4), 1);
+    z[j] = _mm512_inserti32x4(z[j], row(j + 8), 2);
+    z[j] = _mm512_inserti32x4(z[j], row(j + 12), 3);
+  }
+  const __m512i a = _mm512_unpacklo_epi32(z[0], z[1]);
+  const __m512i b = _mm512_unpackhi_epi32(z[0], z[1]);
+  const __m512i c = _mm512_unpacklo_epi32(z[2], z[3]);
+  const __m512i d = _mm512_unpackhi_epi32(z[2], z[3]);
+  out[0] = _mm512_unpacklo_epi64(a, c);
+  out[1] = _mm512_unpackhi_epi64(a, c);
+  out[2] = _mm512_unpacklo_epi64(b, d);
+  out[3] = _mm512_unpackhi_epi64(b, d);
+}
+
+// The f16 values in the low halves of 16 words.
+RML_AVX512 inline __m512 HalvesToF32(__m512i words) {
+  return _mm512_cvtph_ps(_mm512_cvtepi32_epi16(words));
+}
+
+// 64 bytes from each of 16 rows, transposed.
+template <class Block>
+RML_AVX512 inline void TransposeRows(const Block* first, std::size_t row_bytes, std::size_t offset,
+                                     __m512i (&words)[16]) {
+  const std::byte* p = reinterpret_cast<const std::byte*>(first) + offset;
+#pragma GCC unroll 16
+  for (std::size_t r = 0; r < 16; ++r) words[r] = Load512(p + r * row_bytes);
+  Transpose16(words);
+}
+
+// 32 bytes from each of 16 rows, transposed: 8 vectors.
+RML_AVX512 inline void TransposeHalfRows(const std::uint8_t* first, std::size_t row_bytes,
+                                         __m512i (&words)[8]) {
+  __m256i low[8];
+  __m256i high[8];
+#pragma GCC unroll 8
+  for (std::size_t r = 0; r < 8; ++r) {
+    low[r] = Load256(first + r * row_bytes);
+    high[r] = Load256(first + (r + 8) * row_bytes);
+  }
+  Transpose8(low);
+  Transpose8(high);
+#pragma GCC unroll 8
+  for (int g = 0; g < 8; ++g) {
+    words[g] = _mm512_inserti64x4(_mm512_castsi256_si512(low[g]), high[g], 1);
+  }
+}
+
+// The scales and mins of 16 Q4_K or Q5_K rows (see UnpackScalesMins).
+template <class Block>
+RML_AVX512 inline void PanelHeaders(const Block* first, std::size_t row_bytes, PanelWeights& out) {
+  __m512i header[4];
+  TransposeHeaders(reinterpret_cast<const std::byte*>(first), row_bytes, header);
+  _mm512_store_ps(out.d, HalvesToF32(header[0]));
+  _mm512_store_ps(out.d_offset, HalvesToF32(_mm512_srli_epi32(header[0], 16)));
+  const __m512i low6 = _mm512_set1_epi8(0x3F);
+  const __m512i low4 = _mm512_set1_epi8(0x0F);
+  const __m512i top2 = _mm512_set1_epi8(0x30);
+  const auto high = [&](__m512i nibbles, __m512i tops) RML_AVX512 {
+    return _mm512_or_si512(_mm512_and_si512(nibbles, low4),
+                           _mm512_and_si512(_mm512_srli_epi32(tops, 2), top2));
+  };
+  const __m512i scales[2] = {_mm512_and_si512(header[1], low6), high(header[3], header[1])};
+  const __m512i mins[2] = {_mm512_and_si512(header[2], low6),
+                           high(_mm512_srli_epi32(header[3], 4), header[2])};
+#pragma GCC unroll 8
+  for (int run = 0; run < 8; ++run) {
+    // Runs 0, 1 of quarter c are its elements' sub-blocks, two apart.
+    const int c = run / 2;
+    const int sub_block = 4 * (c / 2) + c % 2 + 2 * (run % 2);
+    const __m512i bytes =
+        _mm512_srli_epi32(scales[sub_block / 4], static_cast<unsigned>(8 * (sub_block % 4)));
+    _mm512_store_ps(out.scales[run],
+                    _mm512_cvtepi32_ps(_mm512_and_si512(bytes, _mm512_set1_epi32(0xFF))));
+  }
+  const __m512i pairs[2] = {
+      _mm512_set4_epi32(static_cast<int>(0x800D800C), static_cast<int>(0x80098008),
+                        static_cast<int>(0x80058004), static_cast<int>(0x80018000)),
+      _mm512_set4_epi32(static_cast<int>(0x800F800E), static_cast<int>(0x800B800A),
+                        static_cast<int>(0x80078006), static_cast<int>(0x80038002))};
+#pragma GCC unroll 4
+  for (int j = 0; j < 4; ++j) {
+    _mm512_store_si512(out.offsets[j], _mm512_shuffle_epi8(mins[j / 2], pairs[j % 2]));
+  }
+}
+
+RML_AVX512 inline void PanelHeaders(const BlockQ6_K* first, std::size_t row_bytes,
+                                    PanelWeights& out) {
+  __m512i header[4];
+  const auto* bytes = reinterpret_cast<const std::byte*>(first);
+  TransposeHeaders(bytes + offsetof(BlockQ6_K, scales), row_bytes, header);
+  alignas(32) std::uint16_t d[16];
+  for (std::size_t r = 0; r < 16; ++r) {
+    std::memcpy(&d[r], bytes + r * row_bytes + offsetof(BlockQ6_K, d), sizeof(d[r]));
+  }
+  const __m512 scale = _mm512_cvtph_ps(_mm256_load_si256(reinterpret_cast<const __m256i*>(d)));
+  _mm512_store_ps(out.d, scale);
+  _mm512_store_ps(out.d_offset, _mm512_mul_ps(scale, _mm512_set1_ps(32.0f)));
+#pragma GCC unroll 16
+  for (int run = 0; run < 16; ++run) {
+    const int c = run / 4;
+    const int sub_block = 8 * (c / 2) + 2 * (c % 2) + run % 2 + 4 * (run % 4 / 2);
+    const __m512i top =
+        _mm512_slli_epi32(header[sub_block / 4], static_cast<unsigned>(24 - 8 * (sub_block % 4)));
+    _mm512_store_ps(out.scales[run], _mm512_cvtepi32_ps(_mm512_srai_epi32(top, 24)));
+  }
+  const __m512i pairs[2] = {_mm512_set4_epi32(0x0D800C80, 0x09800880, 0x05800480, 0x01800080),
+                            _mm512_set4_epi32(0x0F800E80, 0x0B800A80, 0x07800680, 0x03800280)};
+#pragma GCC unroll 8
+  for (int j = 0; j < 8; ++j) {
+    _mm512_store_si512(out.offsets[j],
+                       _mm512_srai_epi16(_mm512_shuffle_epi8(header[j / 2], pairs[j % 2]), 8));
+  }
+}
+
+template <class Block>
+RML_AVX512 void PanelBytes(const Block* first, std::size_t row_bytes, PanelWeights& out) {
+  const __m512i low4 = _mm512_set1_epi8(0x0F);
+  __m512i tops[8];
+  if constexpr (std::is_same_v<Block, BlockQ5_K>) TransposeHalfRows(first->qh, row_bytes, tops);
+#pragma GCC unroll 2
+  for (std::size_t h = 0; h < 2; ++h) {
+    __m512i words[16];
+    TransposeRows(first, row_bytes, offsetof(Block, qs) + 64 * h, words);
+#pragma GCC unroll 16
+    for (std::size_t g = 0; g < 16; ++g) {
+      __m512i q0 = _mm512_and_si512(words[g], low4);
+      __m512i q1 = _mm512_and_si512(_mm512_srli_epi16(words[g], 4), low4);
+      if constexpr (std::is_same_v<Block, BlockQ5_K>) {
+        // Sub-block s has its fifth bits in bit s.
+        const auto bit = static_cast<unsigned>(4 * h + 2 * (g / 8));
+        const __m512i fifth = _mm512_set1_epi8(0x10);
+        const __m512i top = _mm512_srli_epi16(tops[g % 8], bit);
+        q0 = _mm512_or_si512(q0, _mm512_and_si512(_mm512_slli_epi16(top, 4), fifth));
+        q1 = _mm512_or_si512(q1, _mm512_and_si512(_mm512_slli_epi16(top, 3), fifth));
+      }
+      _mm512_store_si512(out.q[2 * h][g], q0);
+      _mm512_store_si512(out.q[2 * h + 1][g], q1);
+    }
+  }
+}
+
+RML_AVX512 void PanelBytes(const BlockQ6_K* first, std::size_t row_bytes, PanelWeights& out) {
+  const __m512i low4 = _mm512_set1_epi8(0x0F);
+  const __m512i top2 = _mm512_set1_epi8(0x30);
+#pragma GCC unroll 2
+  for (std::size_t h = 0; h < 2; ++h) {
+    __m512i words[16];
+    __m512i tops[8];
+    TransposeRows(first, row_bytes, offsetof(BlockQ6_K, ql) + 64 * h, words);
+    TransposeHalfRows(first->qh + 32 * h, row_bytes, tops);
+#pragma GCC unroll 8
+    for (std::size_t g = 0; g < 8; ++g) {
+      // Low nibbles are the half's elements 0-63, high ones 64-127, and bit
+      // pair k of the top bits belongs to elements 32 k to 32 k + 31.
+      const auto join = [&](__m512i nibbles, __m512i shifted) RML_AVX512 {
+        return _mm512_or_si512(_mm512_and_si512(nibbles, low4), _mm512_and_si512(shifted, top2));
+      };
+      const __m512i a = words[g];
+      const __m512i b = words[g + 8];
+      const __m512i t = tops[g];
+      auto& first_quarter = out.q[2 * h];
+      auto& second_quarter = out.q[2 * h + 1];
+      _mm512_store_si512(first_quarter[g], join(a, _mm512_slli_epi16(t, 4)));
+      _mm512_store_si512(second_quarter[g], join(b, _mm512_slli_epi16(t, 2)));
+      _mm512_store_si512(first_quarter[g + 8], join(_mm512_srli_epi16(a, 4), t));
+      _mm512_store_si512(second_quarter[g + 8],
+                         join(_mm512_srli_epi16(b, 4), _mm512_srli_epi16(t, 2)));
+    }
+  }
+}
+
+// How many sums a tile keeps for each output, so that 16 take turns.
+template <int kInputs>
+constexpr int kStreams = 8 / kInputs;
+
+// Adds one super-block's products with inputs lane to lane + kInputs - 1 of a
+// tile to out[input][row].
+template <int kInputs, int kRuns>
+RML_AVX512 void PackedTileVnni(const PanelWeights* w, const PackedQ8_K& x, std::size_t lane,
+                               float* out) {
+  constexpr int kRunGroups = kGroups / kRuns;
+  constexpr int kSums = std::min(kStreams<kInputs>, kRunGroups);
+  __m512 total[kInputs][2];
+#pragma GCC unroll 8
+  for (int i = 0; i < kInputs; ++i) total[i][0] = total[i][1] = _mm512_setzero_ps();
+  const auto* inputs = &x.q[0][0];
+  for (int run = 0; run < kRuns; ++run) {
+    __m512i sum[kSums][kInputs][2];
+#pragma GCC unroll 8
+    for (int s = 0; s < kSums; ++s) {
+#pragma GCC unroll 8
+      for (int i = 0; i < kInputs; ++i) sum[s][i][0] = sum[s][i][1] = _mm512_setzero_si512();
+    }
+#pragma GCC unroll 8
+    for (int g = 0; g < kRunGroups; g += kSums) {
+#pragma GCC unroll 8
+      for (int s = 0; s < kSums; ++s) {
+        const int group = run * kRunGroups + g + s;
+        const __m512i q0 = _mm512_load_si512(&w[0].q[0][0] + group);
+        const __m512i q1 = _mm512_load_si512(&w[1].q[0][0] + group);
+        const std::int8_t* words = inputs[group] + 4 * lane;
+#pragma GCC unroll 8
+        for (int i = 0; i < kInputs; ++i) {
+          const __m512i word = BroadcastWord(words + 4 * i);
+          sum[s][i][0] = _mm512_dpbusd_epi32(sum[s][i][0], q0, word);
+          sum[s][i][1] = _mm512_dpbusd_epi32(sum[s][i][1], q1, word);
+        }
+      }
+    }
+#pragma GCC unroll 2
+    for (int half = 0; half < 2; ++half) {
+      const __m512 scale = _mm512_load_ps(w[half].scales[run]);
+#pragma GCC unroll 8
+      for (int i = 0; i < kInputs; ++i) {
+        __m512i all = sum[0][i][half];
+#pragma GCC unroll 8
+        for (int s = 1; s < kSums; ++s) all = _mm512_add_epi32(all, sum[s][i][half]);
+        total[i][half] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(all), scale, total[i][half]);
+      }
+    }
+  }
+#pragma GCC unroll 8
+  for (int i = 0; i < kInputs; ++i) {
+    const std::size_t at = lane + static_cast<std::size_t>(i);
+    __m512i offset[2] = {_mm512_setzero_si512(), _mm512_setzero_si512()};
+#pragma GCC unroll 8
+    for (int j = 0; j < kRuns / 2; ++j) {
+      const __m512i pair = BroadcastWord(kRuns == 16 ? x.sums16[j][at] : x.sums[j][at]);
+      offset[0] = _mm512_dpwssd_epi32(offset[0], pair, _mm512_load_si512(w[0].offsets[j]));
+      offset[1] = _mm512_dpwssd_epi32(offset[1], pair, _mm512_load_si512(w[1].offsets[j]));
+    }
+    const __m512 d = _mm512_set1_ps(x.d[at]);
+#pragma GCC unroll 2
+    for (std::size_t half = 0; half < 2; ++half) {
+      float* o = out + at * kPackedRows + half * kPanelRows;
+      const __m512 shift =
+          _mm512_mul_ps(_mm512_cvtepi32_ps(offset[half]), _mm512_load_ps(w[half].d_offset));
+      const __m512 dot = _mm512_fmsub_ps(total[i][half], _mm512_load_ps(w[half].d), shift);
+      _mm512_storeu_ps(o, _mm512_fmadd_ps(dot, d, _mm512_loadu_ps(o)));
+    }
+  }
+}
+
+// Calls tile<k>(tile, lane) for `n` inputs, k at a time.
+template <class Tile>
+inline void ForPackedInputs(std::int64_t n, const Tile& tile) {
+  for (std::int64_t done = 0; done < n;) {
+    const std::int64_t t = done / kLanes;
+    const auto lane = static_cast<std::size_t>(done % kLanes);
+    const std::int64_t left = n - done;
+    if (left >= 8) {
+      tile(std::integral_constant<int, 8>{}, t, lane), done += 8;
+    } else if (left >= 4) {
+      tile(std::integral_constant<int, 4>{}, t, lane), done += 4;
+    } else if (left >= 2) {
+      tile(std::integral_constant<int, 2>{}, t, lane), done += 2;
+    } else {
+      tile(std::integral_constant<int, 1>{}, t, lane), done += 1;
+    }
+  }
+}
+
+// Prefetches what a loop over 32 rows, `bytes` of each at a time, reads two
+// steps after `at`: the hardware does not follow so many streams.
+inline void PrefetchAhead(const std::byte* rows, std::size_t row_bytes, std::size_t at,
+                          std::size_t bytes) {
+  std::size_t ahead = at + 2 * bytes;
+  if (ahead >= row_bytes) ahead += (kPackedRows - 1) * row_bytes;
+  for (std::size_t r = 0; r < kPackedRows; ++r) Prefetch(rows + r * row_bytes + ahead, bytes);
+}
+
+template <class Block>
+void PackedDotsKVnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
+                     const PackedQ8_K* x, std::int64_t n, float* out) {
+  constexpr int kRuns = std::is_same_v<Block, BlockQ6_K> ? 16 : 8;
+  constexpr auto kStride = static_cast<std::int64_t>(kPackedRows);
+  std::memset(out, 0, static_cast<std::size_t>(n) * kPackedRows * sizeof(float));
+  PanelWeights w[2];
+  for (std::int64_t b = 0; b < nb; ++b) {
+    const std::byte* first = rows + static_cast<std::size_t>(b) * sizeof(Block);
+    PrefetchAhead(rows, row_bytes, static_cast<std::size_t>(b) * sizeof(Block), sizeof(Block));
+    for (std::size_t half = 0; half < 2; ++half) {
+      const auto* blocks = reinterpret_cast<const Block*>(first + half * kPanelRows * row_bytes);
+      PanelHeaders(blocks, row_bytes, w[half]);
+      PanelBytes(blocks, row_bytes, w[half]);
+    }
+    ForPackedInputs(n, [&](auto inputs, std::int64_t t, std::size_t lane) {
+      PackedTileVnni<inputs, kRuns>(w, x[t * nb + b], lane, out + t * kLanes * kStride);
+    });
+  }
+}
+
+// LegacyTileVnni for inputs of one packed tile and 32 rows.
+template <int kInputs>
+RML_AVX512 void PackedLegacyTile(const LegacyPanel* w, int blocks, const PackedQ8_0* x,
+                                 std::size_t lane, float* out) {
+  constexpr int kSums = kStreams<kInputs>;
+  __m512 acc[kInputs][2];
+#pragma GCC unroll 8
+  for (int i = 0; i < kInputs; ++i) {
+    const float* o = out + (lane + static_cast<std::size_t>(i)) * kPackedRows;
+    acc[i][0] = _mm512_loadu_ps(o);
+    acc[i][1] = _mm512_loadu_ps(o + kPanelRows);
+  }
+  for (int b = 0; b < blocks; ++b) {
+    __m512i sum[kSums][kInputs][2];
+#pragma GCC unroll 8
+    for (int i = 0; i < kInputs; ++i) {
+      sum[0][i][0] = sum[0][i][1] = BroadcastWord(x[b].start + lane + i);
+#pragma GCC unroll 8
+      for (int s = 1; s < kSums; ++s) sum[s][i][0] = sum[s][i][1] = _mm512_setzero_si512();
+    }
+#pragma GCC unroll 8
+    for (int g = 0; g < kLegacyGroups; g += kSums) {
+#pragma GCC unroll 8
+      for (int s = 0; s < kSums; ++s) {
+        const __m512i q0 = _mm512_load_si512(w[0].q[b][g + s]);
+        const __m512i q1 = _mm512_load_si512(w[1].q[b][g + s]);
+        const std::int8_t* words = x[b].q[g + s] + 4 * lane;
+#pragma GCC unroll 8
+        for (int i = 0; i < kInputs; ++i) {
+          const __m512i word = BroadcastWord(words + 4 * i);
+          sum[s][i][0] = _mm512_dpbusd_epi32(sum[s][i][0], q0, word);
+          sum[s][i][1] = _mm512_dpbusd_epi32(sum[s][i][1], q1, word);
+        }
+      }
+    }
+    const __m512 d[2] = {_mm512_load_ps(w[0].d[b]), _mm512_load_ps(w[1].d[b])};
+#pragma GCC unroll 8
+    for (int i = 0; i < kInputs; ++i) {
+      const __m512 dx = _mm512_set1_ps(x[b].d[lane + static_cast<std::size_t>(i)]);
+#pragma GCC unroll 2
+      for (int half = 0; half < 2; ++half) {
+        __m512i all = sum[0][i][half];
+#pragma GCC unroll 8
+        for (int s = 1; s < kSums; ++s) all = _mm512_add_epi32(all, sum[s][i][half]);
+        acc[i][half] =
+            _mm512_fmadd_ps(_mm512_cvtepi32_ps(all), _mm512_mul_ps(d[half], dx), acc[i][half]);
+      }
+    }
+  }
+#pragma GCC unroll 8
+  for (int i = 0; i < kInputs; ++i) {
+    float* o = out + (lane + static_cast<std::size_t>(i)) * kPackedRows;
+    _mm512_storeu_ps(o, acc[i][0]);
+    _mm512_storeu_ps(o + kPanelRows, acc[i][1]);
+  }
+}
+
+void PackedDotsQ8_0Vnni(const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
+                        const PackedQ8_0* x, std::int64_t n, float* out) {
+  constexpr auto kStride = static_cast<std::int64_t>(kPackedRows);
+  std::memset(out, 0, static_cast<std::size_t>(n) * kPackedRows * sizeof(float));
+  LegacyPanel w[2];
+  for (std::int64_t first = 0; first < nb; first += kLegacyBlocks) {
+    const int blocks = static_cast<int>(std::min<std::int64_t>(kLegacyBlocks, nb - first));
+    const std::size_t bytes = static_cast<std::size_t>(blocks) * sizeof(BlockQ8_0);
+    PrefetchAhead(rows, row_bytes, static_cast<std::size_t>(first) * sizeof(BlockQ8_0), bytes);
+    PackLegacy<BlockQ8_0, true>(rows, row_bytes, first, blocks, w[0]);
+    PackLegacy<BlockQ8_0, true>(rows + kPanelRows * row_bytes, row_bytes, first, blocks, w[1]);
+    ForPackedInputs(n, [&](auto inputs, std::int64_t t, std::size_t lane) {
+      PackedLegacyTile<inputs>(w, blocks, x + t * nb + first, lane, out + t * kLanes * kStride);
+    });
+  }
 }
 
 RML_AVX2 void QuantizeQ8_0Avx2(const float* x, BlockQ8_0& out) {
@@ -1852,13 +2263,14 @@ void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_
 }
 
 bool HasPackedDotsX86(X86Isa isa, GgmlType weight) {
-  return isa == X86Isa::kAmxInt8 && (weight == GgmlType::kQ8_0 || weight == GgmlType::kQ4_K ||
-                                     weight == GgmlType::kQ5_K || weight == GgmlType::kQ6_K);
+  return (isa == X86Isa::kAmxInt8 || isa == X86Isa::kAvx512Vnni) &&
+         (weight == GgmlType::kQ8_0 || weight == GgmlType::kQ4_K || weight == GgmlType::kQ5_K ||
+          weight == GgmlType::kQ6_K);
 }
 
 std::size_t PackedInputBytesX86(X86Isa isa, GgmlType activation, std::int64_t cols,
                                 std::int64_t n) {
-  if (isa != X86Isa::kAmxInt8) return 0;
+  if (isa != X86Isa::kAmxInt8 && isa != X86Isa::kAvx512Vnni) return 0;
   const auto tiles = static_cast<std::size_t>((n + kLanes - 1) / kLanes);
   const auto width = static_cast<std::size_t>(cols);
   return activation == GgmlType::kQ8_K ? tiles * (width / kSuperBlock) * sizeof(PackedQ8_K)
@@ -1876,26 +2288,46 @@ void PackInputsX86(GgmlType activation, const std::byte* x, std::size_t x_bytes,
   }
 }
 
-void PackedDotsX86(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-                   const std::byte* packed, std::int64_t n, float* out) {
+void PackedDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
+                   std::int64_t cols, const std::byte* packed, std::int64_t n, float* out) {
   RML_DCHECK(n > 0 && n <= kPackedInputs, "too many packed inputs");
   const std::int64_t nb = cols / static_cast<std::int64_t>(GgmlBlockElems(weight));
   const auto* k = reinterpret_cast<const PackedQ8_K*>(packed);
-  switch (weight) {
-    case GgmlType::kQ8_0:
-      PackedDotsQ8_0(rows, row_bytes, nb, reinterpret_cast<const PackedQ8_0*>(packed), n, out);
-      break;
-    case GgmlType::kQ4_K:
-      PackedDotsK<BlockQ4_K>(rows, row_bytes, nb, k, n, out);
-      break;
-    case GgmlType::kQ5_K:
-      PackedDotsK<BlockQ5_K>(rows, row_bytes, nb, k, n, out);
-      break;
-    case GgmlType::kQ6_K:
-      PackedDotsK<BlockQ6_K>(rows, row_bytes, nb, k, n, out);
-      break;
-    default:
-      RML_CHECK(false, "no packed kernel for this type");
+  const auto* legacy = reinterpret_cast<const PackedQ8_0*>(packed);
+  if (isa != X86Isa::kAmxInt8) {
+    switch (weight) {
+      case GgmlType::kQ8_0:
+        return PackedDotsQ8_0Vnni(rows, row_bytes, nb, legacy, n, out);
+      case GgmlType::kQ4_K:
+        return PackedDotsKVnni<BlockQ4_K>(rows, row_bytes, nb, k, n, out);
+      case GgmlType::kQ5_K:
+        return PackedDotsKVnni<BlockQ5_K>(rows, row_bytes, nb, k, n, out);
+      case GgmlType::kQ6_K:
+        return PackedDotsKVnni<BlockQ6_K>(rows, row_bytes, nb, k, n, out);
+      default:
+        RML_CHECK(false, "no packed kernel for this type");
+    }
+  }
+  // A tile holds 16 rows.
+  for (std::size_t half = 0; half < 2; ++half) {
+    const std::byte* first = rows + half * kPanelRows * row_bytes;
+    float* to = out + half * kPanelRows;
+    switch (weight) {
+      case GgmlType::kQ8_0:
+        PackedDotsQ8_0(first, row_bytes, nb, legacy, n, to);
+        break;
+      case GgmlType::kQ4_K:
+        PackedDotsK<BlockQ4_K>(first, row_bytes, nb, k, n, to);
+        break;
+      case GgmlType::kQ5_K:
+        PackedDotsK<BlockQ5_K>(first, row_bytes, nb, k, n, to);
+        break;
+      case GgmlType::kQ6_K:
+        PackedDotsK<BlockQ6_K>(first, row_bytes, nb, k, n, to);
+        break;
+      default:
+        RML_CHECK(false, "no packed kernel for this type");
+    }
   }
 }
 
@@ -1938,7 +2370,7 @@ void PackInputsX86(GgmlType, const std::byte*, std::size_t, std::int64_t, std::i
   RML_CHECK(false, "no x86 kernels");
 }
 
-void PackedDotsX86(GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
+void PackedDotsX86(X86Isa, GgmlType, const std::byte*, std::size_t, std::int64_t, const std::byte*,
                    std::int64_t, float*) {
   RML_CHECK(false, "no x86 kernels");
 }

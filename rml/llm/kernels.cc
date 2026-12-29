@@ -194,27 +194,45 @@ void RowDots(const WeightMatrix& w, std::int64_t r, const Input& in, std::int64_
   }
 }
 
-// Rows handled together: a panel when the weights have a panel kernel.
-constexpr std::int64_t kRowBlock = quant::kDotPanelRows;
+// Rows handled together, for the kernels that take several.
+constexpr std::int64_t kRowBlock = quant::kPackedDotRows;
+constexpr std::int64_t kPanelRows = quant::kDotPanelRows;
 
 // out[(t - t0) * kRowBlock + r - r0] = input t · row r of w, for up to
 // kRowBlock rows from r0 and t in [t0, t1), at most kTokenChunk of them.
 void BlockDots(const WeightMatrix& w, std::int64_t r0, std::int64_t r1, const Input& in,
                std::int64_t t0, std::int64_t t1, float* out) {
   const std::int64_t n = t1 - t0;
-  if (in.packed != nullptr && r1 - r0 == kRowBlock && quant::HasPackedDots(w.type)) {
+  if (in.packed != nullptr && r1 >= kRowBlock && quant::HasPackedDots(w.type)) {
     const auto tile = static_cast<std::size_t>(t0 / quant::kPackedDotTile);
-    quant::PackedDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
-                      in.packed + tile * in.packed_tile_bytes, n, out);
+    const auto dots_of = [&](std::int64_t first, float* to) {
+      quant::PackedDots(w.type, w.Row(first).data(), w.row_bytes(), w.cols,
+                        in.packed + tile * in.packed_tile_bytes, n, to);
+    };
+    const std::int64_t missing = kRowBlock - (r1 - r0);
+    if (missing == 0) {
+      dots_of(r0, out);
+      return;
+    }
+    // The last rows go together with some that were done before.
+    float block[kTokenChunk * kRowBlock];
+    dots_of(r0 - missing, block);
+    for (std::int64_t t = 0; t < n; ++t) {
+      std::copy_n(block + t * kRowBlock + missing, r1 - r0, out + t * kRowBlock);
+    }
     return;
   }
-  if (in.quantized != nullptr && r1 - r0 == kRowBlock && quant::HasPanelDots(w.type)) {
-    quant::PanelDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
-                     in.quantized + static_cast<std::size_t>(t0) * in.quantized_row_bytes,
-                     in.quantized_row_bytes, n, out);
-    return;
+  float dots[kTokenChunk * kPanelRows];
+  if (in.quantized != nullptr && quant::HasPanelDots(w.type)) {
+    for (; r1 - r0 >= kPanelRows; r0 += kPanelRows, out += kPanelRows) {
+      quant::PanelDots(w.type, w.Row(r0).data(), w.row_bytes(), w.cols,
+                       in.quantized + static_cast<std::size_t>(t0) * in.quantized_row_bytes,
+                       in.quantized_row_bytes, n, dots);
+      for (std::int64_t t = 0; t < n; ++t) {
+        std::copy_n(dots + t * kPanelRows, kPanelRows, out + t * kRowBlock);
+      }
+    }
   }
-  float dots[kTokenChunk];
   for (std::int64_t r = r0; r < r1; ++r) {
     RowDots(w, r, in, t0, t1, dots);
     for (std::int64_t t = 0; t < n; ++t) out[t * kRowBlock + r - r0] = dots[t];

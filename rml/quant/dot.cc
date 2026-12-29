@@ -392,7 +392,8 @@ void PackInputs(GgmlType activation, const std::byte* x, std::size_t x_bytes, st
 void PackedDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                 const std::byte* packed, std::int64_t n, float* out) {
   static_assert(kMaxPackedInputs == internal::kPackedInputs);
-  internal::PackedDotsX86(weight, rows, row_bytes, cols, packed, n, out);
+  static_assert(kPackedDotRows == internal::kPackedRows);
+  internal::PackedDotsX86(internal::BestX86Isa(), weight, rows, row_bytes, cols, packed, n, out);
 }
 
 std::string_view DotKernelName() {

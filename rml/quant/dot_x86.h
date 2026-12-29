@@ -35,7 +35,8 @@ float VecDotX86(X86Isa isa, GgmlType weight, const std::byte* w, const std::byte
 
 // HasPanelDots and PanelDots (rml/quant/dot.h) with `isa`'s kernels.
 inline constexpr std::size_t kPanelRows = 16;
-// Inputs PackedDotsX86 takes at once.
+// Rows and inputs that PackedDotsX86 takes at once.
+inline constexpr std::size_t kPackedRows = 32;
 inline constexpr std::int64_t kPackedInputs = 128;
 bool HasPanelDotsX86(X86Isa isa, GgmlType weight);
 void PanelDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
@@ -47,8 +48,8 @@ bool HasPackedDotsX86(X86Isa isa, GgmlType weight);
 std::size_t PackedInputBytesX86(X86Isa isa, GgmlType activation, std::int64_t cols, std::int64_t n);
 void PackInputsX86(GgmlType activation, const std::byte* x, std::size_t x_bytes, std::int64_t cols,
                    std::int64_t n, std::byte* out);
-void PackedDotsX86(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
-                   const std::byte* packed, std::int64_t n, float* out);
+void PackedDotsX86(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t row_bytes,
+                   std::int64_t cols, const std::byte* packed, std::int64_t n, float* out);
 
 // QuantizeRowQ8_0 (rml/quant/dequantize.h) and QuantizeRowQ8_K for CPUs with
 // at least AVX2.

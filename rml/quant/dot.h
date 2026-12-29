@@ -57,11 +57,12 @@ bool HasPanelDots(GgmlType weight);
 void PanelDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                const std::byte* x, std::size_t x_bytes, std::int64_t n, float* out);
 
-// Packed products: on CPUs with AMX the inputs are rearranged once for all
-// weight rows, after which up to 16 inputs cost little more than one. The
+// Packed products: on CPUs with AMX or AVX-512 VNNI the inputs are rearranged
+// once for all weight rows, after which a few inputs cost little more than one. The
 // result for one input does not depend on the others or on their number, to
 // the last bit.
 inline constexpr std::int64_t kPackedDotTile = 16;     // Inputs come in tiles of 16.
+inline constexpr std::int64_t kPackedDotRows = 32;     // Weight rows per call.
 inline constexpr std::int64_t kMaxPackedInputs = 128;  // Per call of PackedDots.
 
 bool HasPackedDots(GgmlType weight);
@@ -76,7 +77,8 @@ std::size_t PackedInputBytes(GgmlType activation, std::int64_t cols, std::int64_
 void PackInputs(GgmlType activation, const std::byte* x, std::size_t x_bytes, std::int64_t cols,
                 std::int64_t n, std::byte* out);
 
-// PanelDots for the first `n` <= kMaxPackedInputs inputs at `packed`.
+// out[i * kPackedDotRows + r] = VecDot of weight row r and input i, for
+// kPackedDotRows rows and the first `n` <= kMaxPackedInputs inputs at `packed`.
 void PackedDots(GgmlType weight, const std::byte* rows, std::size_t row_bytes, std::int64_t cols,
                 const std::byte* packed, std::int64_t n, float* out);
 
