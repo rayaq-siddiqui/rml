@@ -10,6 +10,10 @@
 // on timing, so a reduction that writes one partial result per chunk is
 // deterministic. Dispatching a loop does not allocate.
 //
+// Each thread starts on its own run of neighbouring chunks, so what it
+// prefetches past the end of one is there when it starts the next. A thread
+// that runs out takes chunks from the far end of another's run.
+//
 // A ParallelFor issued from inside a running chunk runs serially on the
 // calling thread instead of deadlocking. Concurrent ParallelFor calls from
 // different threads are serialized.
@@ -110,7 +114,15 @@ class ThreadPool {
   void Run(const Job& job);
   void CheckPinned(std::int64_t n) const;
   void WorkOn(const Job& job, int thread);
+  // The next chunk for `thread`, its own or another's, or -1 if none is left.
+  std::int64_t TakeChunk(int thread);
   void WorkerLoop(int thread);
+
+  // Chunks [first, last) not yet taken, as first << 32 | last, on a cache line
+  // of their own.
+  struct alignas(64) Share {
+    std::atomic<std::uint64_t> range{0};
+  };
 
   const std::chrono::microseconds spin_;
   std::vector<std::thread> workers_;
@@ -122,7 +134,7 @@ class ThreadPool {
   std::atomic<int> pending_workers_{0};       // Workers that have not yet left the current job.
   std::atomic<int> sleeping_workers_{0};
   std::atomic<bool> stop_{false};
-  std::atomic<std::int64_t> next_chunk_{0};
+  std::vector<Share> shares_;  // One a thread.
 };
 
 // ThreadPool::Default().ParallelFor(...).

@@ -47,7 +47,7 @@ int DefaultThreadCount() {
 }  // namespace
 
 ThreadPool::ThreadPool(int num_threads, std::chrono::microseconds spin)
-    : spin_(SpinBeforeSleep(spin)) {
+    : spin_(SpinBeforeSleep(spin)), shares_(static_cast<std::size_t>(std::max(num_threads, 1))) {
   RML_CHECK(num_threads >= 1, "a thread pool needs at least one thread");
   workers_.reserve(static_cast<std::size_t>(num_threads - 1));
   for (int i = 1; i < num_threads; ++i) workers_.emplace_back([this, i] { WorkerLoop(i); });
@@ -77,7 +77,14 @@ std::int64_t ThreadPool::NumChunks(std::int64_t n, std::int64_t grain) const {
 void ThreadPool::Run(const Job& job) {
   std::lock_guard<std::mutex> call_lock(call_mutex_);
   job_.store(&job, std::memory_order_relaxed);
-  next_chunk_.store(0, std::memory_order_relaxed);
+  if (!job.pinned) {
+    const auto threads = static_cast<std::uint64_t>(num_threads());
+    const auto chunks = static_cast<std::uint64_t>(job.num_chunks);
+    for (std::uint64_t t = 0; t < threads; ++t) {
+      shares_[t].range.store((chunks * t / threads) << 32 | (chunks * (t + 1) / threads),
+                             std::memory_order_relaxed);
+    }
+  }
   pending_workers_.store(static_cast<int>(workers_.size()), std::memory_order_relaxed);
   // Sequentially consistent with the sleeper's increment of sleeping_workers_
   // and its re-check of generation_: either the sleeper sees the new
@@ -102,6 +109,24 @@ void ThreadPool::CheckPinned(std::int64_t n) const {
   RML_CHECK(n <= available_threads(), "a pinned loop needs a thread per index");
 }
 
+std::int64_t ThreadPool::TakeChunk(int thread) {
+  constexpr std::uint64_t kLast = 0xFFFFFFFF;
+  const int threads = num_threads();
+  for (int i = 0; i < threads; ++i) {
+    const bool own = i == 0;
+    std::atomic<std::uint64_t>& range =
+        shares_[static_cast<std::size_t>((thread + i) % threads)].range;
+    std::uint64_t seen = range.load(std::memory_order_relaxed);
+    while (seen >> 32 < (seen & kLast)) {
+      const std::uint64_t left = own ? seen + (std::uint64_t{1} << 32) : seen - 1;
+      if (range.compare_exchange_weak(seen, left, std::memory_order_relaxed)) {
+        return static_cast<std::int64_t>(own ? seen >> 32 : left & kLast);
+      }
+    }
+  }
+  return -1;
+}
+
 void ThreadPool::WorkOn(const Job& job, int thread) {
   in_parallel_region = true;
   if (job.pinned) {
@@ -109,8 +134,7 @@ void ThreadPool::WorkOn(const Job& job, int thread) {
     in_parallel_region = false;
     return;
   }
-  for (std::int64_t chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed);
-       chunk < job.num_chunks; chunk = next_chunk_.fetch_add(1, std::memory_order_relaxed)) {
+  for (std::int64_t chunk = TakeChunk(thread); chunk >= 0; chunk = TakeChunk(thread)) {
     job.run(job.ctx, chunk);
   }
   in_parallel_region = false;
