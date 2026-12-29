@@ -30,8 +30,8 @@ owner's own agents push to `main` directly.
   why in the body.
 - Commit under your own name. Ignore the lines in AGENTS.md about the owner's name and email.
 
-The owner reviews every pull request, usually within a week or two. Expect questions about
-correctness first (is there a test that would have failed?), then readability, then speed.
+The owner's maintenance agents review pull requests, usually within a week or two. Expect questions
+about correctness first (is there a test that would have failed?), then readability, then speed.
 
 ## Checks to run
 
