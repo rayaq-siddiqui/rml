@@ -156,12 +156,16 @@ Expected<SafetensorsReader> SafetensorsReader::Open(const std::string& path) {
     if (!dtype) return bad("unsupported dtype " + value["dtype"].get<std::string>());
     std::vector<std::int64_t> dims;
     std::uint64_t numel = 1;
+    std::uint64_t extent = 1;  // numel, but counting a zero dimension as one.
+    if (value["shape"].size() > static_cast<std::size_t>(Shape::kMaxRank)) {
+      return bad("too many dimensions");
+    }
     for (const Json& d : value["shape"]) {
       if (!d.is_number_unsigned()) return bad("bad shape");
       const std::uint64_t dim = d.get<std::uint64_t>();
-      if (dim > (std::uint64_t{1} << 40) || (dim != 0 && numel > (std::uint64_t{1} << 40) / dim)) {
-        return bad("shape too large");
-      }
+      const std::uint64_t step = std::max<std::uint64_t>(dim, 1);
+      if (extent > (std::uint64_t{1} << 40) / step) return bad("shape too large");
+      extent *= step;
       numel *= dim;
       dims.push_back(static_cast<std::int64_t>(dim));
     }

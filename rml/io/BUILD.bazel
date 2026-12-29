@@ -17,6 +17,18 @@ rml_cc_library(
 )
 
 rml_cc_library(
+    name = "json_depth",
+    srcs = ["json_depth.cc"],
+    hdrs = ["json_depth.h"],
+    visibility = ["//rml:__subpackages__"],
+)
+
+rml_cc_test(
+    name = "json_depth_test",
+    deps = [":json_depth"],
+)
+
+rml_cc_library(
     name = "safetensors",
     srcs = ["safetensors.cc"],
     hdrs = ["safetensors.h"],

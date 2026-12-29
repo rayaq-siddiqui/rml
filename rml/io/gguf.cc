@@ -28,6 +28,9 @@ static_assert(std::endian::native == std::endian::little, "GGUF is read in place
 
 constexpr std::uint32_t kMagic = 0x46554747;  // "GGUF" read as a little-endian u32.
 constexpr std::uint32_t kMaxDims = 4;
+// The GGUF spec asks for a multiple of 8. Less would misalign f32 tensors read
+// in place.
+constexpr std::uint32_t kMinAlignment = 8;
 
 std::optional<DType> DTypeOfGgml(GgmlType type) {
   switch (type) {
@@ -325,8 +328,8 @@ GgufValue GgufValue::StringArray(std::vector<std::string> v) {
 
 Status WriteGguf(const std::string& path, const GgufMetadata& metadata,
                  const std::vector<GgufTensorData>& tensors, std::uint32_t alignment) {
-  if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
-    return InvalidArgumentError("GGUF alignment must be a power of two");
+  if (alignment < kMinAlignment || (alignment & (alignment - 1)) != 0) {
+    return InvalidArgumentError("GGUF alignment must be a power of two, at least 8");
   }
   std::string header;
   Append(header, kMagic);
@@ -440,8 +443,8 @@ Expected<GgufReader> GgufReader::Open(const std::string& path) {
   }
   if (reader.Contains("general.alignment")) {
     RML_ASSIGN_OR_RETURN(std::int64_t alignment, reader.GetInt("general.alignment"));
-    if (alignment <= 0 || alignment > (1 << 20) || (alignment & (alignment - 1)) != 0) {
-      return InvalidArgumentError("general.alignment must be a power of two");
+    if (alignment < kMinAlignment || alignment > (1 << 20) || (alignment & (alignment - 1)) != 0) {
+      return InvalidArgumentError("general.alignment must be a power of two, at least 8");
     }
     reader.alignment_ = static_cast<std::uint32_t>(alignment);
   }

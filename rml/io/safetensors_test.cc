@@ -144,6 +144,12 @@ TEST(SafetensorsTest, RejectsMalformedFiles) {
   EXPECT_TRUE(rejects(
       "huge_shape",
       R"({"a":{"dtype":"F32","shape":[1099511627776,1099511627776],"data_offsets":[0,4]}})", 4));
+  // One dimension more than a Shape holds, and strides that would overflow.
+  EXPECT_TRUE(rejects(
+      "rank_nine", R"({"a":{"dtype":"F32","shape":[1,1,1,1,1,1,1,1,1],"data_offsets":[0,4]}})", 4));
+  EXPECT_TRUE(rejects(
+      "huge_empty_shape",
+      R"({"a":{"dtype":"F32","shape":[0,1099511627776,1099511627776],"data_offsets":[0,0]}})", 0));
   EXPECT_TRUE(rejects("bad_metadata", R"({"__metadata__":{"k":1}})", 0));
 
   const std::string short_path = TempPath("short.safetensors");

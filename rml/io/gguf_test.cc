@@ -201,6 +201,26 @@ TEST(GgufTest, DropsOuterOnesFromShapesPaddedToFourDimensions) {
   EXPECT_EQ(reader->Info("row")->shape, Shape({1, 4}));
 }
 
+TEST(GgufTest, RejectsAnAlignmentThatMisalignsFloats) {
+  std::string out = "GGUF";
+  Put<std::uint32_t>(out, 3);
+  Put<std::uint64_t>(out, 1);
+  Put<std::uint64_t>(out, 1);
+  PutString(out, "general.alignment");
+  Put<std::uint32_t>(out, 4);
+  Put<std::uint32_t>(out, 1);
+  PutString(out, "t");
+  Put<std::uint32_t>(out, 1);
+  Put<std::uint64_t>(out, 1);
+  Put<std::uint32_t>(out, 0);
+  Put<std::uint64_t>(out, 1);
+  out.resize(out.size() + 1, '\0');
+  Put<float>(out, 1.0f);
+  const std::string path = TempPath("misaligned.gguf");
+  WriteBytes(path, out);
+  EXPECT_EQ(GgufReader::Open(path).status().code(), StatusCode::kInvalidArgument);
+}
+
 TEST(GgufTest, EveryTruncationIsAnError) {
   const std::string full = HandBuiltFile();
   const std::string path = TempPath("truncated.gguf");
