@@ -30,6 +30,10 @@
 #else
 #define RML_CLONES
 #endif
+// Clone only functions of this file's unnamed namespace. For one that a header
+// declares, Clang 18 emits the first clone alone, under the plain name and
+// without the CPU check, which is an illegal instruction on an AVX2 CPU.
+//
 // For what Clang cannot clone: function templates, and functions that call inline
 // library functions, which Clang 18 then fails to emit. It compiles them for the
 // baseline instruction set.
@@ -656,14 +660,12 @@ __attribute__((target("avx512f"))) void MaxPoolRowAvx512(const float* x, std::in
 }
 #endif
 
-}  // namespace
-
-RML_CLONES void Gather(const float* __restrict x, const std::int32_t* __restrict index,
-                       float* __restrict y, std::int64_t n) {
+RML_CLONES void GatherLoop(const float* __restrict x, const std::int32_t* __restrict index,
+                           float* __restrict y, std::int64_t n) {
   for (std::int64_t i = 0; i < n; ++i) y[i] = x[index[i]];
 }
 
-RML_CLONES bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::int64_t size) {
+RML_CLONES bool IndicesInRangeLoop(const std::int32_t* index, std::int64_t n, std::int64_t size) {
   std::int32_t lo = 0;
   std::int32_t hi = -1;
   for (std::int64_t i = 0; i < n; ++i) {
@@ -671,6 +673,16 @@ RML_CLONES bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::i
     hi = std::max(hi, index[i]);
   }
   return lo >= 0 && hi < size;
+}
+
+}  // namespace
+
+void Gather(const float* x, const std::int32_t* index, float* y, std::int64_t n) {
+  GatherLoop(x, index, y, n);
+}
+
+bool IndicesInRange(const std::int32_t* index, std::int64_t n, std::int64_t size) {
+  return IndicesInRangeLoop(index, n, size);
 }
 
 void SetPatchPanel(std::int64_t first, std::int64_t count, std::int64_t ow, std::int64_t row,
