@@ -36,7 +36,7 @@ namespace {
 
 // Bump when the file format changes, or when a kernel change means that keys
 // and values computed before it should not be used after it.
-constexpr std::uint64_t kVersion = 1;
+constexpr std::uint64_t kVersion = 2;
 constexpr std::uint64_t kMagic = 0x31564B4C4D52;  // "RMLKV1"
 constexpr std::size_t kMaxBlockTokens = 256;
 constexpr std::string_view kSuffix = ".kv";
