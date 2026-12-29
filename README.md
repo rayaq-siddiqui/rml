@@ -235,13 +235,33 @@ bazel run --config=opt //examples/char_gpt -- 200 0
 ```
 
 Chat with a local GGUF file or Hugging Face directory (omit `--prompt` for an
-interactive session; `--help` lists the sampling options, and `--draft MODEL` adds a smaller
-model with the same tokenizer for speculative decoding):
+interactive session; `--help` lists the sampling options):
 
 ```sh
 bazel run --config=opt //examples/rml_chat:rml-chat -- \
     $PWD/models/llama-3.1-8b-q4_k_m.gguf --prompt "Explain attention in one paragraph."
 ```
+
+Ask several questions about one document. `--cache-dir` keeps what the model has read, so only
+the first run reads all of it: with Qwen3 8B on 4 cores the first question below reads 1550
+tokens in 17 s, and the second starts answering in half a second.
+
+```sh
+CACHE=$(mktemp -d)   # or a folder you keep, such as ~/.cache/rml-chat
+bazel build --config=opt //examples/rml_chat:rml-chat
+CHAT="$PWD/.bazel/bin/examples/rml_chat/rml-chat $PWD/models/gguf/Qwen3-8B-Q4_K_M.gguf --cache-dir $CACHE --temp 0"
+$CHAT --max-tokens 120 -p "$(cat docs/architecture.md)
+
+Which modules may the llm module depend on? /no_think"
+$CHAT --max-tokens 120 -p "$(cat docs/architecture.md)
+
+How does the decode loop avoid allocating memory? /no_think"
+```
+
+Replies are written several tokens a pass: rml guesses the next ones from the text so far, and
+from a smaller model with the same tokenizer if one lies next to the file (Qwen3 0.6B beside
+Qwen3 8B; `--draft MODEL` names another, `--draft none` uses only the text, `--draft-tokens 0`
+turns guessing off). The model checks every guess, so this changes the speed and not the reply.
 
 ## Models
 

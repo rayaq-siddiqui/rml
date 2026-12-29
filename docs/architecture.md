@@ -72,8 +72,9 @@ a row instead of index arithmetic per element.
 ## Threads
 
 `ThreadPool` keeps `n - 1` workers parked on a condition variable; the calling thread is
-the n-th. `ParallelFor(begin, end, grain, fn)` cuts the range into at most four chunks
-per thread, never smaller than `grain`, and threads claim chunks from an atomic counter.
+the n-th. `ParallelFor(begin, end, grain, fn)` cuts the range into at most eight chunks
+per thread, never smaller than `grain`. Each thread works through its own run of neighbouring
+chunks and then helps the others, so what a kernel prefetches past a chunk is what it reads next.
 The chunk boundaries depend only on the range, the grain and the thread count, so
 results are bit-for-bit reproducible for a fixed thread count. A dispatch allocates
 nothing, and a `ParallelFor` issued from inside a parallel region runs inline, so
@@ -93,9 +94,13 @@ build flags (Accelerate, Metal), and the decode loop calls through the chosen ta
 
 1. Load: parse the config, `mmap` the weights, build the tokenizer, size the KV cache
    and the step arena from the config.
-2. Prefill: run the prompt in chunks of up to 512 tokens through GEMM-shaped kernels;
-   compute logits only for the last position.
+2. Prefill: run the prompt in batches of up to 256 tokens through GEMM-shaped kernels;
+   compute logits only for the last position. With a `PrefixStore`, the keys and values of the
+   longest prompt prefix an earlier process read come from disk instead.
 3. Decode: per token, for each layer run RMSNorm + quantize, the QKV GEMV, RoPE in
    place, append to the KV cache, fused attention, the output GEMV and residual add,
    then RMSNorm + quantize and the SwiGLU FFN; then the final norm, the LM head and
    sampling. Every buffer is preallocated; the loop allocates nothing.
+   `Session` runs several tokens a pass when it can guess them (`drafter.h`): from earlier text
+   that ends the same way, or from a draft model. `DraftPolicy` times passes and counts how often
+   guesses hold, and checks as many as give the most tokens per second.

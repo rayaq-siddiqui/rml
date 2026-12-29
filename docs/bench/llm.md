@@ -82,8 +82,35 @@ is enough to tip such a tie.
 
 ## Limits
 
-Two models, short contexts and no real desktop yet. On AVX-512 CPUs llama.cpp is
-faster with Q8_0 and Q4_0 weights.
+Two models, short contexts and no real desktop yet. On AVX-512 CPUs llama.cpp was
+faster with Q8_0 and Q4_0 weights when last compared, before the changes below.
+
+## Guessing ahead, caching prompts and faster batches
+
+The same machine type on 2026-12-29 (2.10 GHz, 4 vCPUs, AMX), rml only: this version against the
+one measured above, median of three alternating runs. llama.cpp was not run again.
+
+| | before | after | |
+|---|---|---|---|
+| Qwen3 8B, reading a 172-token prompt | 46.0 tok/s | 145.9 tok/s | 3.2x |
+| Qwen3 8B, a 48-token open-ended reply | 8.6 tok/s | 14.4 tok/s | 1.7x |
+| Qwen3 8B, a 96-token reply that rewrites given code | 8.1 tok/s | 41.9 tok/s | 5.2x |
+| Qwen3 0.6B Q8_0, a 96-token open-ended reply | 50.8 tok/s | 63.6 tok/s | 1.25x |
+| Qwen3 8B, a second question on a 780-token document, new process | 21.8 s | 0.43 s | 51x |
+
+- The 8B replies guess with Qwen3 0.6B and by looking up repeated text (`rml/llm/drafter.h`). How
+  much that gains depends on the text; a reply that quotes its prompt gains most.
+- The second question needs `--cache-dir`; the time is for a reply of one token.
+- Peak RSS with the draft model is 5.8 GB.
+- Guessing never changes the reply, but the new kernels add floats in another order, which tips
+  near-ties. In 10 greedy replies 5 differed from the version before, 1 of 5 from 8B and 4 of 5
+  from 0.6B, each at a token whose two best candidates were at most 0.19 apart.
+- After a long prompt, reading it with the draft model costs time too. On a 1550-token document an
+  unpredictable 120-token reply ran at 6.8 tok/s, against 7.9 with `--draft-tokens 0`.
+
+```sh
+rml-chat Qwen3-8B-Q4_K_M.gguf -p "$PROMPT" --max-tokens 48 --temp 0 --repeat-penalty 1 --threads 4 --cache-dir "$DIR"
+```
 
 ## Reproduce
 

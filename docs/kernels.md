@@ -177,6 +177,41 @@ dequantize-and-f32. `DecoderLM` sizes the scratch in `Reserve`, so decoding stay
 allocation-free. Rounding activations to int8 moves toy-model logits by about 1e-2
 against the float reference, which is what llama.cpp does too.
 
+### Several inputs at once: `BatchDots`
+
+A prompt, or a reply whose next tokens were guessed, multiplies many inputs by the same rows.
+`QuantizeBatch` lays up to 256 inputs out block by block, and `BatchDots` takes 16 rows
+against them (Q4_K, Q5_K and Q6_K on AVX-512 VNNI; other CPUs and types use `PanelDots`).
+
+- **2 to 9 inputs, or no AMX.** The nibbles of 16 rows are transposed so that one `vpdpbusd`
+  covers all rows, 4 elements each.
+- **10 or more, AMX.** A sub-block's scale changes every 32 elements, which would leave
+  tiles half empty. The scale is multiplied into the weights instead, in two parts that fit
+  bytes: `q * scale = 8 * (q * (scale / 8)) + q * (scale % 8)`. A super-block then takes four full
+  tile products per part, and only two vectors of sums are left to scale. Integer sums are
+  exact, so this has the bits of the other kernel.
+- **Memory.** Weights for the next 16 rows are fetched into L2, a few lines at a time between
+  other work: a burst fills the core's line fill buffers and stalls it. A batch that does not fit
+  L2 is multiplied a part of the columns at a time (`MatMulInParts`).
+- **Same bits.** An output does not depend on how many inputs share its batch.
+  `Products::kAsSingles` extends that to a whole decoder pass, so checking guesses together picks
+  the tokens that one pass each would.
+
+| Q4_K panel-block (16 rows x 256), one thread, Sapphire Rapids | 12 inputs | 32 | 128 |
+|---|---|---|---|
+| ns per input | 18 | 10.5 | 7.5 |
+
+To see what a change to these kernels does to a real reply, time the same prompt with and without
+them:
+
+```sh
+CHAT="$PWD/.bazel/bin/examples/rml_chat/rml-chat $PWD/models/gguf/Qwen3-8B-Q4_K_M.gguf --temp 0 --max-tokens 32"
+bazel build --config=opt //examples/rml_chat:rml-chat
+$CHAT -p "Explain how a bicycle stays upright. /no_think"
+RML_X86_ISA=avx512 $CHAT -p "Explain how a bicycle stays upright. /no_think"   # no AMX
+RML_X86_ISA=avx2 $CHAT -p "Explain how a bicycle stays upright. /no_think"
+```
+
 ## Attention — `rml/llm/attention.h`
 
 `Attend` is one pass of online softmax over the KV cache. A task is one kv head and
@@ -215,6 +250,11 @@ That conversion is cheaper than f16's on SSE2, and the cache is under half the s
 f16, so int8 is the fastest of the three at 4096 tokens here. `AttendRef` decodes the
 same entries per element, and the test holds the two within 2e-5. On the toy models,
 logits stay within 5% of an f32 cache's (`DecoderTest.Int8CacheStaysCloseToF32`).
+
+With AVX-512, `AttendWide` widens 32 rows at a time for up to 8 queries and fetches the next
+page's rows meanwhile, because the rows of one head are far apart in the cache. One query over 200
+tokens takes 2.1 instead of 7.6 ms over the 36 layers of Qwen3 8B. From 20 queries on, prompts go
+through GEMM.
 
 ## Decoder fusions — `rml/llm/kernels.h`
 

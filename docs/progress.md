@@ -73,13 +73,18 @@ Current phase: **7 — Breadth**. The speed milestone is met on x86-64 Linux (`d
 - [x] `docs/bench/llm.md`: Qwen3 8B Q4_K_M next to llama.cpp on 4 vCPUs, 2026-12-26: reply 7.7 vs 4.9 tok/s, prompt 53 vs 48 tok/s, peak RSS 4.7 vs 9.6 GB. The milestone (within 1.5x, under 11 GB) is met on x86-64; not run on the Mac
 - [x] AVX2 panels for K-quant prompts, 2.4 to 4x the row-by-row kernels; Qwen3 8B with AVX2 only, 2026-12-26: prompt 20.3 vs llama.cpp's 14.3 tok/s, reply 5.5 vs 4.8. `RML_X86_ISA=avx2|none` caps the kernels to time or debug an older CPU's path
 - [x] Panels for Q8_0 / Q4_0 prompts, and AVX2 rounding of Q8_0 activations. Qwen3 0.6B Q8_0, 2026-12-27: prompt 83 to 319 tok/s with AVX-512 VNNI, 102 to 214 with AVX2 only (`docs/bench/llm.md`)
-- [ ] Q8_0 replies on AVX-512: 35 to 39 tok/s against llama.cpp's 49 to 59 on Qwen3 0.6B. Not worth repeating: a row kernel taking four blocks at a time in 512-bit vectors was slower in L1 and its gain on the whole model (0 to 8%) did not hold up
+- [x] AMX with folded scales and transposed VNNI for K-quant batches of up to 256, AVX-512 attention, weights fetched into L2 a few lines at a time, neighbouring chunks per thread. Qwen3 8B Q4_K_M, 2026-12-29: prompt 46 to 146 tok/s; one token at a time 5% faster, and 20% on Qwen3 0.6B Q8_0 (`docs/bench/llm.md`). x86-64 only; not run on the Mac (the ARM build was compiled with Clang, not run)
+- [x] Passes over several tokens with the bits of single passes (`Products::kAsSingles`)
+- [ ] Q8_0 replies on AVX-512: 64 tok/s on Qwen3 0.6B on 2026-12-29, not compared with llama.cpp again. Earlier: 35 to 39 tok/s against llama.cpp's 49 to 59 on Qwen3 0.6B. Not worth repeating: a row kernel taking four blocks at a time in 512-bit vectors was slower in L1 and its gain on the whole model (0 to 8%) did not hold up
 
 ## Phase 6 — Metal, MoE, speculative decoding, int8 KV, second architecture
 
 - [x] MoE: top-k router, per-expert SwiGLU (Mixtral, Qwen3-MoE, OLMoE), golden-tested on toy configs
 - [x] int8 KV cache: per-group (≤ 32 channels) f32 scales, 1.125 B/entry; 1.3x faster than f16 at 4096 tokens on x86; logits within 5% of f32 on the toy models; `rml-chat --kv i8` selects it
 - [x] Speculative decoding: `SpeculativeSession` drafts k tokens, verifies them in one batched target pass, keeps each with min(1, p/q) and resamples rejects from max(0, p − q); greedy output matches the target token for token (tested on the toy models). `rml-chat --draft MODEL [--draft-tokens N]` uses it, refusing a draft whose tokenizer differs. On SmolLM2-360M-Instruct with the 135M model as draft, greedy replies are byte-identical to the 360M alone, but on the 4-core x86 container decoding is slower (12.7 tok/s alone, 8.3 with 3 drafted tokens at 50% acceptance): a batched pass over 4 tokens costs about two single steps here and the draft is only 2.7x smaller. A real speedup needs a memory-bound target (8B at Q4 on the Mac) and is unmeasured
+- [x] `rml-chat` guesses ahead by default, by prompt lookup and with a small model found next to the big one; `DraftPolicy` picks how far. Qwen3 8B, 2026-12-29: 1.7x on an open-ended reply, 5.2x on a rewrite. Tried and dropped: a Q4_0 copy of the draft model (twice as fast, but its guesses held less often and replies were 5 to 15% slower)
+- [x] KV caches on disk (`PrefixStore`, `rml-chat --cache-dir`): a second question on a 780-token document answers in 0.43 s instead of 21.8 s
+- [ ] Drop the draft model when it does not pay: on a 1550-token document an unpredictable reply is about 15% slower than with `--draft-tokens 0`
 - [ ] Metal backend (macOS only)
 - [x] Second architecture family: Gemma 3 text models (GeGLU with tanh GELU, (1 + w) RMSNorm, sandwich norms, sqrt(hidden) embedding scale, query_pre_attn_scalar, interleaved sliding/global layers with a separate local RoPE base) from config.json or GGUF, golden-tested on a toy config; logit soft-capping (Gemma 2) is rejected as Unsupported. Real Gemma 3 weights, its tokenizer and its chat template are untested here (no Hugging Face access)
 
@@ -330,8 +335,8 @@ marked "—" are prose-only on the site or belong to a later phase.
 
 ## Next steps
 
-1. Q8_0 replies on AVX-512 CPUs, and a timing on a real AVX2 desktop. A measured speculative-decoding
-   speedup and Llama 3.1 8B against its golden. Optional, on the Mac: the Metal backend.
+1. llama.cpp next to rml again on AVX-512, and a timing on a real AVX2 desktop. Llama 3.1 8B
+   against its golden. Optional, on the Mac: the Metal backend.
 2. A Qwen1.5-MoE real-weight golden (OLMoE-1B-7B covers MoE routing on a real checkpoint).
    Its bf16 weights (about 29 GB) do not fit the cloud container's disk, so it needs the Mac.
 3. Every concept page now has an implementation; new pages on rayaq.ca/ml-models get one as
