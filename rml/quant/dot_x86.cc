@@ -1505,15 +1505,20 @@ RML_AVX512 void PackedPanelDots(const std::byte* rows, std::size_t row_bytes, st
 //
 // A sub-block's scale changes every 32 elements (16 for Q6_K), so tiles of raw
 // weights would have to be stored and scaled that often, half empty. Here the
-// scale is multiplied in first. q * scale fits in 14 bits with its sign and is
-// split into bytes, q * scale = 256 high + low. The four tiles of a
-// super-block's low bytes, each 16 rows by 64 elements, then add into one tile
-// of sums and the high bytes into another, and
+// scale is multiplied in first, in two parts that fit bytes, q * scale =
+// 2^k high + low. The four tiles of a super-block's low bytes, each 16 rows by
+// 64 elements, then add into one tile of sums and the high bytes into another,
+// and
 //
-//   sum(scale * dot(q, x)) = 256 * sum(high x) + sum(low x)
+//   sum(scale * dot(q, x)) = 2^k * sum(high x) + sum(low x)
 //
 // exactly: 256 products of at most 255 * 127 stay far inside int32. Only two
 // vectors of sums per input and super-block are left to combine.
+//
+// Q4_K and Q5_K split the 6-bit scale, low = q (scale % 8) and high =
+// q (scale / 8). Both are at most 31 * 7, so a 16-bit multiply does two bytes
+// at once without a carry between them. Q6_K, whose q - 32 and scale have
+// signs, splits the product at k = 8.
 //
 // Rows are transposed while still packed, so one 16 x 16 word transpose moves
 // 128 4-bit weights a row, and each block fetches the one 16 rows on. Then
@@ -1530,8 +1535,8 @@ constexpr std::int64_t kFoldedInputs = kBatchInputs;
 constexpr std::int64_t kFoldedTileInputs = 2 * kTileInputs;
 
 struct alignas(64) FoldedPanel {
-  std::uint8_t low[kGroups][64];  // [group][row][element]
-  std::int8_t high[kGroups][64];
+  std::uint8_t low[kGroups][64];   // [group][row][element]
+  std::uint8_t high[kGroups][64];  // Signed for Q6_K.
   RowHeaders rows;
 };
 
@@ -1539,6 +1544,9 @@ struct alignas(64) FoldedSums {
   std::int32_t low[kFoldedTileInputs][16];
   std::int32_t high[kFoldedTileInputs][16];
 };
+
+template <class Block>
+constexpr int kFoldShift = std::is_same_v<Block, BlockQ6_K> ? 8 : 3;
 
 // Stores (q - bias) * scale for one group of four elements of 16 rows.
 RML_AMX inline void FoldScale(__m512i q, __m512i bias, __m512i scale, int group, FoldedPanel& out) {
@@ -1558,6 +1566,13 @@ RML_AMX void PackFolded(const PanelBlocks<Block>& blocks, FoldedPanel& out) {
   const __m512i nibble = _mm512_set1_epi8(0xF);
   __m512i scale[8];
   PackHeaders<Block>(blocks, out.rows, scale);
+  __m512i scale_low[8];
+  __m512i scale_high[8];
+#pragma GCC unroll 8
+  for (int s = 0; s < 8; ++s) {
+    scale_low[s] = _mm512_and_si512(scale[s], _mm512_set1_epi16(7));
+    scale_high[s] = _mm512_srli_epi16(scale[s], 3);
+  }
 
   __m512i fifth[8];  // Bit s of byte j is the fifth bit of element 32 s + j.
   if constexpr (std::is_same_v<Block, BlockQ5_K>) {
@@ -1572,7 +1587,8 @@ RML_AMX void PackFolded(const PanelBlocks<Block>& blocks, FoldedPanel& out) {
       const __m512i bit = _mm512_set1_epi8(static_cast<char>(1 << s));
       q = _mm512_mask_add_epi8(q, _mm512_test_epi8_mask(fifth[g], bit), q, _mm512_set1_epi8(16));
     }
-    FoldScale(q, _mm512_setzero_si512(), scale[s], 8 * s + g, out);
+    _mm512_store_si512(out.low[8 * s + g], _mm512_mullo_epi16(q, scale_low[s]));
+    _mm512_store_si512(out.high[8 * s + g], _mm512_mullo_epi16(q, scale_high[s]));
   };
   for (int half = 0; half < 2; ++half) {
     __m512i words[16];
@@ -1635,6 +1651,7 @@ RML_AMX inline void ConfigureFoldedTiles(std::int64_t n) {
 }
 
 // The products of n <= 32 inputs with a super-block.
+template <bool kSignedHigh>
 RML_AMX inline void FoldedProducts(const FoldedPanel& w, const std::int8_t* x, std::int64_t n,
                                    FoldedSums& out) {
   constexpr std::ptrdiff_t stride = kSuperBlock;
@@ -1652,11 +1669,19 @@ RML_AMX inline void FoldedProducts(const FoldedPanel& w, const std::int8_t* x, s
     _tile_loadd(7, w.high[16 * c], 64);
     _tile_loadd(4, x + 64 * c, stride);
     _tile_dpbsud(0, 4, 6);
-    _tile_dpbssd(2, 4, 7);
+    if constexpr (kSignedHigh) {
+      _tile_dpbssd(2, 4, 7);
+    } else {
+      _tile_dpbsud(2, 4, 7);
+    }
     if (two) {
       _tile_loadd(5, x1 + 64 * c, stride);
       _tile_dpbsud(1, 5, 6);
-      _tile_dpbssd(3, 5, 7);
+      if constexpr (kSignedHigh) {
+        _tile_dpbssd(3, 5, 7);
+      } else {
+        _tile_dpbsud(3, 5, 7);
+      }
     }
   }
   _tile_stored(0, out.low, 64);
@@ -1672,9 +1697,9 @@ template <class Block>
 RML_AMX inline void CombineFolded(const FoldedPanel& w, const BatchBlock& x, std::int64_t first,
                                   std::int64_t end, const FoldedSums& sums, float* out) {
   for (std::int64_t i = first; i < end; ++i) {
-    const __m512i total =
-        _mm512_add_epi32(_mm512_load_si512(sums.low[i - first]),
-                         _mm512_slli_epi32(_mm512_load_si512(sums.high[i - first]), 8));
+    const __m512i total = _mm512_add_epi32(
+        _mm512_load_si512(sums.low[i - first]),
+        _mm512_slli_epi32(_mm512_load_si512(sums.high[i - first]), kFoldShift<Block>));
     AddBatchBlock<Block>(w.rows, x, i, total, out);
   }
 }
@@ -1703,8 +1728,8 @@ RML_AMX void FoldedPanelDots(const std::byte* rows, std::size_t row_bytes, std::
     const BatchBlock x = BatchBlockAt(const_cast<std::byte*>(batch), n, b);
     for (std::int64_t g = 0; g <= groups; ++g) {
       if (g < groups) {
-        FoldedProducts(w, x.q + start(g) * static_cast<std::int64_t>(kSuperBlock), group,
-                       sums[g % 2]);
+        FoldedProducts<std::is_same_v<Block, BlockQ6_K>>(
+            w, x.q + start(g) * static_cast<std::int64_t>(kSuperBlock), group, sums[g % 2]);
         MemoryBarrier();
       }
       if (g == 0) continue;
@@ -1829,7 +1854,7 @@ void PanelDotsOf(X86Isa isa, GgmlType weight, const std::byte* rows, std::size_t
 }
 
 // Inputs from which folding the scales in for AMX costs less than it saves.
-constexpr std::int64_t kMinFoldedInputs = 13;
+constexpr std::int64_t kMinFoldedInputs = 10;
 
 template <class Block>
 void BatchDotsOf(X86Isa isa, const std::byte* rows, std::size_t row_bytes, std::int64_t nb,
