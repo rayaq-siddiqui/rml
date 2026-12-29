@@ -1,7 +1,9 @@
 #include "rml/llm/sampler.h"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -179,6 +181,25 @@ TEST(SamplerTest, SameSeedSameTokens) {
     differs = differs || c.Sample(logits, {}) != token;
   }
   EXPECT_TRUE(differs);
+}
+
+TEST(SamplerTest, SurvivesLogitsThatAreNotFinite) {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  const float inf = std::numeric_limits<float>::infinity();
+  const SamplerConfig config{.temperature = 0.7f, .top_k = 40, .top_p = 0.95f, .min_p = 0.05f};
+  std::vector<float> mixed(200);
+  for (std::size_t i = 0; i < mixed.size(); ++i) {
+    mixed[i] = i % 3 == 0 ? nan : static_cast<float>(i);
+  }
+  for (const std::vector<float>& logits :
+       {mixed, std::vector<float>(200, nan), std::vector<float>(200, inf),
+        std::vector<float>(200, -inf)}) {
+    Sampler sampler = Make(config, 200);
+    const TokenId token = sampler.Sample(logits, {});
+    EXPECT_GE(token, 0);
+    EXPECT_LT(token, 200);
+  }
+  EXPECT_EQ(Make({.temperature = 0.0f}, 3).Sample(std::vector<float>{nan, 1, 2}, {}), 2);
 }
 
 TEST(SamplerTest, RejectsBadConfigs) {

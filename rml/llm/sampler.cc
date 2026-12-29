@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <span>
 
@@ -78,6 +79,12 @@ std::int64_t Sampler::Filter(std::span<const float> logits, std::span<const Toke
   std::copy(logits.begin(), logits.end(), logits_.begin());
   if (config_.repetition_penalty != 1.0f) {
     ApplyRepetitionPenalty(history);
+  }
+  // Broken weights can give NaN or infinite logits. NaN has no order, which
+  // std::sort needs to stay in bounds, and infinities subtract to NaN below.
+  constexpr float kMaxLogit = std::numeric_limits<float>::max();
+  for (float& logit : logits_) {
+    logit = logit > -kMaxLogit ? std::min(logit, kMaxLogit) : -kMaxLogit;
   }
   const auto vocab = static_cast<std::int64_t>(logits_.size());
 
