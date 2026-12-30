@@ -165,8 +165,8 @@ encode it.
 
 ## Rough first, then production quality
 
-Until June 30, 2027, parity work goes in two passes. The morning run builds the whole list quickly;
-the night run turns what is there into production code. `docs/parity.csv` records the state of each
+Until June 30, 2027, parity work goes in two passes. The rough run builds the whole list quickly;
+the senior run turns what is there into production code. `docs/parity.csv` records the state of each
 capability:
 
 | State | Means |
@@ -183,7 +183,7 @@ capability:
   handle. Mark both with `// ROUGH(<parity row>): what is missing` (`# ROUGH` in Python).
 - Nothing makes `main` fail to build, breaks an existing test, or replaces `done` code with rougher
   code. Files stay untrusted: a loader is rough at most until it is in `rml/fuzz`.
-- Marked code is deliberate. A cleanup leaves it for the night run.
+- Marked code is deliberate. A cleanup leaves it for the senior run.
 
 ## Conventions
 

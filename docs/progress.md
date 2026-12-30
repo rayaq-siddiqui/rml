@@ -283,9 +283,10 @@ work on it. A feature counts when it works from C++ and from Python.
 
 Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
 
-- By February 28, 2027: a rough version of everything. The morning run, daily, aims for breadth.
-- By June 30, 2027: everything done. The night run, four times a week, makes rough code
-  production quality, and from March 1 both runs do.
+- By February 28, 2027: a rough version of everything. The rough run, three days a week, aims
+  for breadth.
+- By June 30, 2027: everything done. The senior run, the other four days, makes rough
+  code production quality, and from March 1 both runs do.
 
 Done means: usable from the public C++ API and the Python package on Linux, with the options and data
 types the framework documents; results within a stated tolerance of the framework's, on fixtures from
