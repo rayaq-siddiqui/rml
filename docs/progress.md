@@ -278,14 +278,14 @@ The owner moved judging and merging to after the parity goal. The branches stay 
 ## Framework parity (goal: June 30, 2027)
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
-their speed or their GPU, TPU and other device support is not part of it. Two scheduled runs a day
+their speed or their GPU, TPU and other device support is not part of it. Scheduled runs
 work on it. A feature counts when it works from C++ and from Python.
 
 Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
 
-- By February 28, 2027: a rough version of everything. The morning run aims for breadth.
-- By June 30, 2027: everything done. The night run makes rough code production quality, and from
-  March 1 both runs do.
+- By February 28, 2027: a rough version of everything. The morning run, daily, aims for breadth.
+- By June 30, 2027: everything done. The night run, four times a week, makes rough code
+  production quality, and from March 1 both runs do.
 
 Done means: usable from the public C++ API and the Python package on Linux, with the options and data
 types the framework documents; results within a stated tolerance of the framework's, on fixtures from
