@@ -11,6 +11,7 @@
 // tensors can be used in place from an mmap.
 
 #include <bit>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -25,6 +26,13 @@ enum class DType : std::uint8_t {
   kI32,
   kQ8_0,
   kQ4_0,
+  kF64,
+  kBool,
+  kU8,
+  kI16,
+  kI64,
+  kC64,   // std::complex<float>
+  kC128,  // std::complex<double>
 };
 
 std::string_view DTypeName(DType dtype);
@@ -34,6 +42,14 @@ std::size_t DTypeBlockElems(DType dtype);
 std::size_t DTypeBlockBytes(DType dtype);
 bool DTypeIsQuantized(DType dtype);
 bool DTypeIsFloating(DType dtype);
+bool DTypeIsComplex(DType dtype);
+// bool, or a signed or unsigned integer type.
+bool DTypeIsIntegral(DType dtype);
+
+// The smallest plain dtype that holds the values of both, by PyTorch's rules:
+// bool, then integers, then floating point, then complex; an integer never
+// widens a floating-point type, and f16 with bf16 gives f32.
+DType PromoteTypes(DType a, DType b);
 
 // Bytes needed for `numel` elements. RML_CHECKs that numel is a whole number
 // of blocks.
@@ -106,6 +122,34 @@ struct DTypeOf<std::int8_t> {
 template <>
 struct DTypeOf<std::int32_t> {
   static constexpr DType value = DType::kI32;
+};
+template <>
+struct DTypeOf<double> {
+  static constexpr DType value = DType::kF64;
+};
+template <>
+struct DTypeOf<bool> {
+  static constexpr DType value = DType::kBool;
+};
+template <>
+struct DTypeOf<std::uint8_t> {
+  static constexpr DType value = DType::kU8;
+};
+template <>
+struct DTypeOf<std::int16_t> {
+  static constexpr DType value = DType::kI16;
+};
+template <>
+struct DTypeOf<std::int64_t> {
+  static constexpr DType value = DType::kI64;
+};
+template <>
+struct DTypeOf<std::complex<float>> {
+  static constexpr DType value = DType::kC64;
+};
+template <>
+struct DTypeOf<std::complex<double>> {
+  static constexpr DType value = DType::kC128;
 };
 template <class T>
 inline constexpr DType kDTypeOf = DTypeOf<T>::value;

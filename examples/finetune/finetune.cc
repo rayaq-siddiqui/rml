@@ -77,7 +77,7 @@ float TrainAndTest(SequenceClassifier& model, float lr, const PalindromeLabels& 
   const std::int64_t n = test.labels.numel();
   std::int64_t correct = 0;
   for (std::int64_t i = 0; i < n; ++i) {
-    correct += predicted.data<std::int32_t>()[i] == test.labels.data<std::int32_t>()[i];
+    correct += predicted.data<std::int64_t>()[i] == test.labels.data<std::int32_t>()[i];
   }
   return static_cast<float>(correct) / static_cast<float>(n);
 }

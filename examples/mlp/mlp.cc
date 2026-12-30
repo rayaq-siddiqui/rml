@@ -33,7 +33,7 @@ float Accuracy(nn::Sequential& model, const Digits& digits) {
   const Tensor predicted = ArgMax(logits, -1);
   std::int64_t correct = 0;
   for (std::int64_t i = 0; i < digits.labels.numel(); ++i) {
-    correct += predicted.data<std::int32_t>()[i] == digits.labels.data<std::int32_t>()[i];
+    correct += predicted.data<std::int64_t>()[i] == digits.labels.data<std::int32_t>()[i];
   }
   return static_cast<float>(correct) / static_cast<float>(digits.labels.numel());
 }

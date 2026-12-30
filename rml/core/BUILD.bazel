@@ -90,6 +90,16 @@ rml_cc_library(
 )
 
 rml_cc_library(
+    name = "dispatch",
+    hdrs = ["dispatch.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":check",
+        ":dtype",
+    ],
+)
+
+rml_cc_library(
     name = "buffer_pool",
     srcs = ["buffer_pool.cc"],
     hdrs = ["buffer_pool.h"],
@@ -115,6 +125,7 @@ rml_cc_library(
         ":allocator",
         ":buffer_pool",
         ":check",
+        ":dispatch",
         ":dtype",
         ":shape",
         ":status",
@@ -136,10 +147,14 @@ rml_cc_test(
 rml_cc_library(
     name = "ops",
     srcs = ["ops.cc"],
-    hdrs = ["ops.h"],
+    hdrs = [
+        "elementwise.h",
+        "ops.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         ":check",
+        ":dispatch",
         ":dtype",
         ":shape",
         ":strided",

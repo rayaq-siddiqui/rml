@@ -188,7 +188,7 @@ std::vector<std::int32_t> Answers(RagReader& model, const Tensor& tokens) {
   const std::int64_t length = tokens.shape()[1];
   std::vector<std::int32_t> answers;
   for (std::int64_t i = 0; i < n; ++i) {
-    answers.push_back(predicted.data<std::int32_t>()[i * length + length - 1]);
+    answers.push_back(predicted.data<std::int64_t>()[i * length + length - 1]);
   }
   return answers;
 }

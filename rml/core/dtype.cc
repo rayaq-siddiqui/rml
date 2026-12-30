@@ -4,6 +4,8 @@
 #include <immintrin.h>
 #endif
 
+#include <utility>
+
 #include "rml/core/check.h"
 
 namespace rml {
@@ -56,6 +58,13 @@ constexpr DTypeInfo kInfo[] = {
     {"i32", 1, 4, false, false},
     {"q8_0", kQuantBlock, sizeof(BlockQ8_0), true, false},
     {"q4_0", kQuantBlock, sizeof(BlockQ4_0), true, false},
+    {"f64", 1, 8, false, true},
+    {"bool", 1, 1, false, false},
+    {"u8", 1, 1, false, false},
+    {"i16", 1, 2, false, false},
+    {"i64", 1, 8, false, false},
+    {"c64", 1, 8, false, false},
+    {"c128", 1, 16, false, false},
 };
 
 const DTypeInfo& Info(DType dtype) { return kInfo[static_cast<std::size_t>(dtype)]; }
@@ -67,6 +76,29 @@ std::size_t DTypeBlockElems(DType dtype) { return Info(dtype).block_elems; }
 std::size_t DTypeBlockBytes(DType dtype) { return Info(dtype).block_bytes; }
 bool DTypeIsQuantized(DType dtype) { return Info(dtype).quantized; }
 bool DTypeIsFloating(DType dtype) { return Info(dtype).floating; }
+
+bool DTypeIsComplex(DType dtype) { return dtype == DType::kC64 || dtype == DType::kC128; }
+bool DTypeIsIntegral(DType dtype) {
+  return !DTypeIsQuantized(dtype) && !DTypeIsFloating(dtype) && !DTypeIsComplex(dtype);
+}
+
+DType PromoteTypes(DType a, DType b) {
+  RML_CHECK(!DTypeIsQuantized(a) && !DTypeIsQuantized(b), "quantized dtypes do not promote");
+  if (a == b) return a;
+  constexpr DType kOrder[] = {DType::kBool, DType::kU8,  DType::kI8,  DType::kI16,
+                              DType::kI32,  DType::kI64, DType::kF16, DType::kBF16,
+                              DType::kF32,  DType::kF64, DType::kC64, DType::kC128};
+  const auto rank = [&](DType d) {
+    std::size_t i = 0;
+    while (kOrder[i] != d) ++i;
+    return i;
+  };
+  if (rank(a) > rank(b)) std::swap(a, b);
+  if (a == DType::kU8 && b == DType::kI8) return DType::kI16;
+  if (a == DType::kF16 && b == DType::kBF16) return DType::kF32;
+  if (a == DType::kF64 && b == DType::kC64) return DType::kC128;
+  return b;
+}
 
 std::size_t DTypeStorageBytes(DType dtype, std::size_t numel) {
   const DTypeInfo& i = Info(dtype);

@@ -58,7 +58,7 @@ float Accuracy(const Tensor& logits, const Tensor& labels, const std::vector<std
   const Tensor predicted = ArgMax(logits, -1);
   std::int64_t correct = 0;
   for (const std::int32_t node : nodes) {
-    correct += predicted.data<std::int32_t>()[node] == labels.data<std::int32_t>()[node];
+    correct += predicted.data<std::int64_t>()[node] == labels.data<std::int32_t>()[node];
   }
   return static_cast<float>(correct) / static_cast<float>(nodes.size());
 }

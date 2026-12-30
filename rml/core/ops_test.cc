@@ -115,7 +115,7 @@ TEST(OpsTest, WhereBroadcastsAllThree) {
 
 TEST(OpsTest, IncompatibleShapesDie) {
   EXPECT_DEATH(Add(Tensor::Zeros(Shape{2, 3}), Tensor::Zeros(Shape{2})), "do not broadcast");
-  EXPECT_DEATH(Neg(Tensor::Zeros(Shape{2}, DType::kI32)), "needs an f32");
+  EXPECT_DEATH(Neg(Tensor::Zeros(Shape{2}, DType::kBool)), "does not support bool");
 }
 
 TEST(OpsTest, ReductionsOverEachAxis) {
@@ -144,10 +144,10 @@ TEST(OpsTest, ReductionOverMiddleAxisOfView) {
 TEST(OpsTest, ArgMaxTakesFirstMaximum) {
   Tensor a = Tensor::FromValues(Shape{2, 4}, {1, 7, 7, 0, -3, -1, -2, -1});
   Tensor idx = ArgMax(a, 1);
-  EXPECT_EQ(idx.dtype(), DType::kI32);
-  EXPECT_EQ(idx.At<std::int32_t>({0}), 1);
-  EXPECT_EQ(idx.At<std::int32_t>({1}), 1);
-  EXPECT_EQ(ArgMax(a, 0).At<std::int32_t>({3}), 0);
+  EXPECT_EQ(idx.dtype(), DType::kI64);
+  EXPECT_EQ(idx.At<std::int64_t>({0}), 1);
+  EXPECT_EQ(idx.At<std::int64_t>({1}), 1);
+  EXPECT_EQ(ArgMax(a, 0).At<std::int64_t>({3}), 0);
 }
 
 TEST(OpsTest, FullReductions) {

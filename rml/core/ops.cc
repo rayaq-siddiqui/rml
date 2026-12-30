@@ -3,70 +3,50 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <complex>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "rml/core/check.h"
+#include "rml/core/dispatch.h"
 #include "rml/core/dtype.h"
+#include "rml/core/elementwise.h"
 #include "rml/core/shape.h"
 #include "rml/core/strided.h"
 #include "rml/core/tensor.h"
 
 namespace rml {
+
+DType ResultType(const Tensor& a, const Tensor& b) {
+  const auto kind = [](DType d) {
+    return DTypeIsComplex(d) ? 3 : DTypeIsFloating(d) ? 2 : d != DType::kBool ? 1 : 0;
+  };
+  if (a.rank() == 0 && b.rank() > 0 && kind(a.dtype()) <= kind(b.dtype())) return b.dtype();
+  if (b.rank() == 0 && a.rank() > 0 && kind(b.dtype()) <= kind(a.dtype())) return a.dtype();
+  return PromoteTypes(a.dtype(), b.dtype());
+}
+
 namespace {
 
-void CheckF32(const Tensor& x, const char* op) {
-  RML_CHECK(x.dtype() == DType::kF32,
-            std::string(op) + " needs an f32 tensor, got " + std::string(DTypeName(x.dtype())));
-}
-
-template <class F>
-Tensor Unary(const Tensor& x, const char* name, F f) {
-  CheckF32(x, name);
-  Tensor out = Tensor::Empty(x.shape());
-  float* dst = out.data<float>();
-  const float* src = x.data<float>();
-  internal::ForEachRow<2>(x.shape(), {out.strides(), x.strides()},
-                          [&](auto offsets, std::int64_t n, auto inner) {
-                            float* o = dst + offsets[0];
-                            const float* in = src + offsets[1];
-                            for (std::int64_t i = 0; i < n; ++i) o[i] = f(in[i * inner[1]]);
-                          });
-  return out;
-}
-
-template <class F>
-Tensor Binary(const Tensor& a, const Tensor& b, const char* name, F f) {
-  CheckF32(a, name);
-  CheckF32(b, name);
-  const std::optional<Shape> shape = BroadcastShapes(a.shape(), b.shape());
-  RML_CHECK(shape.has_value(), std::string(name) + ": shapes " + a.shape().ToString() + " and " +
-                                   b.shape().ToString() + " do not broadcast");
-  Tensor out = Tensor::Empty(*shape);
-  const std::array<Strides, 3> strides = {out.strides(),
-                                          BroadcastStrides(a.shape(), a.strides(), *shape),
-                                          BroadcastStrides(b.shape(), b.strides(), *shape)};
-  float* dst = out.data<float>();
-  const float* pa = a.data<float>();
-  const float* pb = b.data<float>();
-  internal::ForEachRow<3>(*shape, strides, [&](auto offsets, std::int64_t n, auto inner) {
-    float* o = dst + offsets[0];
-    const float* x = pa + offsets[1];
-    const float* y = pb + offsets[2];
-    for (std::int64_t i = 0; i < n; ++i) o[i] = f(x[i * inner[1]], y[i * inner[2]]);
-  });
-  return out;
-}
+using internal::Binary;
+using internal::Cast;
+using internal::ConvertValue;
+using internal::DispatchOn;
+using internal::DispatchPlain;
+using internal::kIsComplex;
+using internal::kIsHalf;
+using internal::On;
+using internal::Unary;
 
 // Calls reduce(row, n, stride, out_index) for every 1-D run along `axis`,
 // where out_index is the flat index of that run in the reduced output.
-template <class F>
+template <class T, class F>
 void ForEachReducedRow(const Tensor& x, int axis, F reduce) {
-  RML_CHECK(x.dim(axis) > 0, "cannot reduce over an empty axis");
   // Move the reduced axis last; the remaining axes keep their order, so the
   // rows come out in the row-major order of the output.
   std::array<int, Shape::kMaxRank> order{};
@@ -77,7 +57,7 @@ void ForEachReducedRow(const Tensor& x, int axis, F reduce) {
   order[static_cast<std::size_t>(k)] = axis;
   const Tensor moved =
       x.Permute(std::span<const int>(order.data(), static_cast<std::size_t>(x.rank())));
-  const float* src = x.data<float>();
+  const T* src = x.data<T>();
   std::int64_t out_index = 0;
   internal::ForEachRow<1>(moved.shape(), {moved.strides()},
                           [&](auto offsets, std::int64_t n, auto inner) {
@@ -95,199 +75,284 @@ Shape ReducedShape(const Tensor& x, int axis, bool keep_dim) {
   return s;
 }
 
-template <class T, class F>
+// f(row, n, stride) over `axis`, in the dtype `kOn` computes in. The result
+// type is what f returns.
+template <On kOn, class F>
 Tensor Reduce(const Tensor& x, int axis, bool keep_dim, const char* name, F f) {
-  CheckF32(x, name);
   axis = NormalizeAxis(axis, x.rank());
-  Tensor out = Tensor::Empty(ReducedShape(x, axis, keep_dim), kDTypeOf<T>);
-  T* dst = out.data<T>();
-  ForEachReducedRow(x, axis,
-                    [&](const float* row, std::int64_t n, std::int64_t stride, std::int64_t i) {
-                      dst[i] = f(row, n, stride);
-                    });
+  RML_CHECK(x.dim(axis) > 0, std::string(name) + ": cannot reduce over an empty axis");
+  const DType compute = internal::ComputeType<kOn>(x.dtype());
+  const Tensor in = Cast(x, compute);
+  Tensor out;
+  DispatchOn<kOn>(compute, name, [&](auto tag) {
+    using T = decltype(tag);
+    using R = decltype(f(static_cast<const T*>(nullptr), std::int64_t{}, std::int64_t{}));
+    out = Tensor::Empty(ReducedShape(x, axis, keep_dim), kDTypeOf<R>);
+    R* dst = out.data<R>();
+    ForEachReducedRow<T>(in, axis,
+                         [&](const T* row, std::int64_t n, std::int64_t stride, std::int64_t i) {
+                           dst[i] = f(row, n, stride);
+                         });
+  });
   return out;
 }
 
-float RowSum(const float* row, std::int64_t n, std::int64_t stride) {
-  // Accumulate in double so long rows do not lose low-order bits.
-  double sum = 0;
-  for (std::int64_t i = 0; i < n; ++i) sum += row[i * stride];
-  return static_cast<float>(sum);
+Tensor RoundLike(const Tensor& result, const Tensor& x) {
+  return internal::IsHalf(x.dtype()) ? result.To(x.dtype()) : result;
 }
 
-float RowMax(const float* row, std::int64_t n, std::int64_t stride) {
-  float m = row[0];
-  for (std::int64_t i = 1; i < n; ++i) m = std::max(m, row[i * stride]);
-  return m;
+// Rows are summed in a wider type, so long ones do not lose low-order bits.
+template <class T>
+using SumType = std::conditional_t<std::is_integral_v<T>, std::int64_t,
+                                   std::conditional_t<kIsComplex<T>, std::complex<double>, double>>;
+
+constexpr auto kRowSum = [](const auto* row, std::int64_t n, std::int64_t stride) {
+  using T = std::remove_cvref_t<decltype(*row)>;
+  SumType<T> sum{};
+  for (std::int64_t i = 0; i < n; ++i) {
+    sum = internal::WrapAdd(sum, static_cast<SumType<T>>(row[i * stride]));
+  }
+  if constexpr (std::is_integral_v<T>) {
+    return sum;
+  } else {
+    return static_cast<T>(sum);
+  }
+};
+
+// Like std::max and std::min, but a NaN on either side gives NaN, as in the
+// frameworks.
+constexpr auto kLarger = [](auto x, auto y) { return x > y || x != x ? x : y; };
+constexpr auto kSmaller = [](auto x, auto y) { return x < y || x != x ? x : y; };
+
+template <class Pick>
+Tensor Extreme(const Tensor& x, int axis, bool keep_dim, const char* name, Pick pick) {
+  return RoundLike(Reduce<On::kReal>(x, axis, keep_dim, name,
+                                     [pick](const auto* row, std::int64_t n, std::int64_t stride) {
+                                       auto m = row[0];
+                                       for (std::int64_t i = 1; i < n; ++i) {
+                                         m = pick(m, row[i * stride]);
+                                       }
+                                       return m;
+                                     }),
+                   x);
+}
+
+void CheckNotBool(const Tensor& x, const char* name) {
+  RML_CHECK(x.dtype() != DType::kBool, std::string(name) + " does not support bool");
 }
 
 }  // namespace
 
 Tensor Neg(const Tensor& x) {
-  return Unary(x, "Neg", [](float v) { return -v; });
-}
-Tensor Abs(const Tensor& x) {
-  return Unary(x, "Abs", [](float v) { return std::fabs(v); });
-}
-Tensor Exp(const Tensor& x) {
-  return Unary(x, "Exp", [](float v) { return std::exp(v); });
-}
-Tensor Log(const Tensor& x) {
-  return Unary(x, "Log", [](float v) { return std::log(v); });
-}
-Tensor Sqrt(const Tensor& x) {
-  return Unary(x, "Sqrt", [](float v) { return std::sqrt(v); });
-}
-Tensor Rsqrt(const Tensor& x) {
-  return Unary(x, "Rsqrt", [](float v) { return 1.0f / std::sqrt(v); });
-}
-Tensor Square(const Tensor& x) {
-  return Unary(x, "Square", [](float v) { return v * v; });
-}
-Tensor Tanh(const Tensor& x) {
-  return Unary(x, "Tanh", [](float v) { return std::tanh(v); });
-}
-Tensor Sigmoid(const Tensor& x) {
-  return Unary(x, "Sigmoid", [](float v) { return 1.0f / (1.0f + std::exp(-v)); });
-}
-Tensor Relu(const Tensor& x) {
-  return Unary(x, "Relu", [](float v) { return v > 0 ? v : 0.0f; });
-}
-Tensor Silu(const Tensor& x) {
-  return Unary(x, "Silu", [](float v) { return v / (1.0f + std::exp(-v)); });
-}
-Tensor Gelu(const Tensor& x) {
-  return Unary(x, "Gelu", [](float v) {
-    constexpr float kSqrt2OverPi = 0.7978845608028654f;
-    return 0.5f * v * (1.0f + std::tanh(kSqrt2OverPi * (v + 0.044715f * v * v * v)));
+  CheckNotBool(x, "Neg");
+  return Unary<On::kNumeric>(x, "Neg", [](auto v) {
+    if constexpr (std::is_integral_v<decltype(v)>)
+      return internal::WrapSub(decltype(v){0}, v);
+    else
+      return -v;
   });
 }
-Tensor Pow(const Tensor& x, float exponent) {
-  return Unary(x, "Pow", [exponent](float v) { return std::pow(v, exponent); });
+Tensor Abs(const Tensor& x) {
+  if (x.dtype() == DType::kC64) {
+    return internal::MapUnary<std::complex<float>, float>(x, [](auto v) { return std::abs(v); });
+  }
+  if (x.dtype() == DType::kC128) {
+    return internal::MapUnary<std::complex<double>, double>(x, [](auto v) { return std::abs(v); });
+  }
+  return Unary<On::kReal>(x, "Abs", [](auto v) {
+    using T = decltype(v);
+    if constexpr (std::is_floating_point_v<T>)
+      return std::fabs(v);
+    else
+      return v < T{0} ? internal::WrapSub(T{0}, v) : v;
+  });
 }
-Tensor Clamp(const Tensor& x, float lo, float hi) {
+Tensor Exp(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Exp", [](auto v) { return std::exp(v); });
+}
+Tensor Log(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Log", [](auto v) { return std::log(v); });
+}
+Tensor Sqrt(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Sqrt", [](auto v) { return std::sqrt(v); });
+}
+Tensor Rsqrt(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Rsqrt", [](auto v) { return decltype(v)(1) / std::sqrt(v); });
+}
+Tensor Square(const Tensor& x) {
+  CheckNotBool(x, "Square");
+  return Unary<On::kNumeric>(x, "Square", [](auto v) { return internal::WrapMul(v, v); });
+}
+Tensor Tanh(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Tanh", [](auto v) { return std::tanh(v); });
+}
+Tensor Sigmoid(const Tensor& x) {
+  return Unary<On::kFloatComplex>(x, "Sigmoid", [](auto v) {
+    using T = decltype(v);
+    return T(1) / (T(1) + std::exp(-v));
+  });
+}
+Tensor Relu(const Tensor& x) {
+  CheckNotBool(x, "Relu");
+  return Unary<On::kReal>(x, "Relu", [](auto v) { return v > 0 ? v : decltype(v){0}; });
+}
+Tensor Silu(const Tensor& x) {
+  return Unary<On::kFloat>(x, "Silu", [](auto v) { return v / (decltype(v)(1) + std::exp(-v)); });
+}
+Tensor Gelu(const Tensor& x) {
+  return Unary<On::kFloat>(x, "Gelu", [](auto v) {
+    using T = decltype(v);
+    constexpr T kSqrt2OverPi = static_cast<T>(0.7978845608028654);
+    return T(0.5) * v * (T(1) + std::tanh(kSqrt2OverPi * (v + T(0.044715) * v * v * v)));
+  });
+}
+Tensor Pow(const Tensor& x, double exponent) {
+  return Unary<On::kFloatComplex>(
+      x, "Pow", [exponent](auto v) { return std::pow(v, ConvertValue<decltype(v)>(exponent)); });
+}
+Tensor Clamp(const Tensor& x, double lo, double hi) {
   RML_CHECK(lo <= hi, "Clamp needs lo <= hi");
-  return Unary(x, "Clamp", [lo, hi](float v) { return std::clamp(v, lo, hi); });
+  return Unary<On::kReal>(x, "Clamp", [lo, hi](auto v) {
+    using T = decltype(v);
+    if constexpr (std::is_floating_point_v<T>) {
+      return std::clamp(v, static_cast<T>(lo), static_cast<T>(hi));
+    } else {
+      const double d = static_cast<double>(v);
+      return d < lo ? static_cast<T>(lo) : d > hi ? static_cast<T>(hi) : v;
+    }
+  });
 }
 Tensor Sign(const Tensor& x) {
-  return Unary(x, "Sign", [](float v) {
-    if (v > 0) return 1.0f;
-    if (v < 0) return -1.0f;
+  return Unary<On::kReal>(x, "Sign", [](auto v) {
+    using T = decltype(v);
+    if (v > T{0}) return T(1);
+    if (v < T{0}) return static_cast<T>(-1);
     return v;  // Keeps 0, -0 and NaN.
   });
 }
 
 Tensor Add(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Add", [](float x, float y) { return x + y; });
+  return Binary<On::kNumeric>(a, b, "Add", [](auto x, auto y) { return internal::WrapAdd(x, y); });
 }
 Tensor Sub(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Sub", [](float x, float y) { return x - y; });
+  RML_CHECK(a.dtype() != DType::kBool || b.dtype() != DType::kBool,
+            "Sub does not support two bool tensors");
+  return Binary<On::kNumeric>(a, b, "Sub", [](auto x, auto y) { return internal::WrapSub(x, y); });
 }
 Tensor Mul(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Mul", [](float x, float y) { return x * y; });
+  return Binary<On::kNumeric>(a, b, "Mul", [](auto x, auto y) { return internal::WrapMul(x, y); });
 }
 Tensor Div(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Div", [](float x, float y) { return x / y; });
+  return Binary<On::kFloatComplex>(a, b, "Div", [](auto x, auto y) { return x / y; });
 }
 Tensor Maximum(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Maximum", [](float x, float y) { return std::max(x, y); });
+  return Binary<On::kReal>(a, b, "Maximum", kLarger);
 }
 Tensor Minimum(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Minimum", [](float x, float y) { return std::min(x, y); });
+  return Binary<On::kReal>(a, b, "Minimum", kSmaller);
 }
 Tensor Greater(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Greater", [](float x, float y) { return x > y ? 1.0f : 0.0f; });
+  return Binary<On::kReal, bool>(a, b, "Greater", [](auto x, auto y) { return x > y; });
 }
 Tensor GreaterEqual(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "GreaterEqual", [](float x, float y) { return x >= y ? 1.0f : 0.0f; });
+  return Binary<On::kReal, bool>(a, b, "GreaterEqual", [](auto x, auto y) { return x >= y; });
 }
 Tensor Less(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Less", [](float x, float y) { return x < y ? 1.0f : 0.0f; });
+  return Binary<On::kReal, bool>(a, b, "Less", [](auto x, auto y) { return x < y; });
 }
 Tensor LessEqual(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "LessEqual", [](float x, float y) { return x <= y ? 1.0f : 0.0f; });
+  return Binary<On::kReal, bool>(a, b, "LessEqual", [](auto x, auto y) { return x <= y; });
 }
 Tensor Equal(const Tensor& a, const Tensor& b) {
-  return Binary(a, b, "Equal", [](float x, float y) { return x == y ? 1.0f : 0.0f; });
+  return Binary<On::kNumeric, bool>(a, b, "Equal", [](auto x, auto y) { return x == y; });
 }
 
 Tensor Where(const Tensor& cond, const Tensor& a, const Tensor& b) {
-  CheckF32(cond, "Where");
-  CheckF32(a, "Where");
-  CheckF32(b, "Where");
   std::optional<Shape> shape = BroadcastShapes(a.shape(), b.shape());
   if (shape.has_value()) shape = BroadcastShapes(cond.shape(), *shape);
   RML_CHECK(shape.has_value(), "Where: shapes " + cond.shape().ToString() + ", " +
                                    a.shape().ToString() + " and " + b.shape().ToString() +
                                    " do not broadcast");
-  Tensor out = Tensor::Empty(*shape);
+  const Tensor mask = Cast(cond, DType::kBool);
+  const DType dtype = ResultType(a, b);
+  const Tensor x = Cast(a, dtype);
+  const Tensor y = Cast(b, dtype);
+  Tensor out = Tensor::Empty(*shape, dtype);
   const std::array<Strides, 4> strides = {out.strides(),
-                                          BroadcastStrides(cond.shape(), cond.strides(), *shape),
-                                          BroadcastStrides(a.shape(), a.strides(), *shape),
-                                          BroadcastStrides(b.shape(), b.strides(), *shape)};
-  float* dst = out.data<float>();
-  const float* pc = cond.data<float>();
-  const float* pa = a.data<float>();
-  const float* pb = b.data<float>();
-  internal::ForEachRow<4>(*shape, strides, [&](auto offsets, std::int64_t n, auto inner) {
-    float* o = dst + offsets[0];
-    const float* c = pc + offsets[1];
-    const float* x = pa + offsets[2];
-    const float* y = pb + offsets[3];
-    for (std::int64_t i = 0; i < n; ++i) {
-      o[i] = c[i * inner[1]] != 0.0f ? x[i * inner[2]] : y[i * inner[3]];
-    }
+                                          BroadcastStrides(mask.shape(), mask.strides(), *shape),
+                                          BroadcastStrides(x.shape(), x.strides(), *shape),
+                                          BroadcastStrides(y.shape(), y.strides(), *shape)};
+  const bool* pc = mask.data<bool>();
+  DispatchPlain(dtype, [&](auto tag) {
+    using T = decltype(tag);
+    T* dst = out.data<T>();
+    const T* pa = x.data<T>();
+    const T* pb = y.data<T>();
+    internal::ForEachRow<4>(*shape, strides, [&](auto offsets, std::int64_t n, auto inner) {
+      T* o = dst + offsets[0];
+      const bool* c = pc + offsets[1];
+      const T* u = pa + offsets[2];
+      const T* v = pb + offsets[3];
+      for (std::int64_t i = 0; i < n; ++i) {
+        o[i] = c[i * inner[1]] ? u[i * inner[2]] : v[i * inner[3]];
+      }
+    });
   });
   return out;
 }
 
-Tensor Add(const Tensor& a, float b) {
-  return Unary(a, "Add", [b](float x) { return x + b; });
+Tensor Add(const Tensor& a, double b) {
+  return Unary<On::kFloatComplex>(a, "Add",
+                                  [b](auto x) { return x + ConvertValue<decltype(x)>(b); });
 }
-Tensor Mul(const Tensor& a, float b) {
-  return Unary(a, "Mul", [b](float x) { return x * b; });
+Tensor Mul(const Tensor& a, double b) {
+  return Unary<On::kFloatComplex>(a, "Mul",
+                                  [b](auto x) { return x * ConvertValue<decltype(x)>(b); });
 }
 
 Tensor Sum(const Tensor& x, int axis, bool keep_dim) {
-  return Reduce<float>(x, axis, keep_dim, "Sum", RowSum);
+  axis = NormalizeAxis(axis, x.rank());
+  if (x.dim(axis) == 0) {
+    return Tensor::Zeros(ReducedShape(x, axis, keep_dim),
+                         DTypeIsIntegral(x.dtype()) ? DType::kI64 : x.dtype());
+  }
+  return RoundLike(Reduce<On::kNumeric>(x, axis, keep_dim, "Sum", kRowSum), x);
 }
 
 Tensor Mean(const Tensor& x, int axis, bool keep_dim) {
-  return Reduce<float>(x, axis, keep_dim, "Mean",
-                       [](const float* row, std::int64_t n, std::int64_t stride) {
-                         return RowSum(row, n, stride) / static_cast<float>(n);
-                       });
+  return RoundLike(
+      Reduce<On::kFloatComplex>(x, axis, keep_dim, "Mean",
+                                [](const auto* row, std::int64_t n, std::int64_t stride) {
+                                  using T = std::remove_cvref_t<decltype(*row)>;
+                                  return kRowSum(row, n, stride) / ConvertValue<T>(n);
+                                }),
+      x);
 }
 
 Tensor Max(const Tensor& x, int axis, bool keep_dim) {
-  return Reduce<float>(x, axis, keep_dim, "Max", RowMax);
+  return Extreme(x, axis, keep_dim, "Max", kLarger);
 }
 
 Tensor Min(const Tensor& x, int axis, bool keep_dim) {
-  return Reduce<float>(x, axis, keep_dim, "Min",
-                       [](const float* row, std::int64_t n, std::int64_t stride) {
-                         float m = row[0];
-                         for (std::int64_t i = 1; i < n; ++i) m = std::min(m, row[i * stride]);
-                         return m;
-                       });
+  return Extreme(x, axis, keep_dim, "Min", kSmaller);
 }
 
 Tensor ArgMax(const Tensor& x, int axis, bool keep_dim) {
-  return Reduce<std::int32_t>(x, axis, keep_dim, "ArgMax",
-                              [](const float* row, std::int64_t n, std::int64_t stride) {
-                                std::int64_t best = 0;
-                                for (std::int64_t i = 1; i < n; ++i) {
-                                  if (row[i * stride] > row[best * stride]) best = i;
-                                }
-                                return static_cast<std::int32_t>(best);
-                              });
+  return Reduce<On::kReal>(x, axis, keep_dim, "ArgMax",
+                           [](const auto* row, std::int64_t n, std::int64_t stride) {
+                             std::int64_t best = 0;
+                             for (std::int64_t i = 1; i < n; ++i) {
+                               if (row[i * stride] > row[best * stride]) best = i;
+                             }
+                             return best;
+                           });
 }
 
 float SumAll(const Tensor& x) {
-  CheckF32(x, "SumAll");
+  const Tensor f = Cast(x, DType::kF32);
   double sum = 0;
-  const float* src = x.data<float>();
-  internal::ForEachRow<1>(x.shape(), {x.strides()}, [&](auto offsets, std::int64_t n, auto inner) {
+  const float* src = f.data<float>();
+  internal::ForEachRow<1>(f.shape(), {f.strides()}, [&](auto offsets, std::int64_t n, auto inner) {
     for (std::int64_t i = 0; i < n; ++i) sum += src[offsets[0] + i * inner[0]];
   });
   return static_cast<float>(sum);
@@ -299,12 +364,12 @@ float MeanAll(const Tensor& x) {
 }
 
 float MaxAll(const Tensor& x) {
-  CheckF32(x, "MaxAll");
   RML_CHECK(x.numel() > 0, "MaxAll of an empty tensor");
+  const Tensor f = Cast(x, DType::kF32);
   float m = -std::numeric_limits<float>::infinity();
-  const float* src = x.data<float>();
-  internal::ForEachRow<1>(x.shape(), {x.strides()}, [&](auto offsets, std::int64_t n, auto inner) {
-    for (std::int64_t i = 0; i < n; ++i) m = std::max(m, src[offsets[0] + i * inner[0]]);
+  const float* src = f.data<float>();
+  internal::ForEachRow<1>(f.shape(), {f.strides()}, [&](auto offsets, std::int64_t n, auto inner) {
+    for (std::int64_t i = 0; i < n; ++i) m = kLarger(m, src[offsets[0] + i * inner[0]]);
   });
   return m;
 }
@@ -330,9 +395,9 @@ struct IndexLayout {
 };
 
 IndexLayout CheckIndex(const Tensor& x, int& axis, const Tensor& index, const char* name) {
-  CheckF32(x, name);
-  RML_CHECK(index.dtype() == DType::kI32, std::string(name) + " needs an i32 index, got " +
-                                              std::string(DTypeName(index.dtype())));
+  RML_CHECK(index.dtype() == DType::kI32 || index.dtype() == DType::kI64,
+            std::string(name) + " needs an i32 or i64 index, got " +
+                std::string(DTypeName(index.dtype())));
   axis = NormalizeAxis(axis, x.rank());
   IndexLayout layout{1, x.dim(axis), 1, Shape{}};
   for (int i = 0; i < axis; ++i) layout.outer *= x.dim(i);
@@ -344,10 +409,15 @@ IndexLayout CheckIndex(const Tensor& x, int& axis, const Tensor& index, const ch
   return layout;
 }
 
-std::int64_t CheckedIndex(std::int32_t i, std::int64_t n, const char* name) {
-  RML_CHECK(i >= 0 && i < n, std::string(name) + ": index " + std::to_string(i) +
-                                 " out of range for dimension " + std::to_string(n));
-  return i;
+// The index as contiguous i64, checked against the size of the axis.
+Tensor CheckedIndex(const Tensor& index, std::int64_t n, const char* name) {
+  Tensor out = Cast(index, DType::kI64).Contiguous();
+  const std::int64_t* idx = out.data<std::int64_t>();
+  for (std::int64_t j = 0; j < out.numel(); ++j) {
+    RML_CHECK(idx[j] >= 0 && idx[j] < n, std::string(name) + ": index " + std::to_string(idx[j]) +
+                                             " out of range for dimension " + std::to_string(n));
+  }
+  return out;
 }
 
 }  // namespace
@@ -355,41 +425,46 @@ std::int64_t CheckedIndex(std::int32_t i, std::int64_t n, const char* name) {
 Tensor IndexSelect(const Tensor& x, int axis, const Tensor& index) {
   const IndexLayout l = CheckIndex(x, axis, index, "IndexSelect");
   const Tensor xc = x.Contiguous();
-  const Tensor ic = index.Contiguous();
-  const float* src = xc.data<float>();
-  const std::int32_t* idx = ic.data<std::int32_t>();
+  const Tensor ic = CheckedIndex(index, l.axis_dim, "IndexSelect");
+  const std::int64_t* idx = ic.data<std::int64_t>();
   const std::int64_t k = ic.numel();
-  Tensor out = Tensor::Empty(l.gathered);
-  float* dst = out.data<float>();
-  for (std::int64_t o = 0; o < l.outer; ++o) {
-    for (std::int64_t j = 0; j < k; ++j) {
-      const std::int64_t row = CheckedIndex(idx[j], l.axis_dim, "IndexSelect");
-      std::copy_n(src + (o * l.axis_dim + row) * l.inner, l.inner, dst + (o * k + j) * l.inner);
+  Tensor out = Tensor::Empty(l.gathered, x.dtype());
+  DispatchPlain(x.dtype(), [&](auto tag) {
+    using T = decltype(tag);
+    const T* src = xc.data<T>();
+    T* dst = out.data<T>();
+    for (std::int64_t o = 0; o < l.outer; ++o) {
+      for (std::int64_t j = 0; j < k; ++j) {
+        std::copy_n(src + (o * l.axis_dim + idx[j]) * l.inner, l.inner,
+                    dst + (o * k + j) * l.inner);
+      }
     }
-  }
+  });
   return out;
 }
 
 Tensor IndexAdd(const Tensor& x, int axis, const Tensor& index, const Tensor& source) {
   const IndexLayout l = CheckIndex(x, axis, index, "IndexAdd");
-  CheckF32(source, "IndexAdd");
+  RML_CHECK(source.dtype() == x.dtype(), "IndexAdd: source and target need the same dtype");
   RML_CHECK(source.shape() == l.gathered, "IndexAdd: source shape " + source.shape().ToString() +
                                               " should be " + l.gathered.ToString());
   Tensor out = x.Clone();
   const Tensor sc = source.Contiguous();
-  const Tensor ic = index.Contiguous();
-  const float* src = sc.data<float>();
-  const std::int32_t* idx = ic.data<std::int32_t>();
+  const Tensor ic = CheckedIndex(index, l.axis_dim, "IndexAdd");
+  const std::int64_t* idx = ic.data<std::int64_t>();
   const std::int64_t k = ic.numel();
-  float* dst = out.data<float>();
-  for (std::int64_t o = 0; o < l.outer; ++o) {
-    for (std::int64_t j = 0; j < k; ++j) {
-      const std::int64_t row = CheckedIndex(idx[j], l.axis_dim, "IndexAdd");
-      float* d = dst + (o * l.axis_dim + row) * l.inner;
-      const float* s = src + (o * k + j) * l.inner;
-      for (std::int64_t i = 0; i < l.inner; ++i) d[i] += s[i];
+  DispatchOn<On::kNumeric>(x.dtype(), "IndexAdd", [&](auto tag) {
+    using T = decltype(tag);
+    const T* src = sc.data<T>();
+    T* dst = out.data<T>();
+    for (std::int64_t o = 0; o < l.outer; ++o) {
+      for (std::int64_t j = 0; j < k; ++j) {
+        T* d = dst + (o * l.axis_dim + idx[j]) * l.inner;
+        const T* s = src + (o * k + j) * l.inner;
+        for (std::int64_t i = 0; i < l.inner; ++i) d[i] = internal::WrapAdd(d[i], s[i]);
+      }
     }
-  }
+  });
   return out;
 }
 
@@ -416,23 +491,30 @@ Tensor Concat(std::span<const Tensor> parts, int axis) {
 }
 
 bool AllClose(const Tensor& a, const Tensor& b, float rtol, float atol) {
-  CheckF32(a, "AllClose");
-  CheckF32(b, "AllClose");
   if (a.shape() != b.shape()) return false;
+  const bool complex = DTypeIsComplex(a.dtype()) || DTypeIsComplex(b.dtype());
+  const DType wide = complex ? DType::kC128 : DType::kF64;
+  const Tensor x = Cast(a, wide);
+  const Tensor y = Cast(b, wide);
   bool close = true;
-  const float* pa = a.data<float>();
-  const float* pb = b.data<float>();
-  internal::ForEachRow<2>(a.shape(), {a.strides(), b.strides()},
-                          [&](auto offsets, std::int64_t n, auto inner) {
-                            for (std::int64_t i = 0; i < n; ++i) {
-                              const float x = pa[offsets[0] + i * inner[0]];
-                              const float y = pb[offsets[1] + i * inner[1]];
-                              // Written so that NaN on either side compares false.
-                              if (!(std::fabs(x - y) <= atol + rtol * std::fabs(y)) && x != y) {
-                                close = false;
+  DispatchOn<On::kFloatComplex>(wide, "AllClose", [&](auto tag) {
+    using T = decltype(tag);
+    const T* px = x.data<T>();
+    const T* py = y.data<T>();
+    const double r = rtol;
+    const double t = atol;
+    internal::ForEachRow<2>(x.shape(), {x.strides(), y.strides()},
+                            [&](auto offsets, std::int64_t n, auto inner) {
+                              for (std::int64_t i = 0; i < n; ++i) {
+                                const T u = px[offsets[0] + i * inner[0]];
+                                const T v = py[offsets[1] + i * inner[1]];
+                                // Written so that NaN on either side compares false.
+                                if (!(std::abs(u - v) <= t + r * std::abs(v)) && u != v) {
+                                  close = false;
+                                }
                               }
-                            }
-                          });
+                            });
+  });
   return close;
 }
 

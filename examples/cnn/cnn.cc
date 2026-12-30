@@ -49,7 +49,7 @@ float Accuracy(nn::Sequential& model, const Glyphs& glyphs, bool flatten_input) 
   const Tensor predicted = ArgMax(model.Forward(Variable(input)).value(), -1);
   std::int64_t correct = 0;
   for (std::int64_t i = 0; i < n; ++i) {
-    correct += predicted.data<std::int32_t>()[i] == glyphs.labels.data<std::int32_t>()[i];
+    correct += predicted.data<std::int64_t>()[i] == glyphs.labels.data<std::int32_t>()[i];
   }
   return static_cast<float>(correct) / static_cast<float>(n);
 }

@@ -15,6 +15,7 @@
 #include "rml/core/allocator.h"
 #include "rml/core/buffer_pool.h"
 #include "rml/core/check.h"
+#include "rml/core/dispatch.h"
 #include "rml/core/dtype.h"
 #include "rml/core/shape.h"
 #include "rml/core/status.h"
@@ -24,42 +25,8 @@
 namespace rml {
 namespace {
 
-template <class T>
-constexpr bool kIsHalf = std::is_same_v<T, Float16> || std::is_same_v<T, BFloat16>;
-
-template <class D, class S>
-D ConvertValue(S s) {
-  if constexpr (std::is_same_v<D, S>) {
-    return s;
-  } else if constexpr (kIsHalf<S>) {
-    return ConvertValue<D>(s.ToFloat());
-  } else if constexpr (kIsHalf<D>) {
-    return D::FromFloat(static_cast<float>(s));
-  } else {
-    return static_cast<D>(s);
-  }
-}
-
-// Calls fn(T{}) with T the C++ type of a non-quantized dtype.
-template <class Fn>
-void DispatchPlain(DType dtype, Fn&& fn) {
-  switch (dtype) {
-    case DType::kF32:
-      return fn(float{});
-    case DType::kF16:
-      return fn(Float16{});
-    case DType::kBF16:
-      return fn(BFloat16{});
-    case DType::kI8:
-      return fn(std::int8_t{});
-    case DType::kI32:
-      return fn(std::int32_t{});
-    case DType::kQ8_0:
-    case DType::kQ4_0:
-      break;
-  }
-  RML_CHECK(false, "operation does not support quantized dtypes");
-}
+using internal::ConvertValue;
+using internal::DispatchPlain;
 
 // Copy layout with size-1 axes dropped and adjacent axes merged wherever both
 // operands step through them as one, so a broadcast or sliced view copies in
@@ -280,7 +247,7 @@ Tensor Tensor::Zeros(const Shape& shape, DType dtype) {
   return t;
 }
 
-Tensor Tensor::Full(const Shape& shape, float value, DType dtype) {
+Tensor Tensor::Full(const Shape& shape, double value, DType dtype) {
   Tensor t = Empty(shape, dtype);
   DispatchPlain(dtype, [&](auto tag) {
     using T = decltype(tag);

@@ -67,8 +67,10 @@ class Tensor {
   static Tensor Empty(const Shape& shape, DType dtype = DType::kF32);
   static Expected<Tensor> TryEmpty(const Shape& shape, DType dtype = DType::kF32);
   static Tensor Zeros(const Shape& shape, DType dtype = DType::kF32);
-  static Tensor Full(const Shape& shape, float value, DType dtype = DType::kF32);
-  static Tensor Scalar(float value) { return Full(Shape{}, value); }
+  static Tensor Full(const Shape& shape, double value, DType dtype = DType::kF32);
+  static Tensor Scalar(double value, DType dtype = DType::kF32) {
+    return Full(Shape{}, value, dtype);
+  }
   // 0, 1, ..., n - 1 as f32.
   static Tensor Arange(std::int64_t n);
 
@@ -151,7 +153,8 @@ class Tensor {
   // Returns *this when already contiguous, otherwise a contiguous copy.
   Tensor Contiguous() const;
   Tensor Clone() const;
-  // Converts between f32, f16, bf16, i32 and i8 (float to int truncates).
+  // Converts between the plain dtypes (float to int truncates, complex to
+  // real drops the imaginary part). Returns a copy even when nothing changes.
   // Quantization lives in rml/quant.
   Tensor To(DType dtype) const;
   // Copies `src` into this tensor elementwise; shapes and dtypes must match.

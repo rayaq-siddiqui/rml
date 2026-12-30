@@ -123,7 +123,7 @@ MaskedAccuracy EvaluateMaskedLm(TextEncoder& model, const MaskedPalindromes& dat
     const std::int64_t t = data.masked_position.data<std::int32_t>()[i];
     const std::int64_t half = t < length / 2 ? 0 : 1;
     ++total[half];
-    correct[half] += predicted.data<std::int32_t>()[i * length + t] ==
+    correct[half] += predicted.data<std::int64_t>()[i * length + t] ==
                      data.targets.data<std::int32_t>()[i * length + t];
   }
   auto fraction = [](std::int64_t a, std::int64_t b) {

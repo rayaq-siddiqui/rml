@@ -32,8 +32,8 @@ Tensor Relu(const Tensor& x);
 Tensor Silu(const Tensor& x);
 // The tanh approximation used by GPT-2 and most LLMs.
 Tensor Gelu(const Tensor& x);
-Tensor Pow(const Tensor& x, float exponent);
-Tensor Clamp(const Tensor& x, float lo, float hi);
+Tensor Pow(const Tensor& x, double exponent);
+Tensor Clamp(const Tensor& x, double lo, double hi);
 // -1, 0 or 1; NaN stays NaN.
 Tensor Sign(const Tensor& x);
 
@@ -45,12 +45,12 @@ Tensor Div(const Tensor& a, const Tensor& b);
 Tensor Maximum(const Tensor& a, const Tensor& b);
 Tensor Minimum(const Tensor& a, const Tensor& b);
 
-Tensor Add(const Tensor& a, float b);
-Tensor Mul(const Tensor& a, float b);
+Tensor Add(const Tensor& a, double b);
+Tensor Mul(const Tensor& a, double b);
 
 // --- Comparisons, broadcasting ---
-// Each returns an f32 mask of 1 where the comparison holds and 0 elsewhere, so
-// a mask can be multiplied straight into another tensor.
+// Each returns a bool mask. Type promotion turns true into 1 and false into 0,
+// so a mask can be multiplied straight into another tensor.
 Tensor Greater(const Tensor& a, const Tensor& b);
 Tensor GreaterEqual(const Tensor& a, const Tensor& b);
 Tensor Less(const Tensor& a, const Tensor& b);
@@ -68,7 +68,7 @@ Tensor Sum(const Tensor& x, int axis, bool keep_dim = false);
 Tensor Mean(const Tensor& x, int axis, bool keep_dim = false);
 Tensor Max(const Tensor& x, int axis, bool keep_dim = false);
 Tensor Min(const Tensor& x, int axis, bool keep_dim = false);
-// Index of the first maximum along `axis`, as i32.
+// Index of the first maximum along `axis`, as i64.
 Tensor ArgMax(const Tensor& x, int axis, bool keep_dim = false);
 
 // Reductions over every element, as floats.
