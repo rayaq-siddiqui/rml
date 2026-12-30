@@ -294,6 +294,14 @@ types the framework documents; results within a stated tolerance of the framewor
 
 - [x] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
   versions, and `docs/parity.csv` gives each capability a state ([parity.md](parity.md))
+- [ ] In progress, on branch `claude/determined-pasteur-daocpb`: tensor operations on every data
+  type (`rml/core/elementwise.h`, `dispatch.h`). Finish and test it, check that f32 speed did not
+  drop, and bring it to `main` before the next steps. Decided so far:
+  - Gradient functions take and return `Variable`s, so that second derivatives and jvp follow.
+  - Each operation is a typed C++ function plus one registration line with its signature. Python,
+    tracing and export call operations by name through that registry.
+  - Python reaches the registry through a small C interface with `ctypes`: no new dependency, and
+    no build per Python version. A failed `RML_CHECK` becomes a Python exception there.
 - [ ] Design: decide what the foundations need before adding features one by one: data types,
   complex and sparse storage, views and broadcasting, one operator registry behind the eager,
   autograd and graph paths, function transforms (vmap, jvp, higher order), and a stable public API
