@@ -37,7 +37,8 @@ examples/                     Small runnable programs (training demos, rml-chat,
                               tiny_models: a CNN, LSTM and transformer the same way)
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
-docs/                         progress.md, architecture.md, models.md (memory math), kernels.md,
+docs/                         progress.md, parity.csv and parity.md (what the frameworks have and
+                              how far rml is), architecture.md, models.md (memory math), kernels.md,
                               graph_ir.md, demos.md, bench/ (benchmark results), release_notes.md,
                               CONTRIBUTING, SECURITY, SUPPORT, CODE_OF_CONDUCT,
                               THIRD_PARTY_NOTICES (data that comes from elsewhere)
@@ -102,6 +103,8 @@ bazel run //examples/tiny_net:tiny-net                       # run the three tin
 ~/.venvs/rml-export/bin/python tools/make_tiny_models.py     # re-export examples/tiny_models/testdata
 bazel run //examples/tiny_models:tiny-models                 # run the nine tiny_models exports, check exact output
 ~/.venvs/rml-export/bin/python tools/cross_framework_test.py # every zoo model: PyTorch, JAX, TF and rml agree (RML_CROSS_BENCH=1 adds bench sizes)
+~/.venvs/rml-export/bin/python tools/parity_inventory.py --check  # every framework name is in docs/parity.csv once
+python3 tools/parity_inventory.py --counts                   # rows per state
 clang-format -i $(git ls-files '*.h' '*.cc')
 ```
 

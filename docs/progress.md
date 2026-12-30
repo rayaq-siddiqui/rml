@@ -292,8 +292,8 @@ Done means: usable from the public C++ API and the Python package on Linux, with
 types the framework documents; results within a stated tolerance of the framework's, on fixtures from
 `tools/`; a numerical gradient check where it is differentiable; and documented with an example.
 
-- [ ] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
-  versions, and `docs/parity.csv` gives each capability a state
+- [x] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
+  versions, and `docs/parity.csv` gives each capability a state ([parity.md](parity.md))
 - [ ] Design: decide what the foundations need before adding features one by one: data types,
   complex and sparse storage, views and broadcasting, one operator registry behind the eager,
   autograd and graph paths, function transforms (vmap, jvp, higher order), and a stable public API
