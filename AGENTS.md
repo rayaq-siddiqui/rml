@@ -37,7 +37,8 @@ examples/                     Small runnable programs (training demos, rml-chat,
                               tiny_models: a CNN, LSTM and transformer the same way)
 tools/                        Offline Python only: fixture generation, model download,
                               rml_export/ (PyTorch / JAX / TensorFlow to rml-graph)
-docs/                         progress.md, parity.csv and parity.md (what the frameworks have and
+docs/                         progress.md, backends.md (the plan: a Python frontend over C++ and Blood
+                              backends), parity.csv and parity.md (what the frameworks have and
                               how far rml is), architecture.md, models.md (memory math), kernels.md,
                               graph_ir.md, demos.md, bench/ (benchmark results), release_notes.md,
                               CONTRIBUTING, SECURITY, SUPPORT, CODE_OF_CONDUCT,
@@ -70,8 +71,14 @@ Hard rules:
 - Dependabot watches every dependency through `.github/dependabot.yml`. A commit that adds a new
   kind or place of dependency (such as a `pyproject.toml` in `python/`) adds its entry there too,
   and one that removes the last of a kind removes the entry.
-- Python lives in `tools/` (offline scripts) and `python/` (the Python package, planned; see the
-  parity section of `docs/progress.md`). The C++ library and its tests never need Python.
+- rml is becoming one Python frontend over backends in C++ (`rml/`) and Blood (`backends/blood/`,
+  planned). Follow `docs/backends.md`: features built from other operations are written once in
+  `python/` (planned), backends hold only primitives behind one C interface, and the same tests run on each.
+- Python lives in `tools/` (offline scripts) and `python/`. The C++ library and its tests never need
+  Python or Blood.
+- Blood code uses only Blood's standard library, at the pinned version. Blood is pre-alpha: before writing it, read
+  the skill that comes with the toolchain, and finish with `blood check`, `blood test` and
+  `blood lint` without warnings.
 - Every optimized kernel has a scalar reference and a test comparing the two (exact for
   integer ops, stated tolerance for floating point).
 - No exceptions on hot paths and no allocation in the per-token decode loop. Errors
@@ -175,7 +182,7 @@ capability:
 | State | Means |
 |---|---|
 | missing | Nothing yet |
-| mock | The name and signature exist in C++ and Python; calling it returns an "unimplemented" error |
+| mock | The name and signature exist in Python; calling it returns an "unimplemented" error |
 | rough | The common case gives correct results, in the simplest code, with one smoke test |
 | done | Everything the parity section of `docs/progress.md` asks for |
 | out of scope | Device support, a vendor's cloud service, or deprecated upstream; with the reason |

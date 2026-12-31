@@ -279,7 +279,15 @@ The owner moved judging and merging to after the parity goal. The branches stay 
 
 The long-term goal is feature parity with PyTorch, TensorFlow and JAX on Linux x86-64. Matching
 their speed or their GPU, TPU and other device support is not part of it. Scheduled runs
-work on it. A feature counts when it works from C++ and from Python.
+work on it.
+
+Owner's decision, 2026-12-31: rml becomes one Python frontend over backends in several languages, first
+C++ and [Blood](https://github.com/anomalyco/blood). [backends.md](backends.md) has the design and
+a first test.
+
+How progress is counted (chosen by the agent, open to change): a feature counts when it works from
+Python on the C++ backend, and what works on the Blood backend is counted separately. Both aim at the
+dates below. If time runs short, the feature list on C++ comes first.
 
 Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
 
@@ -288,26 +296,26 @@ Two passes, with the states defined in [AGENTS.md](../AGENTS.md):
 - By June 30, 2027: everything done. The senior run, the other four days, makes rough
   code production quality, and from March 1 both runs do.
 
-Done means: usable from the public C++ API and the Python package on Linux, with the options and data
-types the framework documents; results within a stated tolerance of the framework's, on fixtures from
-`tools/`; a numerical gradient check where it is differentiable; and documented with an example.
+Done means: usable from the Python package on Linux, with the options and data types the framework
+documents; results within a stated tolerance of the framework's, on fixtures from `tools/`; a
+numerical gradient check where it is differentiable; and documented with an example.
 
 - [x] Inventory: `tools/parity_inventory.py` lists every public name of the pinned framework
   versions, and `docs/parity.csv` gives each capability a state ([parity.md](parity.md))
 - [ ] In progress, on branch `claude/determined-pasteur-daocpb`: tensor operations on every data
   type (`rml/core/elementwise.h`, `dispatch.h`). Finish and test it, check that f32 speed did not
-  drop, and bring it to `main` before the next steps. Decided so far:
-  - Gradient functions take and return `Variable`s, so that second derivatives and jvp follow.
-  - Each operation is a typed C++ function plus one registration line with its signature. Python,
-    tracing and export call operations by name through that registry.
-  - Python reaches the registry through a small C interface with `ctypes`: no new dependency, and
-    no build per Python version. A failed `RML_CHECK` becomes a Python exception there.
-- [ ] Design: decide what the foundations need before adding features one by one: data types,
-  complex and sparse storage, views and broadcasting, one operator registry behind the eager,
-  autograd and graph paths, function transforms (vmap, jvp, higher order), and a stable public API
-- [ ] Python package in `python/`: one API over the C++ library, familiar to PyTorch users, sharing
-  arrays with NumPy without copying. Started early, so that later features reach both languages
-  together
+  drop, and bring it to `main` before the next steps. These become the C++ backend's primitives.
+- [ ] Contract: the schema of primitives, the C interface, and its C++ side. Prove it with about ten
+  primitives of different kinds (add, exp, sum, matmul, a comparison, indexing, conv2d, sort, random,
+  cholesky) on both C++ and Blood before adding more
+- [ ] Frontend in `python/`: `rml.Tensor`, NumPy sharing, gradients of any order, vmap and jvp, written in
+  Python over the primitives. Tests run once per backend. This replaces the earlier plan to put
+  gradients behind a C++ registry; `rml/autograd` stays as the readable C++ version
+- [ ] Blood backend in `backends/blood/`: pinned Blood version, one install command, its own CI job on
+  Linux, and an entry in the README's dependency table in the same commit
+- [ ] `docs/parity.csv`: a `blood` column with that backend's state, filled from which tests pass on it.
+  Move features that already exist only in C++ behind Python
+- [ ] Comparison page in `docs/bench/`: C++ and Blood on the same primitives, updated monthly
 
 Owner's decision, 2026-12-29: a full rewrite or major design changes are fine if parity needs them.
 APIs, module layout, `Tensor`, autograd and the graph format may all be replaced. Choose what makes

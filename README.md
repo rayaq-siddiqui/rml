@@ -3,9 +3,10 @@
 An ML library written from scratch that you can read and learn from, and that is also fast.
 
 > **Heavily under construction.** The goal is full feature parity with PyTorch, JAX and TensorFlow on
-> Linux, from C++ and Python, by the end of June 2027. rml is far from that today: expect missing
-> features, bugs and breaking changes. [docs/progress.md](docs/progress.md) shows what works and what
-> comes next.
+> Linux by the end of June 2027, as one Python library that can run on backends written in different
+> languages: C++ first, then [Blood](https://github.com/anomalyco/blood). rml is far from that today: it
+> is C++ only, with missing features, bugs and breaking changes. [docs/backends.md](docs/backends.md)
+> explains the plan, and [docs/progress.md](docs/progress.md) shows what works and what comes next.
 
 rml is a C++20 library with two jobs:
 
